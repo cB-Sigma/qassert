@@ -1,0 +1,18 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: rw_cx_to_cz
+title: Rewrite CX gates into CZ and Hadamards
+category: rewriting
+difficulty: medium
+traps:
+- control_direction
+qassert_relevant: true
+entry_point: to_cz_basis
+signature: 'def to_cz_basis(qc: QuantumCircuit) -> QuantumCircuit'
+prompt: |
+  Write `to_cz_basis(qc)`. The input is a `QuantumCircuit` with no measurements that contains only
+  `h`, `x`, `s`, `t`, `rz` and `cx` gates. Return a new circuit that:
+
+  * implements the same unitary as the input, up to a global phase,
+  * contains no `cx` gate: only `h`, `x`, `s`, `t`, `rz` and `cz` gates are allowed.
+
+  The output must have the same number of qubits as the input, and qubit i of the output is qubit i of the input.

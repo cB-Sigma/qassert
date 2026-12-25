@@ -1,0 +1,19 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: tp_logical_unitary
+title: Logical unitary of a transpiled circuit
+category: transpilation
+difficulty: medium
+traps:
+- layout
+qassert_relevant: false
+entry_point: logical_unitary
+signature: 'def logical_unitary(tqc: QuantumCircuit) -> np.ndarray'
+prompt: |
+  Write `logical_unitary(tqc)`. `tqc` is the output of `qiskit.transpile(...)` for an n-qubit circuit
+  compiled onto an n-qubit device with a linear coupling map. The transpiler may have chosen a
+  non-trivial initial layout and may have inserted swaps, so physical qubit i of `tqc` is not
+  necessarily logical qubit i, at the start or at the end. `tqc.layout` describes both mappings.
+
+  Return a `numpy.ndarray` of shape (2**n, 2**n): the unitary of the ORIGINAL logical circuit, in terms
+  of the original logical qubits (Qiskit convention: logical qubit 0 is the least significant bit of
+  row and column indices). A global phase is ignored.

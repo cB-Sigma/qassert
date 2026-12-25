@@ -1,0 +1,6 @@
+# Harness + grader environment (run.py, analyze.py, validate_tasks.py, hidden graders).
+# Pin qiskit to the same version as the agent environment for an experiment.
+qiskit>=2.0,<3
+numpy>=1.26
+pytest>=8
+pyyaml>=6

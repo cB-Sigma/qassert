@@ -1,0 +1,18 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: gr_diffuser
+title: Grover diffusion operator
+category: oracles_grover
+difficulty: medium
+traps:
+- phase
+qassert_relevant: true
+entry_point: diffuser
+signature: 'def diffuser(n: int) -> QuantumCircuit'
+prompt: |
+  Write `diffuser(n)` for n >= 2. It returns an n-qubit `QuantumCircuit` (no ancillas) whose unitary is the
+  Grover diffusion operator
+
+      D = 2 |s><s| - I
+
+  where |s> is the uniform superposition of all 2**n basis states. A global phase is ignored
+  (so -D is accepted too).

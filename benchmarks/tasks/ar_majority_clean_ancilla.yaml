@@ -1,0 +1,21 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: ar_majority_clean_ancilla
+title: Majority into a target with a clean ancilla
+category: arithmetic
+difficulty: medium
+traps:
+- ancilla_cleanup
+qassert_relevant: true
+entry_point: majority
+signature: def majority() -> QuantumCircuit
+prompt: |
+  Write `majority()`. It returns a 5-qubit `QuantumCircuit`:
+
+  * qubits 0, 1, 2 are inputs a, b, c,
+  * qubit 3 is the target t,
+  * qubit 4 is a workspace qubit. It starts in |0>. You may use it, but it MUST be back in |0> at the end.
+
+  For every input basis state in which qubit 4 is |0>, the output must have t replaced by
+  t XOR MAJ(a, b, c), where MAJ is 1 if at least two of a, b, c are 1. Qubits 0, 1, 2 are unchanged and
+  qubit 4 is |0> again. The circuit must also act correctly on superpositions of those 16 inputs:
+  restricted to them, it must equal this mapping up to one global phase.

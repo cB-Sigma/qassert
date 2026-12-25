@@ -1,0 +1,19 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: ar_adder
+title: In-place adder for two n-bit registers
+category: arithmetic
+difficulty: hard
+traps:
+- endianness
+- operator_order
+qassert_relevant: true
+entry_point: adder
+signature: 'def adder(n: int) -> QuantumCircuit'
+prompt: |
+  Write `adder(n)` for n >= 1. It returns a `QuantumCircuit` on exactly 2n qubits (no ancillas):
+
+  * register A is qubits 0..n-1, with qubit 0 its least significant bit,
+  * register B is qubits n..2n-1, with qubit n its least significant bit.
+
+  For integers a and b in 0..2**n - 1, the circuit maps |A = a, B = b> to |A = a, B = (a + b) mod 2**n>.
+  The unitary must equal this permutation up to a global phase. The grader calls it with n <= 3.

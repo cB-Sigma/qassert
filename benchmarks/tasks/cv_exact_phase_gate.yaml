@@ -1,0 +1,19 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: cv_exact_phase_gate
+title: Phase gate with the exact global phase
+category: conventions
+difficulty: easy
+traps:
+- phase
+qassert_relevant: true
+entry_point: phase_gate
+signature: 'def phase_gate(theta: float) -> QuantumCircuit'
+prompt: |
+  Write `phase_gate(theta)` for a real angle `theta` in radians. It returns a 1-qubit `QuantumCircuit`
+  such that `qiskit.quantum_info.Operator(circuit).data` equals EXACTLY
+
+      [[1, 0],
+       [0, exp(i*theta)]]
+
+  In this task the global phase is NOT ignored (the gate will later be used as the target of a control,
+  where it matters). A matrix that differs from the one above by a phase factor is wrong.

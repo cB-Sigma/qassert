@@ -1,0 +1,18 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: or_phase_oracle
+title: Phase oracle for one marked bitstring
+category: oracles_grover
+difficulty: medium
+traps:
+- endianness
+qassert_relevant: true
+entry_point: phase_oracle
+signature: 'def phase_oracle(n: int, marked: str) -> QuantumCircuit'
+prompt: |
+  Write `phase_oracle(n, marked)` for n >= 2. `marked` is a bitstring of length n written the way Qiskit
+  prints bitstrings: the RIGHTMOST character is qubit 0 and the leftmost is qubit n-1.
+
+  Return an n-qubit `QuantumCircuit` (no ancillas) whose unitary multiplies the basis state `marked` by -1
+  and leaves every other basis state unchanged. A global phase is ignored.
+
+  Example: `phase_oracle(3, "110")` flips the sign of the state with qubit 0 = 0, qubit 1 = 1, qubit 2 = 1.

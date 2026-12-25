@@ -1,0 +1,20 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: api_estimator_pauli
+title: Exact expectation value of a two-qubit Pauli
+category: api_migration
+difficulty: medium
+traps:
+- api_2x
+- endianness
+qassert_relevant: false
+entry_point: expectation
+signature: 'def expectation(theta: float) -> float'
+prompt: |
+  Write `expectation(theta)` for a real angle `theta` in radians. Prepare the 2-qubit state
+
+      RY(theta) on qubit 0,   RY(pi/3) on qubit 1      (starting from |00>)
+
+  and return, as a Python `float`, the exact expectation value of the observable "Z on qubit 0 times
+  X on qubit 1". No shot noise: the result must be within 1e-6 of the exact value.
+
+  Only `qiskit` 2.x and `numpy` are installed. `qiskit-aer` is NOT installed. The code must run on Qiskit 2.x.

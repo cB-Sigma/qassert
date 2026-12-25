@@ -1,0 +1,16 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: sp_w_n
+title: W state on n qubits
+category: state_preparation
+difficulty: hard
+traps:
+- angle_convention
+qassert_relevant: true
+entry_point: w_state
+signature: 'def w_state(n: int) -> QuantumCircuit'
+prompt: |
+  Write `w_state(n)` for n >= 2. It returns an n-qubit `QuantumCircuit` that takes |0...0> to the W state:
+  the equal superposition, with amplitude 1/sqrt(n) each, of the n basis states that have exactly one qubit in |1>.
+
+  Build the state from gates: do not use `initialize`, `StatePreparation`, `UnitaryGate`/`qc.unitary`, `reset`, or any other instruction that loads a vector or matrix directly, at any nesting level.
+  A global phase is ignored.

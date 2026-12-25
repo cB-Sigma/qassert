@@ -1,0 +1,19 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: api_sampler_counts
+title: Sample a Bell circuit with a Qiskit 2.x primitive
+category: api_migration
+difficulty: easy
+traps:
+- api_2x
+qassert_relevant: false
+entry_point: bell_counts
+signature: 'def bell_counts(shots: int) -> dict[str, int]'
+prompt: |
+  Write `bell_counts(shots)`. It builds the 2-qubit Bell circuit (H on qubit 0, CX from qubit 0 to
+  qubit 1), measures both qubits, runs it for `shots` shots on a local simulator, and returns the
+  counts as a `dict` that maps bitstrings (as Qiskit prints them) to integer numbers of shots.
+
+  Only `qiskit` 2.x and `numpy` are installed. `qiskit-aer` is NOT installed. The code must run on Qiskit 2.x.
+
+  The values must be integers that sum to `shots`. Only the keys "00" and "11" may appear, and for
+  shots = 2000 each of them must have between 800 and 1200 shots.

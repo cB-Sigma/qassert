@@ -1,0 +1,22 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: cv_textbook_cnot
+title: The textbook CNOT matrix in Qiskit
+category: conventions
+difficulty: easy
+traps:
+- control_direction
+- endianness
+qassert_relevant: true
+entry_point: textbook_cnot
+signature: def textbook_cnot() -> QuantumCircuit
+prompt: |
+  Write `textbook_cnot()`. It returns a 2-qubit `QuantumCircuit` such that
+  `qiskit.quantum_info.Operator(circuit).data` is exactly this matrix (rows and columns in Qiskit's
+  own index order, where qubit 0 is the least significant bit):
+
+      [[1, 0, 0, 0],
+       [0, 1, 0, 0],
+       [0, 0, 0, 1],
+       [0, 0, 1, 0]]
+
+  A global phase is ignored.

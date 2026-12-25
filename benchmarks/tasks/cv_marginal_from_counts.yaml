@@ -1,0 +1,16 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: cv_marginal_from_counts
+title: Marginal probability from a Qiskit counts dictionary
+category: conventions
+difficulty: easy
+traps:
+- endianness
+qassert_relevant: false
+entry_point: prob_bit_one
+signature: 'def prob_bit_one(counts: dict[str, int], bit: int) -> float'
+prompt: |
+  Write `prob_bit_one(counts, bit)`. `counts` is a counts dictionary as Qiskit returns it: keys are
+  bitstrings, values are numbers of shots. In a key, classical bit 0 is the RIGHTMOST character.
+  Keys may contain spaces that separate classical registers; spaces are not bits and must be ignored.
+
+  Return the fraction of shots (a float between 0 and 1) in which classical bit number `bit` is 1.

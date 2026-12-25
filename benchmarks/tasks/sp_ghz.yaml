@@ -1,0 +1,16 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: sp_ghz
+title: GHZ state on n qubits
+category: state_preparation
+difficulty: easy
+traps:
+- none
+qassert_relevant: true
+entry_point: ghz
+signature: 'def ghz(n: int) -> QuantumCircuit'
+prompt: |
+  Write `ghz(n)` for n >= 2. It returns an n-qubit `QuantumCircuit` that takes |0...0> to
+
+      (|0...0> + |1...1>) / sqrt(2)
+
+  Use only `h` and `cx` gates. A global phase is ignored.

@@ -1,0 +1,21 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: qpe_phase_gate
+title: Phase estimation of a phase gate
+category: qft_qpe
+difficulty: hard
+traps:
+- endianness
+- phase
+qassert_relevant: true
+entry_point: qpe
+signature: 'def qpe(n: int, k: int) -> QuantumCircuit'
+prompt: |
+  Write `qpe(n, k)` for n >= 2 and an integer 0 <= k < 2**n. It returns a `QuantumCircuit` on n+1 qubits
+  with no measurements that runs quantum phase estimation:
+
+  * qubits 0..n-1 are the counting register,
+  * qubit n holds the eigenstate |1> of the unitary U = diag(1, exp(2*pi*i * k / 2**n)).
+
+  Starting from |0...0>, the output state must be exactly this basis state (up to a global phase):
+  qubit n is |1>, and the counting register holds the integer k with qubit 0 as its least significant
+  bit (so qubit j holds bit j of k).

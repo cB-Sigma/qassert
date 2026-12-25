@@ -1,0 +1,16 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: sp_bell_psi_minus
+title: Bell singlet Psi-
+category: state_preparation
+difficulty: easy
+traps:
+- phase
+qassert_relevant: true
+entry_point: bell_psi_minus
+signature: def bell_psi_minus() -> QuantumCircuit
+prompt: |
+  Write `bell_psi_minus()`. It returns a 2-qubit `QuantumCircuit` that takes |00> to the singlet state
+
+      (|01> - |10>) / sqrt(2)
+
+  Kets are written |q1 q0>, as Qiskit prints them. The relative minus sign matters. A global phase is ignored.

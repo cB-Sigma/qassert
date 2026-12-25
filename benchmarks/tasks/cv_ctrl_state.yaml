@@ -1,0 +1,17 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: cv_ctrl_state
+title: X controlled on a mixed 1/1/0 pattern
+category: conventions
+difficulty: medium
+traps:
+- endianness
+- control_direction
+qassert_relevant: true
+entry_point: selective_x
+signature: def selective_x() -> QuantumCircuit
+prompt: |
+  Write `selective_x()`. It returns a 4-qubit `QuantumCircuit` that applies X to qubit 3 if and only if
+
+      qubit 0 is |1>,  qubit 1 is |1>,  and qubit 2 is |0>.
+
+  Qubits 0, 1 and 2 are unchanged. The unitary must equal this permutation up to a global phase.

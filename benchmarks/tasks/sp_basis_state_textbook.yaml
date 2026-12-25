@@ -1,0 +1,18 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: sp_basis_state_textbook
+title: Basis state from a q0-first bitstring
+category: state_preparation
+difficulty: easy
+traps:
+- endianness
+qassert_relevant: true
+entry_point: basis_state
+signature: 'def basis_state(bits: str) -> QuantumCircuit'
+prompt: |
+  Write `basis_state(bits)`. `bits` is a non-empty string of '0' and '1' characters.
+  `bits[i]` is the value of qubit `i`, so the string reads q0 q1 q2 ... from left to right.
+  This is the reverse of how Qiskit prints bitstrings.
+
+  Return a `QuantumCircuit` with `len(bits)` qubits that takes |0...0> to that basis state.
+
+  Example: `basis_state("100")` leaves qubit 0 in |1> and qubits 1 and 2 in |0>.

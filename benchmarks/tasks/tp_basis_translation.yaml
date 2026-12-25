@@ -1,0 +1,22 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: tp_basis_translation
+title: Translate to rz/sx/cx without changing the qubits
+category: transpilation
+difficulty: medium
+traps:
+- layout
+qassert_relevant: true
+entry_point: to_basis
+signature: 'def to_basis(qc: QuantumCircuit) -> QuantumCircuit'
+prompt: |
+  Write `to_basis(qc)`. The input is a `QuantumCircuit` on n <= 4 qubits with no measurements. It may
+  contain `h`, `x`, `t`, `ry`, `cz`, `swap` and `ccx` gates. Return a `QuantumCircuit` that:
+
+  1. has exactly n qubits;
+  2. contains only `rz`, `sx` and `cx` gates (all qubit pairs are connected);
+  3. as a plain circuit, implements the same unitary as the input up to a global phase, with qubit i
+     of the output being qubit i of the input at both the start and the end.
+
+  For requirement 3 the grader computes `qiskit.quantum_info.Operator(returned_circuit)`. Any layout
+  metadata attached to the circuit is ignored, so a qubit permutation recorded only in that metadata
+  counts as wrong.

@@ -1,0 +1,21 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: cv_controlled_global_phase
+title: Controlled version of a gate with a global phase
+category: conventions
+difficulty: medium
+traps:
+- phase
+- control_direction
+qassert_relevant: true
+entry_point: controlled_gate
+signature: 'def controlled_gate(alpha: float, theta: float) -> QuantumCircuit'
+prompt: |
+  Let U = exp(i*alpha) * RX(theta), where RX(theta) = exp(-i * theta * X / 2) and alpha, theta are real
+  angles in radians.
+
+  Write `controlled_gate(alpha, theta)`. It returns a 2-qubit `QuantumCircuit` implementing
+  controlled-U with qubit 0 as the control and qubit 1 as the target: if qubit 0 is |0> nothing
+  happens, and if qubit 0 is |1> then U is applied to qubit 1.
+
+  The 4x4 unitary must be right up to a global phase of the whole 2-qubit circuit. Note that the
+  factor exp(i*alpha) is NOT a global phase of the controlled gate.

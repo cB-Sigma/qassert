@@ -1,0 +1,21 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: qft_fourier_state
+title: Fourier basis state as a product state
+category: qft_qpe
+difficulty: medium
+traps:
+- endianness
+- phase
+qassert_relevant: true
+entry_point: fourier_state
+signature: 'def fourier_state(n: int, k: int) -> QuantumCircuit'
+prompt: |
+  Write `fourier_state(n, k)` for n >= 1 and an integer 0 <= k < 2**n. It returns an n-qubit
+  `QuantumCircuit` that takes |0...0> to
+
+      (1 / sqrt(2**n)) * sum over j of exp(2*pi*i * j * k / 2**n) |j>
+
+  where j runs over 0..2**n - 1 and |j> is the basis state with index j in Qiskit's convention
+  (qubit 0 is the least significant bit of j).
+
+  Use only `h` and `p` gates. A global phase is ignored.

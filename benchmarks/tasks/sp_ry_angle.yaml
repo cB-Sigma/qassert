@@ -1,0 +1,18 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: sp_ry_angle
+title: Single-qubit state cos|0> + sin|1>
+category: state_preparation
+difficulty: easy
+traps:
+- angle_convention
+- phase
+qassert_relevant: true
+entry_point: rotated
+signature: 'def rotated(theta: float) -> QuantumCircuit'
+prompt: |
+  Write `rotated(theta)` for a real angle `theta` in radians. It returns a 1-qubit `QuantumCircuit`
+  that takes |0> to
+
+      cos(theta) |0> + sin(theta) |1>
+
+  Both amplitudes are real, with exactly these signs. A global phase is ignored.

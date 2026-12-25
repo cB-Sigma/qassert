@@ -1,0 +1,19 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: or_bit_oracle
+title: Bit-flip oracle for a Boolean function
+category: oracles_grover
+difficulty: medium
+traps:
+- control_direction
+- ancilla_cleanup
+qassert_relevant: true
+entry_point: oracle
+signature: def oracle() -> QuantumCircuit
+prompt: |
+  Write `oracle()`. It returns a 4-qubit `QuantumCircuit` implementing the bit-flip oracle of
+
+      f(x0, x1, x2) = (x0 AND (NOT x1)) XOR x2
+
+  Qubit i holds x_i for i = 0, 1, 2. Qubit 3 holds y. The circuit maps every basis state to itself
+  with y replaced by y XOR f(x0, x1, x2). Qubits 0, 1 and 2 must be unchanged at the end.
+  The unitary must equal this permutation up to a global phase.

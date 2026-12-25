@@ -1,0 +1,21 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: or_bernstein_vazirani
+title: Bernstein-Vazirani around a given oracle
+category: oracles_grover
+difficulty: medium
+traps:
+- endianness
+qassert_relevant: true
+entry_point: bernstein_vazirani
+signature: 'def bernstein_vazirani(oracle: QuantumCircuit) -> QuantumCircuit'
+prompt: |
+  Write `bernstein_vazirani(oracle)`. `oracle` is a `QuantumCircuit` on n+1 qubits (n >= 1) with no
+  classical bits. It implements, for a hidden bit vector s = (s_0, ..., s_{n-1}):
+
+      qubit n (the output qubit)  ->  itself XOR (s_0*x_0 XOR s_1*x_1 XOR ... XOR s_{n-1}*x_{n-1})
+
+  where x_i is the value of qubit i. Qubits 0..n-1 are unchanged by the oracle.
+
+  Return a `QuantumCircuit` with n+1 qubits and exactly n classical bits that uses the oracle once and
+  ends with measurements, such that classical bit i holds s_i with probability 1. In Qiskit's counts
+  this is the single key whose RIGHTMOST character is s_0 and whose leftmost character is s_{n-1}.

@@ -1,0 +1,20 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: rw_cx_direction
+title: Make every CX point from low to high index
+category: rewriting
+difficulty: medium
+traps:
+- control_direction
+qassert_relevant: true
+entry_point: fix_direction
+signature: 'def fix_direction(qc: QuantumCircuit) -> QuantumCircuit'
+prompt: |
+  Write `fix_direction(qc)`. A device supports `cx` only when the control qubit index is smaller than
+  the target qubit index. The input is a `QuantumCircuit` with no measurements that contains only
+  `h`, `s`, `t`, `x` and `cx` gates. Return a new circuit that:
+
+  * implements the same unitary as the input, up to a global phase,
+  * contains only `h`, `s`, `t`, `x` and `cx` gates,
+  * has control index < target index on every `cx`.
+
+  The output must have the same number of qubits as the input, and qubit i of the output is qubit i of the input. Do not move gates to other qubits.

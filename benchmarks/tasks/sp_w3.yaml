@@ -1,0 +1,17 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: sp_w3
+title: W state on 3 qubits
+category: state_preparation
+difficulty: medium
+traps:
+- angle_convention
+qassert_relevant: true
+entry_point: w3
+signature: def w3() -> QuantumCircuit
+prompt: |
+  Write `w3()`. It returns a 3-qubit `QuantumCircuit` that takes |000> to the W state
+
+      (|001> + |010> + |100>) / sqrt(3)
+
+  Build the state from gates: do not use `initialize`, `StatePreparation`, `UnitaryGate`/`qc.unitary`, `reset`, or any other instruction that loads a vector or matrix directly, at any nesting level.
+  A global phase is ignored.

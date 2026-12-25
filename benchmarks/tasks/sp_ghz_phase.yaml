@@ -1,0 +1,17 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: sp_ghz_phase
+title: GHZ state with a relative phase
+category: state_preparation
+difficulty: medium
+traps:
+- phase
+qassert_relevant: true
+entry_point: ghz_phase
+signature: 'def ghz_phase(n: int, phi: float) -> QuantumCircuit'
+prompt: |
+  Write `ghz_phase(n, phi)` for n >= 2 and a real angle `phi` in radians. It returns an n-qubit
+  `QuantumCircuit` that takes |0...0> to
+
+      (|0...0> + exp(i*phi) |1...1>) / sqrt(2)
+
+  The relative phase exp(i*phi) matters. A global phase is ignored.

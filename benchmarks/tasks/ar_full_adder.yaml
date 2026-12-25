@@ -1,0 +1,24 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: ar_full_adder
+title: Reversible full adder
+category: arithmetic
+difficulty: medium
+traps:
+- operator_order
+- ancilla_cleanup
+qassert_relevant: true
+entry_point: full_adder
+signature: def full_adder() -> QuantumCircuit
+prompt: |
+  Write `full_adder()`. It returns a 4-qubit `QuantumCircuit` with qubit 0 = a, qubit 1 = b,
+  qubit 2 = carry-in, qubit 3 = carry-out.
+
+  For every input basis state in which qubit 3 is |0>, the output must be:
+
+  * qubit 0 = a (unchanged),
+  * qubit 1 = b (unchanged),
+  * qubit 2 = a XOR b XOR carry-in (the sum bit),
+  * qubit 3 = 1 if at least two of a, b, carry-in are 1, else 0 (the carry).
+
+  The circuit must also act correctly on superpositions of those 8 inputs: restricted to them, it
+  must equal this mapping up to one global phase. Behaviour when qubit 3 starts in |1> is not graded.

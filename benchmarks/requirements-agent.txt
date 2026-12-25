@@ -1,0 +1,6 @@
+# The agent's Python environment: what the agent can import while solving a task.
+# qassert must NOT be here: in qassert arms the tool reaches the agent only through MCP.
+# qiskit-aer must NOT be here: the prompts say it is not installed.
+qiskit>=2.0,<3
+numpy>=1.26
+pytest>=8

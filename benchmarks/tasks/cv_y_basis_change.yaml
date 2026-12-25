@@ -1,0 +1,18 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: cv_y_basis_change
+title: Basis change for a Y measurement
+category: conventions
+difficulty: medium
+traps:
+- phase
+- operator_order
+qassert_relevant: true
+entry_point: y_basis_change
+signature: def y_basis_change() -> QuantumCircuit
+prompt: |
+  Write `y_basis_change()`. It returns a 1-qubit `QuantumCircuit` (no measurement) with unitary V such
+  that a Z-basis measurement after V is a Y-basis measurement of the original state:
+
+      V |+i> = |0>   and   V |-i> = |1>      (each up to a phase factor)
+
+  where |+i> = (|0> + i|1>)/sqrt(2) and |-i> = (|0> - i|1>)/sqrt(2).

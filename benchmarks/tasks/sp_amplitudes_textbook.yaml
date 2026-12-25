@@ -1,0 +1,19 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: sp_amplitudes_textbook
+title: Two-term state given in q0-first kets
+category: state_preparation
+difficulty: medium
+traps:
+- endianness
+- phase
+qassert_relevant: true
+entry_point: prepare
+signature: def prepare() -> QuantumCircuit
+prompt: |
+  Write `prepare()`. It returns a 3-qubit `QuantumCircuit` that takes |000> to
+
+      sqrt(1/3) |100>  +  i * sqrt(2/3) |011>
+
+  In this formula kets are written |q0 q1 q2>: the LEFTMOST character is qubit 0. This is the reverse
+  of how Qiskit prints bitstrings. So in the first term qubit 0 is 1, and in the second term qubits 1
+  and 2 are 1. The factor i on the second term matters. A global phase is ignored.

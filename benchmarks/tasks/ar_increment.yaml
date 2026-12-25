@@ -1,0 +1,15 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: ar_increment
+title: Increment modulo 2^n
+category: arithmetic
+difficulty: medium
+traps:
+- endianness
+- operator_order
+qassert_relevant: true
+entry_point: increment
+signature: 'def increment(n: int) -> QuantumCircuit'
+prompt: |
+  Write `increment(n)` for n >= 1. It returns an n-qubit `QuantumCircuit` (no ancillas) that maps each
+  basis state |x> to |(x + 1) mod 2**n>, where x is the integer whose bit i is the value of qubit i
+  (qubit 0 is the least significant bit). The unitary must equal this permutation up to a global phase.

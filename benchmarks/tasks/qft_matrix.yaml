@@ -1,0 +1,18 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: qft_matrix
+title: Quantum Fourier transform with the DFT matrix
+category: qft_qpe
+difficulty: medium
+traps:
+- endianness
+- phase
+qassert_relevant: true
+entry_point: qft
+signature: 'def qft(n: int) -> QuantumCircuit'
+prompt: |
+  Write `qft(n)` for n >= 1. It returns an n-qubit `QuantumCircuit` whose unitary F has the entries
+
+      F[j, k] = exp(2*pi*i * j * k / 2**n) / sqrt(2**n)
+
+  Here j and k are basis-state indices in Qiskit's convention: qubit 0 is the least significant bit of
+  the index. Both the sign of the exponent and the bit order matter. A global phase is ignored.

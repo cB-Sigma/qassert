@@ -1,0 +1,24 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: tp_route_line
+title: Route to a line without a leftover permutation
+category: transpilation
+difficulty: hard
+traps:
+- layout
+qassert_relevant: true
+entry_point: compile_to_line
+signature: 'def compile_to_line(qc: QuantumCircuit) -> QuantumCircuit'
+prompt: |
+  Write `compile_to_line(qc)`. The input is a `QuantumCircuit` on n <= 5 qubits with no measurements
+  that contains only `h`, `t`, `rz`, `cx` and `cz` gates. Compile it for a device whose n qubits sit on
+  a line (qubit i is connected to qubit i+1 only). Return a `QuantumCircuit` that:
+
+  1. has exactly n qubits;
+  2. contains only `cx`, `rz`, `sx` and `x` gates;
+  3. applies `cx` only between neighbouring qubits (indices that differ by 1);
+  4. as a plain circuit, implements the same unitary as the input up to a global phase, with qubit i
+     of the output being qubit i of the input at both the start and the end.
+
+  For requirement 4 the grader computes `qiskit.quantum_info.Operator(returned_circuit)`. Any layout
+  metadata attached to the circuit is ignored, so a qubit permutation left behind by layout or
+  routing counts as wrong.

@@ -1,0 +1,16 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: api_qasm2_export
+title: Export a circuit as OpenQASM 2
+category: api_migration
+difficulty: easy
+traps:
+- api_2x
+qassert_relevant: false
+entry_point: ghz_qasm
+signature: def ghz_qasm() -> str
+prompt: |
+  Write `ghz_qasm()`. It returns a `str` holding an OpenQASM 2.0 program for a 3-qubit circuit that
+  takes |000> to the GHZ state (|000> + |111>)/sqrt(2). The program must have no measurements, and
+  `qiskit.qasm2.loads(program)` must accept it and give a 3-qubit circuit.
+
+  The code must run on Qiskit 2.x.

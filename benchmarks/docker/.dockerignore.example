@@ -1,0 +1,6 @@
+# Copy to <repo root>/.dockerignore before building, so that benchmark material can
+# never enter an image layer even if a COPY line is changed later.
+benchmarks/
+tests/
+.venv/
+.git/

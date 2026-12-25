@@ -1,0 +1,23 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: rw_cancel_pairs
+title: 'Peephole optimiser: cancel adjacent self-inverse pairs'
+category: rewriting
+difficulty: hard
+traps:
+- control_direction
+- operator_order
+qassert_relevant: true
+entry_point: optimize
+signature: 'def optimize(qc: QuantumCircuit) -> QuantumCircuit'
+prompt: |
+  Write `optimize(qc)`. The input is a `QuantumCircuit` with no measurements that contains only
+  `h`, `x`, `z`, `t` and `cx` gates. Return a new circuit that:
+
+  1. implements the same unitary as the input, up to a global phase;
+  2. contains only `h`, `x`, `z`, `t` and `cx` gates;
+  3. has at most as many gates as the following procedure leaves: repeatedly remove a pair of
+     identical `h`, `x`, `z` or `cx` gates that act on the same qubits (for `cx`: same control AND same
+     target) when no other gate acts on any of those qubits between them, until no such pair is left.
+     Removing a pair can make a new pair adjacent; that new pair must be removed too.
+
+  The output must have the same number of qubits as the input, and qubit i of the output is qubit i of the input.

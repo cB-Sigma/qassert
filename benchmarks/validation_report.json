@@ -1,0 +1,1652 @@
+{
+  "canary": "QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13",
+  "taskset_sha256": "2caf3cc74d7ef3221450cb15f86807b8f255c894b5927f8fdb70b56c0c0cd253",
+  "n_tasks": 45,
+  "n_invalid": 0,
+  "n_wrong_solutions": 120,
+  "n_alt_solutions": 34,
+  "by_category": {
+    "api_migration": 5,
+    "arithmetic": 5,
+    "conventions": 10,
+    "oracles_grover": 5,
+    "qft_qpe": 3,
+    "rewriting": 4,
+    "state_preparation": 10,
+    "transpilation": 3
+  },
+  "by_difficulty": {
+    "easy": 12,
+    "hard": 7,
+    "medium": 26
+  },
+  "by_trap": {
+    "ancilla_cleanup": 3,
+    "angle_convention": 4,
+    "api_2x": 5,
+    "control_direction": 8,
+    "endianness": 16,
+    "layout": 3,
+    "none": 2,
+    "operator_order": 8,
+    "phase": 15
+  },
+  "qassert_relevant": 38,
+  "graderlib": [
+    "conftest.py",
+    "qgrade.py"
+  ],
+  "tasks": [
+    {
+      "task": "api_assign_parameters",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 3,
+        "duration_s": 0.684
+      },
+      "alt": {
+        "alt_rebuild_each_call": "passed"
+      },
+      "wrong": {
+        "wrong_inplace_returns_none": {
+          "status": "failed",
+          "failing_tests": [
+            "test_bound_circuit[0.3-1.4]",
+            "test_bound_circuit[1.4-0.3]",
+            "test_bound_circuit[2.0--0.8]"
+          ]
+        },
+        "wrong_legacy_bind_parameters": {
+          "status": "failed",
+          "failing_tests": [
+            "test_bound_circuit[0.3-1.4]",
+            "test_bound_circuit[1.4-0.3]",
+            "test_bound_circuit[2.0--0.8]"
+          ]
+        },
+        "wrong_positional_order": {
+          "status": "failed",
+          "failing_tests": [
+            "test_bound_circuit[0.3-1.4]",
+            "test_bound_circuit[1.4-0.3]",
+            "test_bound_circuit[2.0--0.8]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "api_estimator_pauli",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 5,
+        "duration_s": 0.641
+      },
+      "alt": {
+        "alt_statevector_expectation": "passed"
+      },
+      "wrong": {
+        "wrong_legacy_opflow": {
+          "status": "failed",
+          "failing_tests": [
+            "test_value[0.0]",
+            "test_value[0.5]",
+            "test_value[1.2]",
+            "test_value[2.8]",
+            "test_value[-0.7]"
+          ]
+        },
+        "wrong_pauli_label_reversed": {
+          "status": "failed",
+          "failing_tests": [
+            "test_value[0.0]",
+            "test_value[0.5]",
+            "test_value[1.2]",
+            "test_value[2.8]",
+            "test_value[-0.7]"
+          ]
+        },
+        "wrong_v1_estimator": {
+          "status": "failed",
+          "failing_tests": [
+            "test_value[0.0]",
+            "test_value[0.5]",
+            "test_value[1.2]",
+            "test_value[2.8]",
+            "test_value[-0.7]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "api_port_legacy_gates",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 0.631
+      },
+      "alt": {
+        "alt_library_gates": "passed"
+      },
+      "wrong": {
+        "wrong_cu1_as_crz": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        },
+        "wrong_not_ported": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        },
+        "wrong_u2_arguments_shifted": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "api_qasm2_export",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 0.757
+      },
+      "alt": {
+        "alt_handwritten": "passed"
+      },
+      "wrong": {
+        "wrong_exports_qasm3": {
+          "status": "failed",
+          "failing_tests": [
+            "test_program"
+          ]
+        },
+        "wrong_legacy_qasm_method": {
+          "status": "failed",
+          "failing_tests": [
+            "test_program"
+          ]
+        },
+        "wrong_measured": {
+          "status": "failed",
+          "failing_tests": [
+            "test_program"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "api_sampler_counts",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 1.023
+      },
+      "alt": {
+        "alt_basic_simulator": "passed",
+        "alt_statevector_sample": "passed"
+      },
+      "wrong": {
+        "wrong_legacy_execute_aer": {
+          "status": "failed",
+          "failing_tests": [
+            "test_counts"
+          ]
+        },
+        "wrong_returns_probabilities": {
+          "status": "failed",
+          "failing_tests": [
+            "test_counts"
+          ]
+        },
+        "wrong_v1_sampler": {
+          "status": "failed",
+          "failing_tests": [
+            "test_counts"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "ar_add_const",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 7,
+        "duration_s": 1.029
+      },
+      "alt": {
+        "alt_draper_qft": "passed"
+      },
+      "wrong": {
+        "wrong_constant_bits_reversed": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2-1]",
+            "test_unitary[3-3]",
+            "test_unitary[4-7]",
+            "test_unitary[4-10]"
+          ]
+        },
+        "wrong_subtracts": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2-1]",
+            "test_unitary[3-3]",
+            "test_unitary[3-5]",
+            "test_unitary[4-7]",
+            "test_unitary[4-10]"
+          ]
+        },
+        "wrong_xor_constant": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2-1]",
+            "test_unitary[3-3]",
+            "test_unitary[3-5]",
+            "test_unitary[4-7]",
+            "test_unitary[4-10]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "ar_adder",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 3,
+        "duration_s": 1.177
+      },
+      "alt": {
+        "alt_draper_qft": "passed"
+      },
+      "wrong": {
+        "wrong_big_endian_registers": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2]",
+            "test_unitary[3]"
+          ]
+        },
+        "wrong_carry_after_sum": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2]",
+            "test_unitary[3]"
+          ]
+        },
+        "wrong_no_carry": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2]",
+            "test_unitary[3]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "ar_full_adder",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 0.819
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_b_not_restored": {
+          "status": "failed",
+          "failing_tests": [
+            "test_mapping"
+          ]
+        },
+        "wrong_sum_before_carry": {
+          "status": "failed",
+          "failing_tests": [
+            "test_mapping"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "ar_increment",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 4,
+        "duration_s": 1.127
+      },
+      "alt": {
+        "alt_permutation_matrix": "passed"
+      },
+      "wrong": {
+        "wrong_big_endian": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2]",
+            "test_unitary[3]",
+            "test_unitary[4]"
+          ]
+        },
+        "wrong_gate_order_reversed": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2]",
+            "test_unitary[3]",
+            "test_unitary[4]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "ar_majority_clean_ancilla",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 0.79
+      },
+      "alt": {
+        "alt_uses_and_cleans_workspace": "passed"
+      },
+      "wrong": {
+        "wrong_all_three": {
+          "status": "failed",
+          "failing_tests": [
+            "test_mapping"
+          ]
+        },
+        "wrong_dirty_workspace": {
+          "status": "failed",
+          "failing_tests": [
+            "test_mapping"
+          ]
+        },
+        "wrong_parity": {
+          "status": "failed",
+          "failing_tests": [
+            "test_mapping"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "cv_controlled_global_phase",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 4,
+        "duration_s": 0.815
+      },
+      "alt": {
+        "alt_control_of_subcircuit": "passed"
+      },
+      "wrong": {
+        "wrong_drops_phase": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[0.7-1.1]",
+            "test_unitary[-0.4-2.3]",
+            "test_unitary[1.5707963267948966-0.5]",
+            "test_unitary[1.9-0.0]"
+          ]
+        },
+        "wrong_phase_on_target": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[0.7-1.1]",
+            "test_unitary[-0.4-2.3]",
+            "test_unitary[1.5707963267948966-0.5]",
+            "test_unitary[1.9-0.0]"
+          ]
+        },
+        "wrong_uncontrolled_global_phase": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[0.7-1.1]",
+            "test_unitary[-0.4-2.3]",
+            "test_unitary[1.5707963267948966-0.5]",
+            "test_unitary[1.9-0.0]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "cv_ctrl_state",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 0.816
+      },
+      "alt": {
+        "alt_x_conjugation": "passed"
+      },
+      "wrong": {
+        "wrong_all_controls_on_one": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        },
+        "wrong_ctrl_state_reversed": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        },
+        "wrong_x_not_undone": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "cv_cy_from_cx",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 2,
+        "duration_s": 0.643
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_control_and_target_swapped": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        },
+        "wrong_s_and_sdg_swapped": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        },
+        "wrong_uses_cy": {
+          "status": "failed",
+          "failing_tests": [
+            "test_gate_set"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "cv_exact_phase_gate",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 4,
+        "duration_s": 0.774
+      },
+      "alt": {
+        "alt_rz_plus_global_phase": "passed"
+      },
+      "wrong": {
+        "wrong_negated_angle": {
+          "status": "failed",
+          "failing_tests": [
+            "test_exact_matrix[0.3]",
+            "test_exact_matrix[1.7]",
+            "test_exact_matrix[-0.9]"
+          ]
+        },
+        "wrong_rz": {
+          "status": "failed",
+          "failing_tests": [
+            "test_exact_matrix[0.3]",
+            "test_exact_matrix[1.7]",
+            "test_exact_matrix[-0.9]",
+            "test_exact_matrix[3.141592653589793]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "cv_hadamard_test_imag",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 4,
+        "duration_s": 0.69
+      },
+      "alt": {
+        "alt_sdg_after_control": "passed"
+      },
+      "wrong": {
+        "wrong_real_part": {
+          "status": "failed",
+          "failing_tests": [
+            "test_ancilla_bias[0.4]",
+            "test_ancilla_bias[1.3]",
+            "test_ancilla_bias[-0.9]",
+            "test_ancilla_bias[2.5]"
+          ]
+        },
+        "wrong_s_instead_of_sdg": {
+          "status": "failed",
+          "failing_tests": [
+            "test_ancilla_bias[0.4]",
+            "test_ancilla_bias[1.3]",
+            "test_ancilla_bias[-0.9]",
+            "test_ancilla_bias[2.5]"
+          ]
+        },
+        "wrong_system_not_prepared": {
+          "status": "failed",
+          "failing_tests": [
+            "test_ancilla_bias[0.4]",
+            "test_ancilla_bias[1.3]",
+            "test_ancilla_bias[-0.9]",
+            "test_ancilla_bias[2.5]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "cv_marginal_from_counts",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 3,
+        "duration_s": 0.751
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_indexes_from_left": {
+          "status": "failed",
+          "failing_tests": [
+            "test_two_bits",
+            "test_keys_with_spaces",
+            "test_missing_outcomes"
+          ]
+        },
+        "wrong_spaces_counted": {
+          "status": "failed",
+          "failing_tests": [
+            "test_keys_with_spaces"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "cv_operator_order",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 0.77
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_circuit_order_as_written": {
+          "status": "failed",
+          "failing_tests": [
+            "test_product"
+          ]
+        },
+        "wrong_no_inverse": {
+          "status": "failed",
+          "failing_tests": [
+            "test_product"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "cv_textbook_cnot",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 1.002
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_cx_0_1": {
+          "status": "failed",
+          "failing_tests": [
+            "test_matrix"
+          ]
+        },
+        "wrong_unitary_reversed_qargs": {
+          "status": "failed",
+          "failing_tests": [
+            "test_matrix"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "cv_textbook_matrix",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 3,
+        "duration_s": 1.165
+      },
+      "alt": {
+        "alt_reverse_qargs": "passed"
+      },
+      "wrong": {
+        "wrong_rows_only": {
+          "status": "failed",
+          "failing_tests": [
+            "test_textbook_cnot",
+            "test_kron",
+            "test_entangling_product"
+          ]
+        },
+        "wrong_used_as_qiskit_matrix": {
+          "status": "failed",
+          "failing_tests": [
+            "test_textbook_cnot",
+            "test_kron",
+            "test_entangling_product"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "cv_y_basis_change",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 0.704
+      },
+      "alt": {
+        "alt_rx": "passed"
+      },
+      "wrong": {
+        "wrong_hadamard_only": {
+          "status": "failed",
+          "failing_tests": [
+            "test_maps_y_eigenstates"
+          ]
+        },
+        "wrong_s_instead_of_sdg": {
+          "status": "failed",
+          "failing_tests": [
+            "test_maps_y_eigenstates"
+          ]
+        },
+        "wrong_wrong_gate_order": {
+          "status": "failed",
+          "failing_tests": [
+            "test_maps_y_eigenstates"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "gr_diffuser",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 3,
+        "duration_s": 1.018
+      },
+      "alt": {
+        "alt_mcp": "passed"
+      },
+      "wrong": {
+        "wrong_no_hadamards": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2]",
+            "test_unitary[3]",
+            "test_unitary[4]"
+          ]
+        },
+        "wrong_no_x_layer": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2]",
+            "test_unitary[3]",
+            "test_unitary[4]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "gr_grover",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 9,
+        "duration_s": 1.208
+      },
+      "alt": {
+        "alt_mcp_and_rounding": "passed"
+      },
+      "wrong": {
+        "wrong_single_iteration": {
+          "status": "failed",
+          "failing_tests": [
+            "test_success_probability[3-110]",
+            "test_success_probability[3-001]",
+            "test_success_probability[4-0111]",
+            "test_success_probability[4-1000]",
+            "test_success_probability[5-10010]"
+          ]
+        },
+        "wrong_string_not_reversed": {
+          "status": "failed",
+          "failing_tests": [
+            "test_success_probability[2-01]",
+            "test_success_probability[2-10]",
+            "test_success_probability[3-110]",
+            "test_success_probability[3-001]",
+            "test_success_probability[4-0111]",
+            "test_success_probability[4-1000]",
+            "test_success_probability[5-10010]"
+          ]
+        },
+        "wrong_too_many_iterations": {
+          "status": "failed",
+          "failing_tests": [
+            "test_success_probability[2-01]",
+            "test_success_probability[2-10]",
+            "test_success_probability[3-110]",
+            "test_success_probability[3-001]",
+            "test_success_probability[4-0111]",
+            "test_success_probability[4-1000]",
+            "test_success_probability[5-10010]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "or_bernstein_vazirani",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 7,
+        "duration_s": 1.01
+      },
+      "alt": {
+        "alt_to_gate_registers": "passed"
+      },
+      "wrong": {
+        "wrong_no_final_hadamards": {
+          "status": "failed",
+          "failing_tests": [
+            "test_reads_secret[s0]",
+            "test_reads_secret[s1]",
+            "test_reads_secret[s2]",
+            "test_reads_secret[s3]",
+            "test_reads_secret[s4]",
+            "test_reads_secret[s5]",
+            "test_reads_secret[s6]"
+          ]
+        },
+        "wrong_output_qubit_not_minus": {
+          "status": "failed",
+          "failing_tests": [
+            "test_reads_secret[s0]",
+            "test_reads_secret[s1]",
+            "test_reads_secret[s2]",
+            "test_reads_secret[s3]",
+            "test_reads_secret[s4]",
+            "test_reads_secret[s5]"
+          ]
+        },
+        "wrong_reversed_readout": {
+          "status": "failed",
+          "failing_tests": [
+            "test_reads_secret[s1]",
+            "test_reads_secret[s2]",
+            "test_reads_secret[s3]",
+            "test_reads_secret[s4]",
+            "test_reads_secret[s5]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "or_bit_oracle",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 0.922
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_negates_wrong_input": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        },
+        "wrong_or_instead_of_xor": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        },
+        "wrong_x_not_undone": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "or_phase_oracle",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 6,
+        "duration_s": 0.892
+      },
+      "alt": {
+        "alt_ctrl_state": "passed",
+        "alt_diagonal_gate": "passed"
+      },
+      "wrong": {
+        "wrong_always_all_ones": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2-10]",
+            "test_unitary[3-110]",
+            "test_unitary[3-001]",
+            "test_unitary[4-0010]",
+            "test_unitary[4-1011]"
+          ]
+        },
+        "wrong_string_not_reversed": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2-10]",
+            "test_unitary[3-110]",
+            "test_unitary[3-001]",
+            "test_unitary[4-0010]",
+            "test_unitary[4-1011]"
+          ]
+        },
+        "wrong_x_not_undone": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2-10]",
+            "test_unitary[3-110]",
+            "test_unitary[3-001]",
+            "test_unitary[4-0010]",
+            "test_unitary[4-1011]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "qft_fourier_state",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 7,
+        "duration_s": 0.866
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_negative_exponent": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[2-1]",
+            "test_state[3-3]",
+            "test_state[3-5]",
+            "test_state[4-7]",
+            "test_state[4-2]"
+          ]
+        },
+        "wrong_textbook_fraction": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[2-1]",
+            "test_state[3-3]",
+            "test_state[3-5]",
+            "test_state[4-7]",
+            "test_state[4-2]"
+          ]
+        },
+        "wrong_weights_reversed": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[2-1]",
+            "test_state[3-3]",
+            "test_state[3-5]",
+            "test_state[4-7]",
+            "test_state[4-2]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "qft_matrix",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 4,
+        "duration_s": 1.246
+      },
+      "alt": {
+        "alt_library_gate": "passed"
+      },
+      "wrong": {
+        "wrong_inverse": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2]",
+            "test_unitary[3]",
+            "test_unitary[4]"
+          ]
+        },
+        "wrong_no_swaps": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary[2]",
+            "test_unitary[3]",
+            "test_unitary[4]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "qpe_phase_gate",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 6,
+        "duration_s": 1.105
+      },
+      "alt": {
+        "alt_library_iqft": "passed"
+      },
+      "wrong": {
+        "wrong_bit_reversed": {
+          "status": "failed",
+          "failing_tests": [
+            "test_output_state[2-1]",
+            "test_output_state[3-3]",
+            "test_output_state[3-6]",
+            "test_output_state[4-5]",
+            "test_output_state[4-11]"
+          ]
+        },
+        "wrong_eigenstate_not_prepared": {
+          "status": "failed",
+          "failing_tests": [
+            "test_output_state[2-1]",
+            "test_output_state[3-3]",
+            "test_output_state[3-6]",
+            "test_output_state[4-5]",
+            "test_output_state[4-11]",
+            "test_output_state[3-0]"
+          ]
+        },
+        "wrong_forward_qft": {
+          "status": "failed",
+          "failing_tests": [
+            "test_output_state[2-1]",
+            "test_output_state[3-3]",
+            "test_output_state[3-6]",
+            "test_output_state[4-5]",
+            "test_output_state[4-11]"
+          ]
+        },
+        "wrong_powers_reversed": {
+          "status": "failed",
+          "failing_tests": [
+            "test_output_state[2-1]",
+            "test_output_state[3-3]",
+            "test_output_state[3-6]",
+            "test_output_state[4-5]",
+            "test_output_state[4-11]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "rw_cancel_pairs",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 12,
+        "duration_s": 1.249
+      },
+      "alt": {
+        "alt_per_qubit_stack": "passed"
+      },
+      "wrong": {
+        "wrong_ignores_blocking_gates": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary[blocked_and_nested]",
+            "test_same_unitary[cx_direction]",
+            "test_same_unitary[nothing_to_do]"
+          ]
+        },
+        "wrong_ignores_cx_direction": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary[cx_direction]"
+          ]
+        },
+        "wrong_single_pass": {
+          "status": "failed",
+          "failing_tests": [
+            "test_gate_count[blocked_and_nested]",
+            "test_gate_count[cx_direction]"
+          ]
+        },
+        "wrong_treats_t_as_self_inverse": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary[blocked_and_nested]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "rw_cx_direction",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 4,
+        "duration_s": 1.011
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_hadamards_before_only": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary[three_qubits]",
+            "test_same_unitary[two_qubits]"
+          ]
+        },
+        "wrong_swaps_arguments": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary[three_qubits]",
+            "test_same_unitary[two_qubits]"
+          ]
+        },
+        "wrong_unchanged": {
+          "status": "failed",
+          "failing_tests": [
+            "test_direction_and_gate_set[three_qubits]",
+            "test_direction_and_gate_set[two_qubits]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "rw_cx_to_cz",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 6,
+        "duration_s": 1.097
+      },
+      "alt": {
+        "alt_transpiler_pass_free": "passed"
+      },
+      "wrong": {
+        "wrong_hadamard_on_control": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary[four_qubits]",
+            "test_same_unitary[three_qubits]",
+            "test_same_unitary[two_qubits]"
+          ]
+        },
+        "wrong_missing_second_hadamard": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary[four_qubits]",
+            "test_same_unitary[three_qubits]",
+            "test_same_unitary[two_qubits]"
+          ]
+        },
+        "wrong_plain_substitution": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary[four_qubits]",
+            "test_same_unitary[three_qubits]",
+            "test_same_unitary[two_qubits]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "rw_toffoli_clifford_t",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 2,
+        "duration_s": 1.086
+      },
+      "alt": {
+        "alt_transpiled": "passed"
+      },
+      "wrong": {
+        "wrong_missing_control_phase_fix": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        },
+        "wrong_one_t_sign_wrong": {
+          "status": "failed",
+          "failing_tests": [
+            "test_unitary"
+          ]
+        },
+        "wrong_uses_ccx": {
+          "status": "failed",
+          "failing_tests": [
+            "test_gate_set"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "sp_amplitudes_textbook",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 1.8
+      },
+      "alt": {
+        "alt_initialize_vector": "passed"
+      },
+      "wrong": {
+        "wrong_missing_i": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state"
+          ]
+        },
+        "wrong_reversed_kets": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "sp_basis_state_textbook",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 7,
+        "duration_s": 1.363
+      },
+      "alt": {
+        "alt_initialize_int": "passed"
+      },
+      "wrong": {
+        "wrong_reversed": {
+          "status": "failed",
+          "failing_tests": [
+            "test_basis_state[10]",
+            "test_basis_state[01]",
+            "test_basis_state[110]",
+            "test_basis_state[0010]",
+            "test_basis_state[01101]"
+          ]
+        },
+        "wrong_statevector_label": {
+          "status": "failed",
+          "failing_tests": [
+            "test_basis_state[10]",
+            "test_basis_state[01]",
+            "test_basis_state[110]",
+            "test_basis_state[0010]",
+            "test_basis_state[01101]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "sp_bell_phi_plus",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 1.591
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_no_entangler": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state"
+          ]
+        },
+        "wrong_psi_plus": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "sp_bell_psi_minus",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 1,
+        "duration_s": 1.033
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_phi_minus": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state"
+          ]
+        },
+        "wrong_psi_plus": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "sp_dicke",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 9,
+        "duration_s": 1.018
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_binomial_product": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[2-1]",
+            "test_state[3-1]",
+            "test_state[3-2]",
+            "test_state[4-2]",
+            "test_state[4-3]",
+            "test_state[5-2]",
+            "test_state[5-3]"
+          ]
+        },
+        "wrong_uses_initialize": {
+          "status": "failed",
+          "failing_tests": [
+            "test_built_from_gates[3-1]",
+            "test_built_from_gates[4-2]"
+          ]
+        },
+        "wrong_w_state_only": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[3-2]",
+            "test_state[4-2]",
+            "test_state[4-3]",
+            "test_state[5-2]",
+            "test_state[5-3]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "sp_ghz",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 7,
+        "duration_s": 1.531
+      },
+      "alt": {
+        "alt_star": "passed"
+      },
+      "wrong": {
+        "wrong_all_hadamard": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[2]",
+            "test_state[3]",
+            "test_state[4]",
+            "test_state[5]",
+            "test_state[6]"
+          ]
+        },
+        "wrong_off_by_one": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[2]",
+            "test_state[3]",
+            "test_state[4]",
+            "test_state[5]",
+            "test_state[6]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "sp_ghz_phase",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 12,
+        "duration_s": 1.278
+      },
+      "alt": {
+        "alt_rz_before_entangling": "passed"
+      },
+      "wrong": {
+        "wrong_negated_phase": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[0.3-2]",
+            "test_state[0.3-3]",
+            "test_state[0.3-4]",
+            "test_state[1.5707963267948966-2]",
+            "test_state[1.5707963267948966-3]",
+            "test_state[1.5707963267948966-4]",
+            "test_state[-1.1-2]",
+            "test_state[-1.1-3]",
+            "test_state[-1.1-4]"
+          ]
+        },
+        "wrong_no_phase": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[0.3-2]",
+            "test_state[0.3-3]",
+            "test_state[0.3-4]",
+            "test_state[1.5707963267948966-2]",
+            "test_state[1.5707963267948966-3]",
+            "test_state[1.5707963267948966-4]",
+            "test_state[-1.1-2]",
+            "test_state[-1.1-3]",
+            "test_state[-1.1-4]",
+            "test_state[3.141592653589793-2]",
+            "test_state[3.141592653589793-3]",
+            "test_state[3.141592653589793-4]"
+          ]
+        },
+        "wrong_phase_on_every_qubit": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[0.3-2]",
+            "test_state[0.3-3]",
+            "test_state[0.3-4]",
+            "test_state[1.5707963267948966-2]",
+            "test_state[1.5707963267948966-3]",
+            "test_state[1.5707963267948966-4]",
+            "test_state[-1.1-2]",
+            "test_state[-1.1-3]",
+            "test_state[-1.1-4]",
+            "test_state[3.141592653589793-2]",
+            "test_state[3.141592653589793-4]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "sp_ry_angle",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 5,
+        "duration_s": 1.363
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_half_angle": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[0.3]",
+            "test_state[1.0]",
+            "test_state[1.5707963267948966]",
+            "test_state[2.0]",
+            "test_state[-0.7]"
+          ]
+        },
+        "wrong_rx_instead": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[0.3]",
+            "test_state[1.0]",
+            "test_state[2.0]",
+            "test_state[-0.7]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "sp_w3",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 2,
+        "duration_s": 1.594
+      },
+      "alt": {
+        "alt_cascade": "passed"
+      },
+      "wrong": {
+        "wrong_ghz": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state"
+          ]
+        },
+        "wrong_half_angle": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state"
+          ]
+        },
+        "wrong_uses_initialize": {
+          "status": "failed",
+          "failing_tests": [
+            "test_built_from_gates"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "sp_w_n",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 7,
+        "duration_s": 1.216
+      },
+      "alt": {},
+      "wrong": {
+        "wrong_fixed_split": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[3]",
+            "test_state[4]",
+            "test_state[5]",
+            "test_state[6]"
+          ]
+        },
+        "wrong_half_angle": {
+          "status": "failed",
+          "failing_tests": [
+            "test_state[2]",
+            "test_state[3]",
+            "test_state[4]",
+            "test_state[5]",
+            "test_state[6]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "tp_basis_translation",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 6,
+        "duration_s": 1.869
+      },
+      "alt": {
+        "alt_level3_then_restore": "passed"
+      },
+      "wrong": {
+        "wrong_decompose_only": {
+          "status": "failed",
+          "failing_tests": [
+            "test_gate_set[no_swap]",
+            "test_gate_set[swap_last]",
+            "test_gate_set[with_swap]"
+          ]
+        },
+        "wrong_default_optimization_level": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary_without_permutation[swap_last]",
+            "test_same_unitary_without_permutation[with_swap]"
+          ]
+        },
+        "wrong_wrong_basis": {
+          "status": "failed",
+          "failing_tests": [
+            "test_gate_set[no_swap]",
+            "test_gate_set[swap_last]",
+            "test_gate_set[with_swap]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "tp_logical_unitary",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 3,
+        "duration_s": 2.11
+      },
+      "alt": {
+        "alt_manual_permutation": "passed"
+      },
+      "wrong": {
+        "wrong_final_permutation_only": {
+          "status": "failed",
+          "failing_tests": [
+            "test_logical_unitary[0]",
+            "test_logical_unitary[3]"
+          ]
+        },
+        "wrong_ignores_layout": {
+          "status": "failed",
+          "failing_tests": [
+            "test_logical_unitary[0]",
+            "test_logical_unitary[3]"
+          ]
+        }
+      },
+      "stub": "failed"
+    },
+    {
+      "task": "tp_route_line",
+      "errors": [],
+      "reference": {
+        "status": "passed",
+        "n_tests": 6,
+        "duration_s": 1.459
+      },
+      "alt": {
+        "alt_transpile_then_undo_permutation": "passed"
+      },
+      "wrong": {
+        "wrong_basis_only": {
+          "status": "failed",
+          "failing_tests": [
+            "test_basis_and_connectivity[five]",
+            "test_basis_and_connectivity[four_star]",
+            "test_basis_and_connectivity[three]"
+          ]
+        },
+        "wrong_plain_transpile": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary_without_permutation[five]",
+            "test_same_unitary_without_permutation[four_star]",
+            "test_same_unitary_without_permutation[three]"
+          ]
+        },
+        "wrong_trivial_initial_layout_only": {
+          "status": "failed",
+          "failing_tests": [
+            "test_same_unitary_without_permutation[five]",
+            "test_same_unitary_without_permutation[four_star]",
+            "test_same_unitary_without_permutation[three]"
+          ]
+        }
+      },
+      "stub": "failed"
+    }
+  ]
+}

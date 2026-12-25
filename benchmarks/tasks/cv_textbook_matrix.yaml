@@ -1,0 +1,18 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: cv_textbook_matrix
+title: Circuit from a matrix written in q0-first order
+category: conventions
+difficulty: medium
+traps:
+- endianness
+qassert_relevant: true
+entry_point: from_textbook_matrix
+signature: 'def from_textbook_matrix(m: np.ndarray) -> QuantumCircuit'
+prompt: |
+  Write `from_textbook_matrix(m)`. `m` is a 4x4 unitary `numpy.ndarray` for two qubits, written in the
+  textbook basis order |q0 q1> = |00>, |01>, |10>, |11>, where the LEFT label is qubit 0. So row/column
+  index 1 means q0 = 0, q1 = 1, and index 2 means q0 = 1, q1 = 0. (Equivalently: m = kron(A, B) means A
+  acts on qubit 0 and B on qubit 1.) This is the reverse of Qiskit's own matrix convention.
+
+  Return a 2-qubit `QuantumCircuit` that implements this operation on qubits 0 and 1.
+  A global phase is ignored.

@@ -1,0 +1,17 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: cv_cy_from_cx
+title: Controlled-Y from CX, S and Sdg
+category: conventions
+difficulty: medium
+traps:
+- phase
+- control_direction
+qassert_relevant: true
+entry_point: controlled_y
+signature: def controlled_y() -> QuantumCircuit
+prompt: |
+  Write `controlled_y()`. It returns a 3-qubit `QuantumCircuit` that implements a controlled-Y gate with
+  qubit 2 as the control and qubit 0 as the target (qubit 1 is untouched), using only `cx`, `s` and
+  `sdg` gates. Here Y = [[0, -i], [i, 0]].
+
+  The unitary must equal controlled-Y up to a global phase. Controlled-(-Y) is not accepted.

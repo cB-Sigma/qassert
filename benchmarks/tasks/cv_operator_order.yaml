@@ -1,0 +1,20 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: cv_operator_order
+title: Circuit for the matrix product A B A^dagger
+category: conventions
+difficulty: easy
+traps:
+- operator_order
+qassert_relevant: true
+entry_point: conjugate
+signature: 'def conjugate(a: QuantumCircuit, b: QuantumCircuit) -> QuantumCircuit'
+prompt: |
+  Write `conjugate(a, b)`. `a` and `b` are `QuantumCircuit`s on the same number of qubits n, with no
+  measurements. Let A and B be their unitary matrices.
+
+  Return an n-qubit `QuantumCircuit` whose unitary is the matrix product
+
+      A @ B @ A^dagger          (A^dagger is the conjugate transpose of A)
+
+  Remember that in a matrix product the rightmost factor acts on the state first.
+  A global phase is ignored.

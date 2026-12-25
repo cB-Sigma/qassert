@@ -1,0 +1,17 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: sp_dicke
+title: Dicke state D(n,k)
+category: state_preparation
+difficulty: hard
+traps:
+- angle_convention
+qassert_relevant: true
+entry_point: dicke
+signature: 'def dicke(n: int, k: int) -> QuantumCircuit'
+prompt: |
+  Write `dicke(n, k)` for 0 < k < n. It returns an n-qubit `QuantumCircuit` that takes |0...0> to the
+  Dicke state D(n, k): the equal superposition of all n-qubit basis states that have exactly k qubits
+  in |1>. Each of those C(n, k) basis states has amplitude 1/sqrt(C(n, k)).
+
+  Build the state from gates: do not use `initialize`, `StatePreparation`, `UnitaryGate`/`qc.unitary`, `reset`, or any other instruction that loads a vector or matrix directly, at any nesting level.
+  A global phase is ignored. The grader calls the function with n <= 5.

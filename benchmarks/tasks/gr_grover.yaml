@@ -1,0 +1,19 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: gr_grover
+title: Grover search for one marked item
+category: oracles_grover
+difficulty: hard
+traps:
+- endianness
+qassert_relevant: true
+entry_point: grover
+signature: 'def grover(n: int, marked: str) -> QuantumCircuit'
+prompt: |
+  Write `grover(n, marked)` for 2 <= n <= 5. `marked` is a bitstring of length n written the way Qiskit
+  prints bitstrings: the RIGHTMOST character is qubit 0.
+
+  Return an n-qubit `QuantumCircuit` with no ancillas and no measurements that runs Grover's algorithm
+  from |0...0>. In the output state, the probability of the basis state `marked` must be at least 0.9.
+
+  Build it from an oracle and a diffusion step: do not use `initialize`, `StatePreparation`,
+  `UnitaryGate`/`qc.unitary` or `reset`.

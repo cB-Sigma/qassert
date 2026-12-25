@@ -1,0 +1,30 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: api_assign_parameters
+title: Port bind_parameters to Qiskit 2.x
+category: api_migration
+difficulty: easy
+traps:
+- api_2x
+- operator_order
+qassert_relevant: false
+entry_point: bound
+signature: 'def bound(t: float, p: float) -> QuantumCircuit'
+prompt: |
+  The module below was written for Qiskit 0.x. `bind_parameters` no longer exists.
+
+      from qiskit import QuantumCircuit
+      from qiskit.circuit import Parameter
+
+      theta = Parameter("theta")
+      phi = Parameter("phi")
+      template = QuantumCircuit(2)
+      template.ry(theta, 0)
+      template.cx(0, 1)
+      template.rz(phi, 1)
+
+      def bound(t, p):
+          return template.bind_parameters({theta: t, phi: p})
+
+  Port it to Qiskit 2.x. `bound(t, p)` must return a 2-qubit `QuantumCircuit` with no free parameters
+  in which `theta` has the value `t` and `phi` has the value `p`. Calling `bound` several times with
+  different values must work.

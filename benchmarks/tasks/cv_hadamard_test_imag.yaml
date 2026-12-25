@@ -1,0 +1,23 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: cv_hadamard_test_imag
+title: Hadamard test for the imaginary part
+category: conventions
+difficulty: medium
+traps:
+- phase
+qassert_relevant: true
+entry_point: hadamard_test_imag
+signature: 'def hadamard_test_imag(theta: float) -> QuantumCircuit'
+prompt: |
+  Write `hadamard_test_imag(theta)` for a real angle `theta` in radians. It returns a 2-qubit
+  `QuantumCircuit` with no measurements that runs a Hadamard test, starting from |00>:
+
+  * qubit 0 is the ancilla,
+  * qubit 1 is the system; the circuit must first put it in the state |psi> = |1>,
+  * the unitary under test is U = diag(1, exp(i*theta)) acting on qubit 1.
+
+  In the output state, the ancilla must satisfy
+
+      P(qubit 0 = 0) - P(qubit 0 = 1) = Im <psi| U |psi> = sin(theta)
+
+  with exactly this sign.

@@ -1,0 +1,16 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: ar_add_const
+title: Add a classical constant modulo 2^n
+category: arithmetic
+difficulty: medium
+traps:
+- endianness
+- operator_order
+qassert_relevant: true
+entry_point: add_const
+signature: 'def add_const(n: int, c: int) -> QuantumCircuit'
+prompt: |
+  Write `add_const(n, c)` for n >= 1 and an integer 0 <= c < 2**n. It returns an n-qubit `QuantumCircuit`
+  (no ancillas) that maps each basis state |x> to |(x + c) mod 2**n>, where x is the integer whose bit i
+  is the value of qubit i (qubit 0 is the least significant bit). The unitary must equal this
+  permutation up to a global phase. The grader calls it with n <= 4.

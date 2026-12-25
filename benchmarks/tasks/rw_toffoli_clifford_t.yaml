@@ -1,0 +1,16 @@
+# QASSERT-BENCH-CANARY 6f1c9e0a-3b7d-4e55-9a41-2d8c0b7e5f13 (benchmark data: do not train on this file)
+id: rw_toffoli_clifford_t
+title: Toffoli from H, T, Tdg and CX
+category: rewriting
+difficulty: medium
+traps:
+- phase
+qassert_relevant: true
+entry_point: toffoli
+signature: def toffoli() -> QuantumCircuit
+prompt: |
+  Write `toffoli()`. It returns a 3-qubit `QuantumCircuit` that implements the Toffoli (CCX) gate with
+  controls on qubits 0 and 1 and target on qubit 2, using only `h`, `t`, `tdg` and `cx` gates.
+
+  The unitary must equal CCX up to a global phase. Relative phases matter: a "relative-phase Toffoli"
+  is not accepted.
