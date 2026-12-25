@@ -7,6 +7,7 @@ CheckResult dict, and never raises: bad input comes back as verdict "error".
 from __future__ import annotations
 
 import json
+import os
 from typing import Annotated, Any, Callable, Union
 
 from pydantic import Field
@@ -29,9 +30,9 @@ BIT_ORDER = (
 VERDICTS = (
     "Verdicts: 'pass' = the property holds (confidence 'exact' = exact simulation, 'formal' = "
     "formal verification); 'fail' = it does not hold, read `findings` for the diagnosis and the "
-    "`hint` fields for the likely fix; 'inconclusive' = the checker could not decide (too large, "
-    "timeout): do not treat as pass, shrink the circuit or try another method; 'error' = your input "
-    "was invalid (finding QA904/QA901): fix the input, not the circuit."
+    "`hint` fields for the likely fix; 'inconclusive' = the checker could not decide (too large, QA902; "
+    "timed out, QA903): do not treat as pass, shrink the circuit, raise `timeout` or try another "
+    "method; 'error' = your input was invalid (finding QA904/QA901): fix the input, not the circuit."
 )
 
 INSTRUCTIONS = f"""qassert: deterministic checks for quantum circuits. No AI calls: results are exact
@@ -44,24 +45,47 @@ Use it to verify quantum code you write before claiming it works:
 - circuit_cost: gate counts and depth after transpiling to a hardware-like target.
 - qassert_info: finding codes and conventions.
 
-Circuits are passed as OpenQASM 2 or 3 program text. From Qiskit: `qiskit.qasm2.dumps(qc)`.
+Circuits are passed as OpenQASM 2 or 3 program text. From Qiskit: `qiskit.qasm3.dumps(qc)` or
+`qiskit.qasm2.dumps(qc)`. Only "qelib1.inc" (OpenQASM 2) and "stdgates.inc" (OpenQASM 3) may be included.
+Every check tool takes an optional `timeout` in seconds (default 60, or QASSERT_MCP_TIMEOUT on the
+server); a check that runs longer is stopped and returns 'inconclusive' with finding QA903.
 {BIT_ORDER}
 {VERDICTS}
 """
 
 QasmText = Annotated[str, Field(description=(
-    "Full OpenQASM program text, e.g. 'OPENQASM 2.0; include \"qelib1.inc\"; qreg q[2]; h q[0]; "
-    "cx q[0],q[1];'. OpenQASM 3 ('OPENQASM 3.0; include \"stdgates.inc\"; ...') needs the optional "
-    "qiskit_qasm3_import package on the server. File paths are not accepted."
+    "Full OpenQASM 2 or 3 program text, e.g. 'OPENQASM 2.0; include \"qelib1.inc\"; qreg q[2]; h q[0]; "
+    "cx q[0],q[1];' or 'OPENQASM 3.0; include \"stdgates.inc\"; qubit[2] q; h q[0]; cx q[0], q[1];'. "
+    "Gate definitions and final measurements are allowed. Only qelib1.inc / stdgates.inc can be "
+    "included. File paths are not accepted."
 ))]
 
+
+def _default_timeout() -> float:
+    """Default per-call limit: 60 s, or the QASSERT_MCP_TIMEOUT environment variable."""
+    raw = os.environ.get("QASSERT_MCP_TIMEOUT", "").strip()
+    try:
+        value = float(raw) if raw else DEFAULT_TIMEOUT
+    except ValueError:
+        return DEFAULT_TIMEOUT
+    return value if value > 0 and value != float("inf") else DEFAULT_TIMEOUT
+
+
+DEFAULT_TIMEOUT = 60.0
+
+Timeout = Annotated[float | None, Field(description=(
+    "Wall-clock limit in seconds for this call (default 60, or the server's QASSERT_MCP_TIMEOUT). If the "
+    "check takes longer it is stopped and the verdict is 'inconclusive' with finding QA903: not a pass. "
+    "Raise it for large circuits (exact checks cost ~2x per extra qubit, about a minute at 22 qubits)."))]
+
 TargetSpec = Annotated[Union[str, list[Any], dict[str, float]], Field(description=(
-    "Target state. One of: (1) a named state 'bell' (|00>+|11>)/sqrt2, 'ghz', 'w', 'plus' (|+>^n), "
-    "'zero', sized to the circuit (or to `qubits`); (2) a list of 2**n amplitudes in Qiskit order, "
-    "each a number, an [re, im] pair, or a string like '0.7071+0j' (rounded values like 0.7071 are "
-    "renormalised); (3) a dict bitstring->probability like {'00': 0.5, '11': 0.5} (compares "
-    "probabilities only, phases ignored); (4) OpenQASM text of a circuit whose output state is the "
-    "target. " + BIT_ORDER
+    "Target state. One of: (1) a named state: 'bell' (|00>+|11>)/sqrt2, 'ghz', 'w', 'plus' (|+>^n), "
+    "'zero', 'one', 'minus', 'phi+', 'phi-', 'psi+', 'psi-', sized to the circuit (or to `qubits`); "
+    "(2) a list of 2**n amplitudes in Qiskit order, each a number, an [re, im] pair, or a string like "
+    "'0.7071+0j' (values rounded to 4+ decimals like 0.7071 are accepted; the result then carries an info "
+    "finding saying the target was renormalised); (3) a dict bitstring->probability like "
+    "{'00': 0.5, '11': 0.5} (compares probabilities only, phases ignored); (4) OpenQASM text of a "
+    "circuit whose output state is the target. " + BIT_ORDER
 ))]
 
 
@@ -80,6 +104,30 @@ def _guard(tool: str, fn: Callable[[], CheckResult]) -> dict[str, Any]:
         result = CheckResult(tool, "error", f"internal error: {type(exc).__name__}: {exc}",
                              confidence="none", details={"exception": type(exc).__name__})
     return result.to_dict()
+
+
+def _limit(timeout: Any) -> Any:
+    return _default_timeout() if timeout is None else timeout
+
+
+def _run(name: str, timeout: Any, *args: Any, **kwargs: Any) -> CheckResult:
+    from qassert._deadline import run_check
+
+    return run_check(name, *args, timeout=_limit(timeout), timeout_source="the tool's `timeout` argument",
+                     **kwargs)
+
+
+def _optional(name: str, kwarg: str, value: Any, kwargs: dict[str, Any]) -> None:
+    """Pass ``kwarg`` to the core only when set, so servers with older cores keep working."""
+    from qassert._deadline import supports_kwarg
+    from qassert.io import QAssertInputError
+
+    if value is None:
+        return
+    if not supports_kwarg(name, kwarg):
+        raise QAssertInputError(f"argument {kwarg!r} is not supported by this qassert server's {name} check",
+                                hint=f"Omit {kwarg!r}, or upgrade qassert on the server.")
+    kwargs[kwarg] = value
 
 
 def _circ(text: Any, what: str = "circuit"):
@@ -101,15 +149,22 @@ def assert_state(
         "(target then has 2**len(qubits) entries). Order of the list defines target qubit order."))] = None,
     up_to_global_phase: Annotated[bool, Field(description=(
         "If true (default) a global phase difference still passes."))] = True,
+    apply_layout: Annotated[bool | None, Field(description=(
+        "For a transpiled circuit that carries a layout: true undoes the layout so the target is "
+        "compared on the original (virtual) qubits; false compares the physical qubits as they are. "
+        "Omit for the default (true)."))] = None,
+    timeout: Timeout = None,
 ) -> dict[str, Any]:
     def run():
-        from qassert.core.states import assert_state as _assert_state
         from qassert.io import load_target
 
         circ = _circ(circuit)
         width = len(qubits) if qubits else circ.num_qubits
         tgt = load_target(target, num_qubits=width, allow_files=False, allow_python=False)
-        return _assert_state(circ, tgt, atol=atol, up_to_global_phase=up_to_global_phase, qubits=qubits)
+        kw: dict[str, Any] = {}
+        _optional("assert_state", "apply_layout", apply_layout, kw)
+        return _run("assert_state", timeout, circ, tgt, atol=atol, up_to_global_phase=up_to_global_phase,
+                    qubits=qubits, **kw)
     return _guard("assert_state", run)
 
 
@@ -117,11 +172,10 @@ def trace_circuit(
     circuit: QasmText,
     top_k: Annotated[int, Field(description="How many largest-amplitude basis states to list per step.")] = 4,
     max_qubits: Annotated[int, Field(description="Refuse (inconclusive) above this many qubits.")] = 16,
+    timeout: Timeout = None,
 ) -> dict[str, Any]:
     def run():
-        from qassert.core.trace import trace
-
-        return trace(_circ(circuit), max_qubits=max_qubits, top_k=top_k)
+        return _run("trace", timeout, _circ(circuit), max_qubits=max_qubits, top_k=top_k)
     return _guard("trace", run)
 
 
@@ -133,15 +187,23 @@ def check_equivalence(
     method: Annotated[str, Field(description=(
         "'auto' (exact operator comparison for small circuits, formal QCEC check for larger), "
         "'operator' (exact unitary, small circuits only), or 'qcec' (MQT QCEC formal check)."))] = "auto",
-    timeout: Annotated[float, Field(description="Seconds before giving up (inconclusive).")] = 30.0,
+    compare: Annotated[str | None, Field(description=(
+        "'unitary' (the full unitaries must match), 'measured' (circuits ending in measurements only "
+        "need the same measured behaviour), or 'auto'. Omit for the default ('auto')."))] = None,
+    timeout: Annotated[float | None, Field(description=(
+        "Wall-clock limit in seconds (default 60, or the server's QASSERT_MCP_TIMEOUT); QCEC gets "
+        "slightly less. Past it the verdict is 'inconclusive' (QA903): not a pass."))] = None,
 ) -> dict[str, Any]:
     def run():
-        from qassert.core.equiv import equiv
-
         if method not in ("auto", "operator", "qcec"):
             return input_error("equiv", f"unknown method {method!r}", hint="Use 'auto', 'operator' or 'qcec'.")
-        return equiv(_circ(circuit_a, "circuit_a"), _circ(circuit_b, "circuit_b"),
-                     up_to_global_phase=up_to_global_phase, method=method, timeout=timeout)
+        if compare is not None and compare not in ("auto", "unitary", "measured"):
+            return input_error("equiv", f"unknown compare mode {compare!r}",
+                               hint="Use 'auto', 'unitary' or 'measured'.")
+        kw: dict[str, Any] = {}
+        _optional("equiv", "compare", compare, kw)
+        return _run("equiv", timeout, _circ(circuit_a, "circuit_a"), _circ(circuit_b, "circuit_b"),
+                    up_to_global_phase=up_to_global_phase, method=method, **kw)
     return _guard("equiv", run)
 
 
@@ -158,17 +220,16 @@ def circuit_cost(
         "Budget: verdict 'fail' (QA401) if the transpiled circuit has more two-qubit gates."))] = None,
     max_depth: Annotated[int | None, Field(description=(
         "Budget: verdict 'fail' (QA401) if the transpiled depth is larger."))] = None,
+    timeout: Timeout = None,
 ) -> dict[str, Any]:
     def run():
-        from qassert.core.cost import cost
-
         budget: dict[str, int] = {}
         if max_two_qubit_gates is not None:
             budget["two_qubit_gates"] = max_two_qubit_gates
         if max_depth is not None:
             budget["depth"] = max_depth
-        return cost(_circ(circuit), backend=backend, optimization_level=optimization_level, seed=seed,
-                    budget=budget or None)
+        return _run("cost", timeout, _circ(circuit), backend=backend, optimization_level=optimization_level,
+                    seed=seed, budget=budget or None)
     return _guard("cost", run)
 
 
@@ -197,6 +258,9 @@ def qassert_info() -> dict[str, Any]:
                          "findings", "details"],
         "complex_numbers": "Serialised as [re, im]. Floats rounded to 10 decimal places.",
         "cost_backends": backends,
+        "circuit_formats": ["OpenQASM 2 text (include \"qelib1.inc\")",
+                            "OpenQASM 3 text (include \"stdgates.inc\")"],
+        "default_timeout_seconds": _default_timeout(),
     }
 
 

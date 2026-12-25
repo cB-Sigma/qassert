@@ -96,6 +96,15 @@ def trace(circuit: QuantumCircuit, *, max_qubits: int = 16, top_k: int = 4) -> C
     if n == 0:
         return input_error(TOOL, "circuit has no qubits")
     limit = min(max_qubits, _sim.MAX_STATEVECTOR_QUBITS)
+    # A circuit that is too wide but leaves most qubits idle (typically one transpiled for a large
+    # device) is traced on the qubits its gates act on; idle qubits stay in |0> and are left out.
+    labels = list(range(n))
+    active = sorted(_sim.touched_qubits(prepared)) or [0]
+    total = n
+    if n > limit and len(active) <= limit:
+        prepared = _sim.restrict_qubits(prepared, active)
+        labels = active
+        n = len(active)
     if n > limit:
         message = f"The circuit has {n} qubits; trace simulates at most {limit}."
         return CheckResult(
@@ -126,6 +135,17 @@ def trace(circuit: QuantumCircuit, *, max_qubits: int = 16, top_k: int = 4) -> C
         f"information > {MUTUAL_INFORMATION_TOL:g} bits). In states like GHZ on 3+ qubits such a pair can be "
         "only classically correlated once the other qubits are ignored.",
     ]
+    if n < total:
+        notes.append(
+            f"The circuit has {total} qubits but gates act on only {n} of them (details.qubits_traced). Idle "
+            "qubits stay in |0> and are left out: bit i (from the right) of every basis label is qubit "
+            "qubits_traced[i]; all other qubit numbers are the circuit's own."
+        )
+    if getattr(circuit, "layout", None) is not None:
+        notes.append(
+            "The circuit carries a transpiler layout: qubit numbers are its own (physical) qubits, "
+            "not those of the original circuit."
+        )
     if not with_pairs:
         notes.append(f"entangled_pairs is null: it is only computed for circuits of at most {MAX_PAIR_QUBITS} qubits.")
 
@@ -142,22 +162,31 @@ def trace(circuit: QuantumCircuit, *, max_qubits: int = 16, top_k: int = 4) -> C
         record: dict[str, Any] = {
             "index": op.index,
             "gate": op.operation.name,
-            "qubits": list(op.qubits),
+            "qubits": [labels[q] for q in op.qubits],
             "params": [_param(p) for p in getattr(op.operation, "params", [])],
         }
-        record.update(_snapshot(state, n, top_k, with_pairs))
+        snapshot = _snapshot(state, n, top_k, with_pairs)
+        if n < total:
+            for marginal in snapshot["qubit_marginals"]:
+                marginal["qubit"] = labels[marginal["qubit"]]
+            if snapshot["entangled_pairs"] is not None:
+                snapshot["entangled_pairs"] = [[labels[i], labels[j]] for i, j in snapshot["entangled_pairs"]]
+        record.update(snapshot)
         steps.append(record)
     if problem is None:
         problem = prepared.unsupported
 
     findings: list[Finding] = []
     details: dict[str, Any] = {
-        "num_qubits": n,
+        "num_qubits": total,
         "notes": notes,
         "steps": steps,
         "truncated": problem is not None,
         "measurements_stripped": prepared.stripped_measurements,
     }
+    if n < total:
+        details["qubits_traced"] = labels
+        details["idle_qubits_skipped"] = total - n
     summary = f"Traced {len(steps)} instruction(s) on {n} qubit(s)."
     if problem is not None:
         findings.append(
@@ -186,7 +215,7 @@ def trace(circuit: QuantumCircuit, *, max_qubits: int = 16, top_k: int = 4) -> C
         TOOL,
         "pass",
         summary,
-        metrics={"num_qubits": n, "num_steps": len(steps)},
+        metrics={"num_qubits": total, "num_steps": len(steps), **({"num_qubits_traced": n} if n < total else {})},
         findings=findings,
         details=details,
     )
@@ -203,4 +232,3 @@ def _param(value: Any) -> Any:
     if isinstance(value, np.ndarray):
         return f"<array shape={value.shape}>"
     return f"<{type(value).__name__}>"
-

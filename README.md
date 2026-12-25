@@ -1,5 +1,7 @@
 # qassert
 
+[![CI](https://github.com/cB-Sigma/qassert/actions/workflows/ci.yml/badge.svg)](https://github.com/cB-Sigma/qassert/actions/workflows/ci.yml)
+
 Deterministic checks for quantum circuits, built for AI coding agents and CI.
 
 When an agent writes quantum code, it needs a reliable oracle to tell it whether
@@ -28,10 +30,29 @@ pip install qassert            # library, CLI, pytest plugin
 pip install "qassert[mcp]"     # plus the MCP server
 ```
 
-Requires Python >= 3.10, Qiskit 2.x and mqt.qcec 3.x. Two packages are optional:
+Requires Python >= 3.10 (tested on 3.10–3.13, Linux and macOS), Qiskit 2.x,
+mqt.qcec 3.x and `qiskit_qasm3_import` (the OpenQASM 3 parser, installed
+automatically). One package is optional:
 
-- `qiskit_qasm3_import` parses OpenQASM 3 input. OpenQASM 2 needs nothing extra.
 - `qiskit-ibm-runtime` lets `cost` use IBM fake backends such as `FakeSherbrooke`.
+
+## Circuit input
+
+Every front end (CLI, MCP, pytest helpers) accepts circuits as:
+
+- **OpenQASM 2** text or `.qasm`/`.qasm2` files, parsed by `qiskit.qasm2` with the
+  legacy `qelib1.inc` gate set (so `qiskit.qasm2.dumps` output round-trips).
+- **OpenQASM 3** text or `.qasm3` files (detected by the `OPENQASM 3` header),
+  parsed by `qiskit.qasm3.loads`. `include "stdgates.inc";`, `gate` definitions,
+  `ctrl @` / `inv @` modifiers, `U(...)` and measurements (`c = measure q;`) work,
+  and `qiskit.qasm3.dumps` output round-trips. Includes other than `stdgates.inc`
+  are read from the `.qasm3` file's directory. Qiskit's importer does not support
+  every OpenQASM 3 feature (for example `for` loops, subroutines, or gates outside
+  `stdgates.inc` such as `sxdg`): those come back as an input error (QA904).
+- On the CLI and in pytest also a `QuantumCircuit`, or a Python file (see below).
+
+When file access is disabled (always, in the MCP server), only `qelib1.inc` and
+`stdgates.inc` may be included, so program text cannot make qassert read files.
 
 ## CLI
 
@@ -49,7 +70,10 @@ zero-argument `build()` or `circuit()` function. **Loading a `.py` file runs it.
 qassert state bell.qasm --target bell
 qassert state circuit.py:qc --target '{"00": 0.5, "11": 0.5}'
 qassert state prep.qasm --target '[0.7071, 0, 0, 0.7071]' --qubits 0,1
+qassert state bell.qasm3 --target bell --timeout 60
+qassert state transpiled.qasm --target ghz --no-apply-layout
 qassert equiv original.qasm optimised.qasm --method auto --timeout 30
+qassert equiv measured_a.qasm3 measured_b.qasm3 --compare measured
 qassert trace bell.qasm --top-k 4
 qassert cost circuit.qasm --backend generic-heavyhex --opt-level 2 --seed 0 --max-2q 40 --max-depth 120
 qassert backends      # backend names accepted by cost
@@ -61,15 +85,28 @@ qassert codes         # finding codes
   JSON document. Usage errors print one too.
 - **Exit codes.** `0` pass, `1` fail, `2` inconclusive, `3` error (invalid input
   or internal error).
+- **`--timeout SECONDS`** (`state`, `equiv`, `trace`, `cost`): wall-clock limit.
+  A check that runs longer is stopped; the verdict is `inconclusive` with QA903
+  (exit code 2). Default: no limit. For `equiv`, QCEC gets slightly less than the
+  limit (otherwise its own default of 30 s applies).
+- **`state --no-apply-layout`**: for a transpiled circuit that carries a layout,
+  compare the physical qubits as they are instead of undoing the layout first.
+- **`equiv --compare auto|unitary|measured`**: what has to match: the full
+  unitary, or only the measured behaviour of circuits that end in measurements.
+  Omitted, the check's default (`auto`) applies.
+
+`--no-apply-layout` and `--compare` are only passed to the check when given. If
+the installed check does not support one of them, the result is an input error
+(exit 3) that says so.
 
 ### Targets (`--target`)
 
-- **A named state:** `bell` (Φ+), `ghz`, `w`, `plus`, `zero`. Each is sized to
-  the circuit, or to `--qubits` if given.
+- **A named state:** `zero`, `one`, `plus`, `minus` (product states), `ghz`, `w`,
+  each sized to the circuit or to `--qubits`; and the two-qubit Bell states
+  `bell` (= `phi+`), `phi-`, `psi+`, `psi-`. The list is defined once, in
+  `qassert.core.states.NAMED_STATES`.
 - **A JSON list of 2**n amplitudes.** Each amplitude is a number, an `[re, im]`
-  pair, or a string such as `"0.7071+0.7071j"`. Lists within 1e-3 of normalised
-  are renormalised, so rounded values like `0.7071` work. Anything further off
-  is an input error.
+  pair, or a string such as `"0.7071+0.7071j"`.
 - **A JSON dict mapping bitstrings to probabilities.** Only probabilities are
   compared.
 - **A `.json` file** holding any of the above.
@@ -78,6 +115,14 @@ qassert codes         # finding codes
 
 **Bit ordering follows Qiskit (little-endian).** Qubit 0 is the rightmost
 character of a bitstring and the least significant bit of a statevector index.
+
+**Normalisation.** The input layer (`qassert.io.load_target`) checks the format,
+the length (2**n), that values are finite, and that they are not all zero. It
+does **not** renormalise. `assert_state` decides: a target whose norm (or
+probability sum) is off from 1 only by decimal rounding of its entries
+(e.g. `0.7071`) is renormalised, and the result carries an info finding (QA107,
+"Target renormalised") with the original norm. Anything further off is an input
+error (QA904). See [Checks](#checks) for the exact rule.
 
 ## MCP server (for agents)
 
@@ -91,10 +136,30 @@ character of a bitstring and the least significant bit of a statevector index.
 
 It also has a resource, `qassert://codes`.
 
-Every tool takes **OpenQASM text**. The server never accepts file paths or Python
-files, so an agent cannot use it to make the server run code. Every tool returns
-the result JSON below. Bad input comes back as `verdict: "error"` and does not
-crash the server.
+Every tool takes **OpenQASM 2 or 3 text**. The server never accepts file paths or
+Python files, and only `qelib1.inc` / `stdgates.inc` may be included, so an agent
+cannot use it to make the server run code or read files. Every tool returns the
+result JSON below. Bad input comes back as `verdict: "error"` and does not crash
+the server.
+
+Tool arguments:
+
+| Tool | Arguments (required in bold) |
+|---|---|
+| `assert_state` | **`circuit`**, **`target`**, `atol` (1e-6), `qubits`, `up_to_global_phase` (true), `apply_layout`, `timeout` |
+| `check_equivalence` | **`circuit_a`**, **`circuit_b`**, `up_to_global_phase` (true), `method` (`auto`\|`operator`\|`qcec`), `compare` (`auto`\|`unitary`\|`measured`), `timeout` |
+| `trace_circuit` | **`circuit`**, `top_k` (4), `max_qubits` (16), `timeout` |
+| `circuit_cost` | **`circuit`**, `backend`, `optimization_level` (2), `seed` (0), `max_two_qubit_gates`, `max_depth`, `timeout` |
+| `qassert_info` | none |
+
+- **`timeout`** (seconds) is a wall-clock limit per call. The default is 60 s,
+  or the value of the `QASSERT_MCP_TIMEOUT` environment variable of the server
+  process. A check that runs longer is stopped and returns `inconclusive` with
+  QA903; the finding says which limit was hit and how to raise it. For
+  `check_equivalence`, QCEC gets slightly less than the limit.
+- **`apply_layout`** and **`compare`** are passed to the check only when given,
+  so the server works with checks that predate them (they then return an input
+  error naming the argument).
 
 Claude Code:
 
@@ -115,7 +180,18 @@ Generic `mcpServers` config:
 }
 ```
 
-From Qiskit, get the text with `qiskit.qasm2.dumps(circuit)`.
+From Qiskit, get the text with `qiskit.qasm3.dumps(circuit)` or
+`qiskit.qasm2.dumps(circuit)`.
+
+To change the default limit:
+
+```json
+{
+  "mcpServers": {
+    "qassert": {"command": "qassert-mcp", "env": {"QASSERT_MCP_TIMEOUT": "300"}}
+  }
+}
+```
 
 ## pytest
 
@@ -146,6 +222,55 @@ On failure, the helpers raise `AssertionError` with the verdict, the findings an
 their hints. They treat `inconclusive` as a failure unless you pass
 `allow_inconclusive=True`.
 
+**Time limits.** Every helper (`assert_state_ok`, `assert_equiv_ok`,
+`assert_cost_ok`, and the fixture's `state`, `equiv`, `trace`, `cost`) takes
+`timeout=` in seconds (`None` = no limit). The default comes from the ini option
+or the command line, and is no limit if neither is set:
+
+```ini
+# pytest.ini / [tool.pytest.ini_options]
+qassert_timeout = 120
+```
+
+```bash
+pytest --qassert-timeout 120     # overrides the ini option; 0 = no limit
+```
+
+A check that exceeds the limit is `inconclusive` (QA903), so the assertion fails
+unless `allow_inconclusive=True`. In `assert_equiv_ok`, `timeout` is the
+wall-clock limit (QCEC gets slightly less); `qcec_timeout=` sets QCEC's own limit.
+
+## Library and time limits
+
+```python
+from qassert import run_check
+from qassert.io import load_circuit, load_target
+
+qc = load_circuit("prep.qasm3")
+result = run_check("assert_state", qc, load_target("ghz"), timeout=60)
+if result.verdict == "inconclusive":
+    print(result.findings[0].message)   # QA903: which limit, and how to raise it
+```
+
+`run_check(name, *args, timeout=None, **kwargs)` runs a core check (`"assert_state"`,
+`"equiv"`, `"trace"` or `"cost"`) with the given arguments and returns its
+`CheckResult`. The plain functions (`qassert.assert_state`, …) have no time limit.
+
+- With a `timeout`, the check runs in a separate worker process (a fresh
+  `python -m qassert._deadline`, not `fork`, so it behaves the same on Linux and
+  macOS). At the limit the worker and its process group are killed and reaped,
+  and the result is verdict `inconclusive`, confidence `none`, finding QA903.
+- Small inputs run in-process even with a `timeout`, because they finish faster
+  than a worker starts (about 0.4 s): at most 14 qubits and 2,000 instructions in
+  total (`inline_max_qubits`, `inline_max_ops`).
+- Inputs are pickled to the worker. A circuit that cannot be pickled (for example
+  a gate class defined inside a function) is sent as OpenQASM 3 with its global
+  phase. If neither works (a circuit with a layout and an unpicklable gate), the
+  check runs in-process without the limit and `details.timeout_enforced` is
+  `false`.
+- Exact statevector checks double in cost with each qubit: a 22-qubit check takes
+  about a minute.
+
 ## Result JSON
 
 ```json
@@ -175,6 +300,23 @@ their hints. They treat `inconclusive` as a failure unless you pass
 - **Numbers**: complex numbers are `[re, im]`, and floats are rounded to 10
   decimal places.
 
+## Checks
+
+<!-- COORDINATOR: reconcile this section with the core changes (QA107/QA108,
+apply_layout, compare, renormalisation rule, size limits). -->
+
+What each check guarantees, its options, and its finding codes. *(To be
+reconciled with the current core.)*
+
+- `assert_state(circuit, target, *, atol=1e-6, up_to_global_phase=True, qubits=None, apply_layout=...)`
+- `equiv(a, b, *, up_to_global_phase=True, method="auto", timeout=30.0, compare=...)`
+- `trace(circuit, *, max_qubits=16, top_k=4)`
+- `cost(circuit, *, backend=None, optimization_level=2, seed=0, budget=None)`
+
+Target renormalisation rule (core): renormalise only when the deviation is
+consistent with decimal rounding of the entries (each entry within 5e-5 of its
+renormalised value), and report it as QA107.
+
 ### Finding codes
 
 | Code | Meaning |
@@ -185,6 +327,8 @@ their hints. They treat `inconclusive` as a failure unless you pass
 | QA104 | Differs only by global phase |
 | QA105 | Probabilities match, phases differ |
 | QA106 | Matches after one single-qubit gate correction |
+| QA107 | Target renormalised (info) |
+| QA108 | Ancilla qubits not returned to \|0> |
 | QA201 | Circuits not equivalent (with counterexample) |
 | QA202 | Equivalent after qubit permutation |
 | QA203 | Equivalent up to one single-qubit gate at start or end |
@@ -193,7 +337,7 @@ their hints. They treat `inconclusive` as a failure unless you pass
 | QA401 | Cost budget exceeded |
 | QA901 | Unsupported circuit feature (mid-circuit measurement, classical control) |
 | QA902 | Too large for exact checking |
-| QA903 | Checker timed out or returned no information |
+| QA903 | Checker timed out or returned no information (including a `timeout` / `--timeout` wall-clock limit) |
 | QA904 | Invalid input (could not parse circuit or target, width mismatch, etc.) |
 
 ## Cost backends
@@ -237,12 +381,14 @@ How the counts work:
   - Exact state checks run up to 24 qubits.
   - Exact operator equivalence runs up to about 10 qubits by default. Larger
     circuits go to QCEC.
-  - When a check is too large or times out, the verdict is `inconclusive`.
+  - When a check is too large (QA902) or exceeds a time limit (QA903), the
+    verdict is `inconclusive`.
 - **Not supported in v0.1:**
   - mid-circuit measurement and classical control in state checks (QA901)
   - noise models
   - sampling-based checks
-- **OpenQASM 3** needs `qiskit_qasm3_import`.
+- **Time limits** are enforced on POSIX systems (Linux, macOS). Other
+  platforms are untested.
 
 ## License
 

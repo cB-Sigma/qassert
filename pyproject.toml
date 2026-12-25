@@ -9,15 +9,44 @@ description = "Deterministic checks for quantum circuits, built for AI coding ag
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = [
+  "quantum", "quantum-computing", "qiskit", "openqasm", "verification", "equivalence-checking",
+  "testing", "pytest", "mcp", "ai-agents", "statevector",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Physics",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Software Development :: Testing",
+  "Framework :: Pytest",
+]
 dependencies = [
   "qiskit>=2.0,<3",
+  "qiskit_qasm3_import>=0.5",
   "mqt.qcec>=3.0",
   "numpy>=1.26",
 ]
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.0"]
-dev = ["pytest>=8", "mcp>=2.0"]
+dev = ["pytest>=8", "mcp>=2.0", "build>=1.2", "twine>=5"]
+
+[project.urls]
+Homepage = "https://github.com/cB-Sigma/qassert"
+Repository = "https://github.com/cB-Sigma/qassert"
+Issues = "https://github.com/cB-Sigma/qassert/issues"
+Changelog = "https://github.com/cB-Sigma/qassert/releases"
 
 [project.scripts]
 qassert = "qassert.cli:main"
@@ -28,6 +57,9 @@ qassert = "qassert.pytest_plugin"
 
 [tool.hatch.version]
 path = "src/qassert/_version.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/qassert", "tests", "README.md", "LICENSE", "DESIGN.md", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

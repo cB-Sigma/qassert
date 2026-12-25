@@ -1,0 +1,448 @@
+"""Wall-clock time limits for qassert checks.
+
+``run_check(name, *args, timeout=..., **kwargs)`` runs one core check
+(``assert_state``, ``equiv``, ``trace`` or ``cost``) and returns its
+``CheckResult``. With a ``timeout`` and inputs that are not trivially small,
+the check runs in a separate worker process (``python -m qassert._deadline``)
+that is killed, together with anything it started, when the limit is reached.
+The result is then verdict ``"inconclusive"``, confidence ``"none"``, with a
+QA903 finding that names the limit and how to raise it.
+
+Why a fresh interpreter (``subprocess``) rather than ``multiprocessing``:
+
+* no ``fork()`` of a process that may hold threads or macOS Accelerate/GCD
+  state, so it behaves the same on Linux and macOS;
+* the caller's ``__main__`` module is never re-imported in the worker, so
+  scripts without an ``if __name__ == "__main__":`` guard and the MCP server's
+  stdio channel are safe (the worker's stdout is redirected to stderr; the
+  result travels over a private pipe).
+
+Small inputs (at most ``INLINE_MAX_QUBITS`` qubits and ``INLINE_MAX_OPS``
+instructions in total) run inline: they finish in well under a second, far
+less than the cost of starting a worker.
+
+This module imports nothing heavy at import time.
+"""
+
+from __future__ import annotations
+
+import os
+import pickle
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+__all__ = ["run_check", "CHECKS", "INLINE_MAX_QUBITS", "INLINE_MAX_OPS", "timeout_result", "inner_timeout",
+           "supports_kwarg"]
+
+#: Check names accepted by run_check -> (module, function, tool name in results).
+CHECKS: dict[str, tuple[str, str, str]] = {
+    "assert_state": ("qassert.core.states", "assert_state", "assert_state"),
+    "equiv": ("qassert.core.equiv", "equiv", "equiv"),
+    "trace": ("qassert.core.trace", "trace", "trace"),
+    "cost": ("qassert.core.cost", "cost", "cost"),
+}
+_ALIASES = {
+    "state": "assert_state",
+    "check_equivalence": "equiv",
+    "equivalence": "equiv",
+    "trace_circuit": "trace",
+    "circuit_cost": "cost",
+}
+
+#: Inputs at or below both limits run in-process even when a timeout is set.
+INLINE_MAX_QUBITS = 14
+INLINE_MAX_OPS = 2000
+
+#: Seconds to wait for a killed worker to be reaped.
+_KILL_GRACE = 5.0
+_DEFAULT_SOURCE = "the `timeout` argument of qassert.run_check"
+
+
+def _resolve(name: str) -> tuple[str, str, str]:
+    key = _ALIASES.get(name, name)
+    if key not in CHECKS:
+        raise ValueError(f"unknown check {name!r}; expected one of {sorted(CHECKS)}")
+    return CHECKS[key]
+
+
+def _call_inline(name: str, args: tuple, kwargs: dict):
+    import importlib
+
+    module, func, _tool = _resolve(name)
+    return getattr(importlib.import_module(module), func)(*args, **kwargs)
+
+
+# ------------------------------------------------------------ cost estimate
+
+def _width_and_ops(obj: Any) -> tuple[int, int]:
+    """(qubits, instructions) of a circuit-like or state-like object; (0, 0) if neither."""
+    try:
+        from qiskit import QuantumCircuit
+    except ImportError:  # pragma: no cover
+        return 0, 0
+    if isinstance(obj, QuantumCircuit):
+        return obj.num_qubits, len(obj.data)
+    dims = getattr(obj, "dims", None)  # Statevector / DensityMatrix
+    if callable(dims):
+        try:
+            return len(dims()), 0
+        except Exception:
+            return 0, 0
+    if hasattr(obj, "__len__") and not isinstance(obj, (str, bytes, dict)):
+        try:
+            n = len(obj)
+        except TypeError:
+            return 0, 0
+        return (max(n - 1, 0).bit_length(), 0) if n > 0 else (0, 0)
+    return 0, 0
+
+
+def is_small(args: tuple, kwargs: dict, *, max_qubits: int = INLINE_MAX_QUBITS,
+             max_ops: int = INLINE_MAX_OPS) -> bool:
+    """True if every circuit/state argument is small enough to run inline."""
+    width = 0
+    ops = 0
+    for value in list(args) + list(kwargs.values()):
+        w, o = _width_and_ops(value)
+        width = max(width, w)
+        ops += o
+    return width <= max_qubits and ops <= max_ops
+
+
+# ------------------------------------------------------------ results
+
+def _fmt_seconds(t: float) -> str:
+    return f"{t:g} s"
+
+
+def timeout_result(tool: str, timeout: float, source: str | None = None, elapsed: float | None = None):
+    """The CheckResult returned when a check exceeds its wall-clock limit (QA903)."""
+    from qassert.result import CheckResult, Finding
+
+    source = source or _DEFAULT_SOURCE
+    message = (f"{tool} did not finish within the {_fmt_seconds(timeout)} time limit "
+               f"(set by {source}); the worker process was stopped and nothing was decided.")
+    hint = (f"Raise the limit with {source} (e.g. {_fmt_seconds(max(2 * timeout, 10.0))}), "
+            "or check a smaller circuit or a subset of qubits. Exact statevector checks double in cost "
+            "with every qubit (about a minute at 22 qubits).")
+    details: dict[str, Any] = {"timeout_seconds": timeout, "timeout_source": source}
+    if elapsed is not None:
+        details["elapsed_seconds"] = round(elapsed, 3)
+    return CheckResult(
+        tool, "inconclusive", f"timed out after {_fmt_seconds(timeout)}; not decided",
+        confidence="none",
+        findings=[Finding("QA903", message, severity="warning", hint=hint,
+                          data={"timeout_seconds": timeout, "limit": source})],
+        details=details,
+    )
+
+
+def _result_from_dict(d: dict[str, Any]):
+    from qassert.result import CheckResult, Finding
+
+    findings = [Finding(f["code"], f["message"], severity=f.get("severity", "error"), hint=f.get("hint"),
+                        location=f.get("location"), data=f.get("data")) for f in d.get("findings", [])]
+    return CheckResult(d["tool"], d["verdict"], d["summary"], confidence=d.get("confidence", "none"),
+                       metrics=dict(d.get("metrics") or {}), findings=findings,
+                       details=dict(d.get("details") or {}))
+
+
+# ------------------------------------------------------------ circuit fallback encoding
+
+class _QasmCircuit:
+    """A circuit sent as OpenQASM text when it cannot be pickled for the worker."""
+
+    def __init__(self, text: str, global_phase: float, name: str | None):
+        self.text = text
+        self.global_phase = global_phase
+        self.name = name
+
+    def load(self):
+        from qassert.io import parse_qasm
+
+        qc = parse_qasm(self.text)
+        qc.global_phase = self.global_phase
+        if self.name:
+            qc.name = self.name
+        return qc
+
+
+def _qasm_encode(value: Any) -> Any:
+    from qiskit import QuantumCircuit
+
+    if not isinstance(value, QuantumCircuit):
+        return value
+    if getattr(value, "layout", None) is not None:
+        raise ValueError("circuit has a layout, which OpenQASM cannot carry")
+    if value.parameters:
+        raise ValueError("circuit has unbound parameters")
+    from qiskit import qasm2, qasm3
+
+    try:
+        text = qasm3.dumps(value)
+    except Exception:
+        text = qasm2.dumps(value)
+    try:
+        phase = float(value.global_phase)
+    except TypeError as exc:
+        raise ValueError("circuit has a symbolic global phase") from exc
+    return _QasmCircuit(text, phase, value.name)
+
+
+def _qasm_decode(value: Any) -> Any:
+    return value.load() if isinstance(value, _QasmCircuit) else value
+
+
+# ------------------------------------------------------------ worker side
+
+def _worker_main() -> int:  # pragma: no cover - exercised through subprocesses
+    """Entry point of ``python -m qassert._deadline``: read a job on stdin, write the result."""
+    stdin = sys.stdin.buffer
+    out_fd = os.dup(1)
+    os.dup2(2, 1)  # anything the check prints goes to stderr, never into the result pipe
+    sys.stdout = sys.stderr
+    out = os.fdopen(out_fd, "wb")
+
+    def send(msg: tuple) -> None:
+        try:
+            data = pickle.dumps(msg, protocol=pickle.HIGHEST_PROTOCOL)
+        except Exception as exc:
+            if msg[0] == "ok":
+                data = pickle.dumps(("dict", msg[1].to_dict()))
+            else:
+                data = pickle.dumps(("exc", RuntimeError(f"{type(msg[1]).__name__}: {msg[1]} ({exc})")))
+        out.write(data)
+        out.flush()
+
+    try:
+        job = pickle.loads(stdin.read())
+    except Exception as exc:
+        send(("decode_error", f"{type(exc).__name__}: {exc}"))
+        return 0
+
+    parent = job.get("parent_pid")
+    hard_limit = job.get("hard_limit")
+
+    def watchdog() -> None:
+        start = time.monotonic()
+        while True:
+            time.sleep(0.5)
+            if parent and os.getppid() != parent:  # parent died: do not linger as an orphan
+                os._exit(70)
+            if hard_limit and time.monotonic() - start > hard_limit:
+                os._exit(71)
+
+    threading.Thread(target=watchdog, daemon=True).start()
+
+    try:
+        sys.path[:0] = [p for p in job.get("sys_path", []) if p not in sys.path]
+        args = pickle.loads(job["args"])
+        kwargs = pickle.loads(job["kwargs"])
+        args = tuple(_qasm_decode(a) for a in args)
+        kwargs = {k: _qasm_decode(v) for k, v in kwargs.items()}
+    except Exception as exc:
+        send(("decode_error", f"{type(exc).__name__}: {exc}"))
+        return 0
+    try:
+        result = _call_inline(job["name"], args, kwargs)
+    except BaseException as exc:
+        send(("exc", exc))
+        return 0
+    send(("ok", result))
+    return 0
+
+
+# ------------------------------------------------------------ parent side
+
+class _Unsendable(Exception):
+    pass
+
+
+def _encode(args: tuple, kwargs: dict, qasm: bool) -> tuple[bytes, bytes]:
+    if qasm:
+        try:
+            args = tuple(_qasm_encode(a) for a in args)
+            kwargs = {k: _qasm_encode(v) for k, v in kwargs.items()}
+        except Exception as exc:
+            raise _Unsendable(str(exc)) from exc
+    try:
+        return (pickle.dumps(args, protocol=pickle.HIGHEST_PROTOCOL),
+                pickle.dumps(kwargs, protocol=pickle.HIGHEST_PROTOCOL))
+    except Exception as exc:
+        raise _Unsendable(f"{type(exc).__name__}: {exc}") from exc
+
+
+def _worker_env() -> dict[str, str]:
+    env = dict(os.environ)
+    pkg_root = str(Path(__file__).resolve().parent.parent)
+    # A source checkout (src/ layout, or qassert found only through sys.path tweaks) must be
+    # importable by the worker; an installed copy in site-packages already is.
+    if Path(pkg_root).name not in ("site-packages", "dist-packages"):
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (pkg_root, env.get("PYTHONPATH")) if p)
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    return env
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:  # pragma: no cover
+            proc.kill()
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=_KILL_GRACE)
+    except subprocess.TimeoutExpired:  # pragma: no cover
+        pass
+
+
+def _run_worker(name: str, payload: tuple[bytes, bytes], timeout: float) -> tuple[str, Any, float]:
+    job = {
+        "name": name,
+        "args": payload[0],
+        "kwargs": payload[1],
+        "sys_path": [p for p in sys.path if isinstance(p, str)],
+        "parent_pid": os.getpid(),
+        "hard_limit": timeout + 30.0,
+    }
+    data = pickle.dumps(job, protocol=pickle.HIGHEST_PROTOCOL)
+    start = time.monotonic()
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "qassert._deadline"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+            env=_worker_env(), start_new_session=(os.name == "posix"),
+            close_fds=True,
+        )
+        try:
+            out, _ = proc.communicate(data, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill(proc)
+            try:
+                proc.communicate(timeout=_KILL_GRACE)
+            except (subprocess.TimeoutExpired, ValueError, OSError):  # pragma: no cover
+                pass
+            return "timeout", None, time.monotonic() - start
+        except BaseException:
+            _kill(proc)
+            raise
+        elapsed = time.monotonic() - start
+        if not out:
+            err.seek(0)
+            tail = err.read()[-2000:].decode("utf-8", "replace").strip()
+            return "crash", f"worker exited with code {proc.returncode}" + (f": {tail}" if tail else ""), elapsed
+    try:
+        msg = pickle.loads(out)
+    except Exception as exc:
+        return "crash", f"unreadable worker reply: {type(exc).__name__}: {exc}", elapsed
+    return msg[0], msg[1], elapsed
+
+
+def inner_timeout(timeout: float) -> float:
+    """Time budget handed to a check's own solver (QCEC) inside a wall-clock ``timeout``.
+
+    Slightly shorter than the wall-clock limit, so QCEC reports its own
+    timeout (with its partial information) before the worker is killed.
+    """
+    return max(0.5 * timeout, timeout - 2.0)
+
+
+def supports_kwarg(name: str, kwarg: str) -> bool:
+    """Whether the installed core function for check ``name`` accepts keyword ``kwarg``."""
+    import importlib
+    import inspect
+
+    module, func, _tool = _resolve(name)
+    try:
+        params = inspect.signature(getattr(importlib.import_module(module), func)).parameters
+    except (TypeError, ValueError):  # pragma: no cover
+        return True
+    return kwarg in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def run_check(name: str, *args: Any, timeout: float | None = None, timeout_source: str | None = None,
+              inline_max_qubits: int = INLINE_MAX_QUBITS, inline_max_ops: int = INLINE_MAX_OPS,
+              **kwargs: Any):
+    """Run core check ``name`` (``"assert_state"``, ``"equiv"``, ``"trace"``, ``"cost"``) with a time limit.
+
+    ``args`` / ``kwargs`` are passed to the core function unchanged (circuits as
+    ``QuantumCircuit``; load text with :mod:`qassert.io` first). ``timeout`` is
+    a wall-clock limit in seconds; ``None`` means no limit and the check runs
+    inline. When the limit is exceeded the worker process is killed and a
+    verdict ``"inconclusive"`` result with finding QA903 is returned.
+    ``timeout_source`` is how the message tells the user to raise the limit
+    (e.g. ``"--timeout"``). Inputs no larger than ``inline_max_qubits`` qubits
+    and ``inline_max_ops`` instructions run inline regardless of ``timeout``.
+
+    For ``"equiv"`` with a ``timeout`` and no explicit ``qcec_timeout``, the
+    core's own QCEC ``timeout`` is set to slightly less than the wall-clock
+    limit (see ``inner_timeout``); pass ``qcec_timeout=`` to choose it yourself.
+    """
+    _module, _func, tool = _resolve(name)
+    if tool == "equiv":
+        qcec_timeout = kwargs.pop("qcec_timeout", None)
+        if qcec_timeout is not None:
+            kwargs["timeout"] = qcec_timeout
+        elif timeout is not None and isinstance(timeout, (int, float)) and not isinstance(timeout, bool) \
+                and timeout > 0:
+            kwargs["timeout"] = inner_timeout(float(timeout))
+    if timeout is not None:
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0 \
+                or timeout != timeout or timeout == float("inf"):
+            from qassert.result import input_error
+
+            return input_error(tool, f"timeout must be a positive number of seconds, got {timeout!r}",
+                               hint="Pass e.g. timeout=60, or None for no limit.")
+        timeout = float(timeout)
+    if timeout is None or not sys.executable or is_small(args, kwargs, max_qubits=inline_max_qubits,
+                                                         max_ops=inline_max_ops):
+        return _call_inline(name, args, kwargs)
+
+    reason = None
+    for qasm in (False, True):
+        try:
+            payload = _encode(args, kwargs, qasm)
+        except _Unsendable as exc:
+            reason = str(exc)
+            continue
+        status, value, elapsed = _run_worker(name, payload, timeout)
+        if status == "decode_error":
+            reason = value
+            continue
+        if status == "timeout":
+            return timeout_result(tool, timeout, timeout_source, elapsed)
+        if status == "ok":
+            return value
+        if status == "dict":
+            return _result_from_dict(value)
+        if status == "exc":
+            raise value
+        # crash: the worker died without answering (killed by the OS, out of memory, ...)
+        from qassert.result import CheckResult
+
+        return CheckResult(tool, "error", f"check worker failed: {value}", confidence="none",
+                           details={"worker_error": value})
+    # Inputs cannot be sent to a worker process: run here, without the limit, and say so.
+    result = _call_inline(name, args, kwargs)
+    result.details["timeout_enforced"] = False
+    result.details["timeout_not_enforced_reason"] = f"inputs could not be sent to a worker process: {reason}"
+    return result
+
+
+if __name__ == "__main__":  # pragma: no cover
+    # Run the copy imported as ``qassert._deadline`` so pickled helper classes match.
+    from qassert._deadline import _worker_main as _main
+
+    sys.exit(_main())

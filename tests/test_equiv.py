@@ -349,8 +349,14 @@ def test_invalid_input():
     assert codes(equiv(bell(), bell(), method="magic")) == ["QA904"]
     assert codes(equiv(bell(), bell(), timeout=0)) == ["QA904"]
     assert equiv(bell(), bell(), method="magic").verdict == "error"
-    too_big = equiv(QuantumCircuit(13), QuantumCircuit(13), method="operator")
+    assert codes(equiv(bell(), bell(), compare="magic")) == ["QA904"]
+    wide = QuantumCircuit(13)
+    wide.h(range(13))
+    too_big = equiv(wide, wide, method="operator")
     assert too_big.verdict == "inconclusive" and codes(too_big) == ["QA902"]
+    # qubits that no gate touches are not part of the computation, so this is exact at any width
+    idle = equiv(QuantumCircuit(13), QuantumCircuit(13), method="operator")
+    assert idle.verdict == "pass" and idle.details["idle_qubits_skipped"] == 12
 
 
 # ----------------------------------------------------------------- QCEC path
@@ -395,7 +401,9 @@ def test_same_state_different_unitary_fails_at_scale():
     for i in range(1, n):
         star.cx(0, i)
     result = equiv(chain, star)
-    assert result.verdict == "fail" and result.confidence == "formal"
+    # decided by the exact simulated counterexample, whatever QCEC reports
+    assert result.verdict == "fail" and result.confidence == "exact"
+    assert result.details["decided_by"] == "simulation"
     cex = finding(result, "QA201").data["counterexample"]
     # Input |0...010> (qubit 1 set). After H on qubit 0:
     #   chain: q0=0 branch keeps q1=1 and sets every higher qubit -> |1...10>;
@@ -434,7 +442,7 @@ def test_timeout_is_inconclusive():
     ],
 )
 def test_every_qcec_outcome_is_mapped(monkeypatch, raw, verdict, confidence, code):
-    monkeypatch.setattr(equiv_module, "_run_qcec", lambda a, b, timeout: (raw, "details"))
+    monkeypatch.setattr(equiv_module, "_run_qcec", lambda a, b, timeout, **options: (raw, "details"))
     b = bell() if verdict != "fail" else bell().reverse_bits()
     result = equiv(bell(), b, method="qcec")
     assert result.verdict == verdict
@@ -449,7 +457,7 @@ def test_qcec_enum_names_are_the_ones_we_map():
 
 
 def test_disagreement_between_qcec_and_simulation_is_not_a_pass(monkeypatch):
-    monkeypatch.setattr(equiv_module, "_run_qcec", lambda a, b, timeout: ("equivalent", None))
+    monkeypatch.setattr(equiv_module, "_run_qcec", lambda a, b, timeout, **options: ("equivalent", None))
     other = QuantumCircuit(2)
     other.x(0)
     result = equiv(bell(), other, method="qcec")
@@ -457,8 +465,8 @@ def test_disagreement_between_qcec_and_simulation_is_not_a_pass(monkeypatch):
 
 
 def test_strict_phase_above_measurement_limit_is_inconclusive(monkeypatch):
-    monkeypatch.setattr(equiv_module, "_run_qcec", lambda a, b, timeout: ("equivalent", None))
-    monkeypatch.setattr(equiv_module, "MAX_PHASE_QUBITS", 1)
+    monkeypatch.setattr(equiv_module, "_run_qcec", lambda a, b, timeout, **options: ("equivalent", None))
+    monkeypatch.setattr(equiv_module, "MAX_PROBE_QUBITS", 1)
     assert equiv(bell(), bell(), method="qcec").verdict == "pass"
     strict = equiv(bell(), bell(), method="qcec", up_to_global_phase=False)
     assert strict.verdict == "inconclusive" and codes(strict) == ["QA902"]

@@ -116,3 +116,87 @@ def test_equiv(capsys):
     assert code == 0 and d["verdict"] == "pass"
     code, d = run_json(capsys, "equiv", BELL, BELL_X, "--method", "operator")
     assert code == 1 and d["verdict"] == "fail"
+
+
+# ---- time limits, QASM3 and pass-through options
+
+def _slow_qasm(n=22):
+    from qiskit import QuantumCircuit, qasm2
+
+    qc = QuantumCircuit(n)
+    for q in range(n):
+        qc.h(q)
+        qc.t(q)
+    for q in range(n - 1):
+        qc.cx(q, q + 1)
+    return qasm2.dumps(qc)
+
+
+def test_timeout_exit_2(capsys):
+    code, d = run_json(capsys, "state", _slow_qasm(), "--target", "ghz", "--timeout", "1")
+    assert code == 2 and d["verdict"] == "inconclusive" and d["confidence"] == "none"
+    assert d["findings"][0]["code"] == "QA903" and "--timeout" in d["findings"][0]["hint"]
+
+
+@pytest.mark.parametrize("bad", ["0", "-3", "soon"])
+def test_bad_timeout_is_usage_error(capsys, bad):
+    code, d = run_json(capsys, "trace", BELL, "--timeout", bad)
+    assert code == 3 and d["tool"] == "cli"
+
+
+def _capture(monkeypatch, supported=True):
+    import qassert._deadline as dl
+    from qassert.result import CheckResult
+
+    seen = {}
+
+    def fake(name, *args, **kwargs):
+        seen["name"] = name
+        seen.update(kwargs)
+        return CheckResult(dl.CHECKS[name][2], "pass", "ok")
+
+    monkeypatch.setattr(dl, "run_check", fake)
+    monkeypatch.setattr(dl, "supports_kwarg", lambda name, kw: supported)
+    return seen
+
+
+def test_timeout_passed_to_run_check(capsys, monkeypatch):
+    seen = _capture(monkeypatch)
+    run_json(capsys, "cost", BELL, "--timeout", "7.5")
+    assert seen["timeout"] == 7.5 and "--timeout" in seen["timeout_source"]
+    seen.clear()
+    run_json(capsys, "trace", BELL)
+    assert seen["timeout"] is None  # CLI default: no limit
+
+
+def test_apply_layout_and_compare_passthrough(capsys, monkeypatch):
+    seen = _capture(monkeypatch)
+    run_json(capsys, "state", BELL, "--target", "bell")
+    assert "apply_layout" not in seen
+    run_json(capsys, "state", BELL, "--target", "bell", "--no-apply-layout")
+    assert seen["apply_layout"] is False
+    seen.clear()
+    run_json(capsys, "equiv", BELL, BELL)
+    assert "compare" not in seen
+    run_json(capsys, "equiv", BELL, BELL, "--compare", "measured")
+    assert seen["compare"] == "measured"
+    code, d = run_json(capsys, "equiv", BELL, BELL, "--compare", "sideways")
+    assert code == 3
+
+
+def test_options_unsupported_by_core_are_input_errors(capsys, monkeypatch):
+    _capture(monkeypatch, supported=False)
+    code, d = run_json(capsys, "equiv", BELL, BELL, "--compare", "unitary")
+    assert code == 3 and d["findings"][0]["code"] == "QA904" and "--compare" in d["summary"]
+    code, d = run_json(capsys, "state", BELL, "--target", "bell", "--no-apply-layout")
+    assert code == 3 and "--no-apply-layout" in d["summary"]
+
+
+def test_qasm3_input(capsys, tmp_path):
+    q3 = 'OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[2] q;\nbit[2] c;\nh q[0];\ncx q[0], q[1];\nc = measure q;\n'
+    code, d = run_json(capsys, "state", q3, "--target", "bell")
+    assert code == 0 and d["verdict"] == "pass"
+    p = tmp_path / "bell.qasm3"
+    p.write_text(q3)
+    code, d = run_json(capsys, "equiv", str(p), BELL)
+    assert code == 0, d

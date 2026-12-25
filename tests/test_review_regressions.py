@@ -197,7 +197,7 @@ def test_no_start_gate_suggestion_on_a_qubit_the_circuit_resets():
 # ---------------------------------------------------------------- transpiled circuits in assert_state
 
 
-def test_assert_state_says_when_a_transpiler_layout_is_not_applied():
+def test_assert_state_undoes_a_transpiler_layout_and_says_so():
     qc = QuantumCircuit(3)
     qc.h(0)
     qc.cx(0, 1)
@@ -211,10 +211,16 @@ def test_assert_state_says_when_a_transpiler_layout_is_not_applied():
         seed_transpiler=1,
     )
     assert equiv(qc, transpiled).verdict == "pass"
+    # was: a fail, because the physical qubit order differs from the original circuit's
     result = assert_state(transpiled, Statevector(qc))
-    assert result.verdict == "fail"  # physical qubit order differs; the result must say why
-    assert "layout" in result.details["layout_note"]
-    assert "layout" in result.findings[0].hint
+    assert result.verdict == "pass"
+    assert result.details["layout"]["applied"] is True
+    assert "undone" in result.details["layout_note"]
+    # opting out compares the physical qubits as they are, and the result must say why it differs
+    physical = assert_state(transpiled, Statevector(qc), apply_layout=False)
+    assert physical.verdict == "fail"
+    assert "apply_layout=False" in physical.details["layout_note"]
+    assert "layout" in physical.findings[0].hint
     assert "layout_note" not in assert_state(qc, Statevector(qc)).details
 
 

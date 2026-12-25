@@ -33,6 +33,16 @@ def _nonneg_int(text: str) -> int:
     return v
 
 
+def _positive_float(text: str) -> float:
+    try:
+        v = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a number of seconds, got {text!r}") from None
+    if not v > 0 or v == float("inf"):
+        raise argparse.ArgumentTypeError("must be a positive number of seconds")
+    return v
+
+
 def _read_arg(value: str) -> str:
     """'-' means read the circuit/target from stdin."""
     if value == "-":
@@ -54,44 +64,64 @@ def _call(tool: str, fn: Callable[[], CheckResult]) -> CheckResult:
                            details={"exception": type(exc).__name__})
 
 
+def _check(name: str, args, *pos: Any, **kw: Any) -> CheckResult:
+    """Run core check ``name`` under the optional ``--timeout`` wall-clock limit."""
+    from qassert._deadline import run_check
+
+    return run_check(name, *pos, timeout=args.timeout, timeout_source="the --timeout option", **kw)
+
+
+def _optional(name: str, flag: str, kwarg: str, value: Any, kw: dict[str, Any]) -> None:
+    """Pass ``kwarg`` to the core only when the user set it (older cores lack some options)."""
+    from qassert._deadline import supports_kwarg
+
+    if value is None:
+        return
+    if not supports_kwarg(name, kwarg):
+        raise_input(f"{flag} is not supported by this version of qassert's {name} check",
+                    hint=f"Upgrade qassert, or drop {flag}.")
+    kw[kwarg] = value
+
+
 def _cmd_state(args) -> CheckResult:
     def run():
-        from qassert.core.states import assert_state
         from qassert.io import load_circuit, load_target
 
         circ = load_circuit(_read_arg(args.circuit))
         width = len(args.qubits) if args.qubits else circ.num_qubits
         target = load_target(args.target, num_qubits=width)
-        return assert_state(circ, target, atol=args.atol, up_to_global_phase=not args.exact_phase,
-                            qubits=args.qubits)
+        kw: dict[str, Any] = {}
+        _optional("assert_state", "--no-apply-layout", "apply_layout", False if args.no_apply_layout else None, kw)
+        return _check("assert_state", args, circ, target, atol=args.atol,
+                      up_to_global_phase=not args.exact_phase, qubits=args.qubits, **kw)
     return _call("assert_state", run)
 
 
 def _cmd_trace(args) -> CheckResult:
     def run():
-        from qassert.core.trace import trace
         from qassert.io import load_circuit
 
-        return trace(load_circuit(_read_arg(args.circuit)), max_qubits=args.max_qubits, top_k=args.top_k)
+        return _check("trace", args, load_circuit(_read_arg(args.circuit)), max_qubits=args.max_qubits,
+                      top_k=args.top_k)
     return _call("trace", run)
 
 
 def _cmd_equiv(args) -> CheckResult:
     def run():
-        from qassert.core.equiv import equiv
         from qassert.io import load_circuit
 
         if args.a == "-" and args.b == "-":
             raise_input("only one of A and B can be '-' (stdin)")
         a = load_circuit(_read_arg(args.a))
         b = load_circuit(_read_arg(args.b))
-        return equiv(a, b, up_to_global_phase=not args.exact_phase, method=args.method, timeout=args.timeout)
+        kw: dict[str, Any] = {}
+        _optional("equiv", "--compare", "compare", args.compare, kw)
+        return _check("equiv", args, a, b, up_to_global_phase=not args.exact_phase, method=args.method, **kw)
     return _call("equiv", run)
 
 
 def _cmd_cost(args) -> CheckResult:
     def run():
-        from qassert.core.cost import cost
         from qassert.io import load_circuit
 
         budget: dict[str, int] = {}
@@ -101,12 +131,12 @@ def _cmd_cost(args) -> CheckResult:
             budget["depth"] = args.max_depth
         if args.max_size is not None:
             budget["size"] = args.max_size
-        return cost(load_circuit(_read_arg(args.circuit)), backend=args.backend,
-                    optimization_level=args.opt_level, seed=args.seed, budget=budget or None)
+        return _check("cost", args, load_circuit(_read_arg(args.circuit)), backend=args.backend,
+                      optimization_level=args.opt_level, seed=args.seed, budget=budget or None)
     return _call("cost", run)
 
 
-def raise_input(message: str, hint: str | None = None):
+def raise_input(message: str, hint: str | None = None):  # noqa: D103
     from qassert.io import QAssertInputError
 
     raise QAssertInputError(message, hint)
@@ -194,34 +224,46 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--format", choices=["json", "text"], default=None,
                         help="output format (default: json when stdout is not a terminal, else text)")
+    timed = argparse.ArgumentParser(add_help=False)
+    timed.add_argument("--timeout", type=_positive_float, default=None, metavar="SECONDS",
+                       help="wall-clock limit; when exceeded the check is stopped and the verdict is "
+                            "inconclusive (QA903, exit 2). Default: no limit (equiv: QCEC still stops "
+                            "after 30 s)")
     sub = p.add_subparsers(dest="command", required=True)
 
-    s = sub.add_parser("state", parents=[common], help="check a circuit's output state against a target")
+    s = sub.add_parser("state", parents=[common, timed],
+                       help="check a circuit's output state against a target")
     s.add_argument("circuit")
     s.add_argument("--target", "-t", required=True,
-                   help="named state (bell, ghz, w, plus, zero), JSON amplitudes like '[0.7071,0,0,0.7071]' "
-                        "(complex as [re,im] or \"a+bj\"), JSON probabilities like '{\"00\":0.5,\"11\":0.5}', "
+                   help="named state (zero, one, plus, minus, ghz, w; 2-qubit bell/phi+, phi-, psi+, psi-), "
+                        "JSON amplitudes like '[0.7071,0,0,0.7071]' (complex as [re,im] or \"a+bj\"), "
+                        "JSON probabilities like '{\"00\":0.5,\"11\":0.5}', "
                         "a .json file, or a circuit source. Qiskit order: qubit 0 is the rightmost bit.")
     s.add_argument("--atol", type=float, default=1e-6)
     s.add_argument("--qubits", type=_int_list, default=None, help="check only these qubits, e.g. 0,1")
     s.add_argument("--exact-phase", action="store_true", help="do not ignore global phase")
+    s.add_argument("--no-apply-layout", action="store_true",
+                   help="for a transpiled circuit, compare the physical-qubit state as is instead of "
+                        "undoing its layout first")
     s.set_defaults(func=_cmd_state)
 
-    t = sub.add_parser("trace", parents=[common], help="step-by-step state after each gate")
+    t = sub.add_parser("trace", parents=[common, timed], help="step-by-step state after each gate")
     t.add_argument("circuit")
     t.add_argument("--top-k", type=_nonneg_int, default=4)
     t.add_argument("--max-qubits", type=_nonneg_int, default=16)
     t.set_defaults(func=_cmd_trace)
 
-    e = sub.add_parser("equiv", parents=[common], help="check two circuits implement the same unitary")
+    e = sub.add_parser("equiv", parents=[common, timed], help="check two circuits implement the same unitary")
     e.add_argument("a")
     e.add_argument("b")
     e.add_argument("--method", choices=["auto", "operator", "qcec"], default="auto")
-    e.add_argument("--timeout", type=float, default=30.0)
+    e.add_argument("--compare", choices=["auto", "unitary", "measured"], default=None,
+                   help="what must match: the full unitary, or only the measured behaviour of circuits "
+                        "that end in measurements (default: the check's own default, auto)")
     e.add_argument("--exact-phase", action="store_true", help="global phase difference counts as failure")
     e.set_defaults(func=_cmd_equiv)
 
-    c = sub.add_parser("cost", parents=[common], help="gate counts and depth before/after transpiling")
+    c = sub.add_parser("cost", parents=[common, timed], help="gate counts and depth before/after transpiling")
     c.add_argument("circuit")
     c.add_argument("--backend", default=None,
                    help="backend name (see `qassert backends`); default generic-heavyhex")

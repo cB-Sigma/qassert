@@ -17,13 +17,27 @@ import re
 from pathlib import Path
 from typing import Any
 
-NAMED_STATES = ("zero", "one", "plus", "minus", "bell", "phi+", "phi-", "psi+", "psi-", "ghz", "w")
+# Fallback only: the list of named states is owned by qassert.core.states
+# (``NAMED_STATES``); ``named_states()`` / ``io.NAMED_STATES`` read it from there.
+_FALLBACK_NAMED_STATES = ("zero", "one", "plus", "minus", "bell", "phi+", "phi-", "psi+", "psi-", "ghz", "w")
 QASM_SUFFIXES = (".qasm", ".qasm2", ".qasm3")
 _PY_SPEC = re.compile(r"^(?P<path>.+\.py)(?::(?P<var>[A-Za-z_][A-Za-z0-9_]*))?$")
-# Targets whose norm (or probability sum) is within this of 1 are renormalised,
-# so rounded literals like 0.7071 work; anything further off is an input error.
-NORM_TOLERANCE = 1e-3
 _VERSION = re.compile(r"^\s*OPENQASM\s+(\d+)(?:\.(\d+))?\s*;", re.MULTILINE)
+
+
+def named_states() -> tuple[str, ...]:
+    """Names accepted as targets, from ``qassert.core.states.NAMED_STATES`` (the single source of truth)."""
+    try:
+        from qassert.core.states import NAMED_STATES as names
+    except Exception:  # core unavailable: still give a useful hint
+        return _FALLBACK_NAMED_STATES
+    return tuple(names)
+
+
+def __getattr__(name: str) -> Any:  # PEP 562: io.NAMED_STATES stays importable, but lazily
+    if name == "NAMED_STATES":
+        return named_states()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class QAssertInputError(ValueError):
@@ -49,13 +63,23 @@ def qasm_version(text: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def parse_qasm(text: str, *, include_dirs: list[str] | None = None):
-    """Parse OpenQASM 2 or 3 text into a QuantumCircuit."""
+def parse_qasm(text: str, *, include_dirs: list[str] | None = None, allow_file_includes: bool = True):
+    """Parse OpenQASM 2 or 3 text into a QuantumCircuit.
+
+    OpenQASM 2 uses qiskit's ``qasm2`` parser (legacy qelib1 gate set); OpenQASM 3
+    uses ``qiskit.qasm3.loads`` (package ``qiskit_qasm3_import``), with
+    ``stdgates.inc`` built in and other includes read from ``include_dirs``.
+    With ``allow_file_includes=False`` only ``qelib1.inc`` / ``stdgates.inc``
+    may be included (nothing is read from disk).
+    """
     if not isinstance(text, str) or not text.strip():
         raise QAssertInputError("empty QASM text", hint="Pass an OpenQASM 2 or 3 program as a string.")
     version = qasm_version(text)
+    if not allow_file_includes:
+        _check_includes(text, version)
+        include_dirs = None
     if version == 3:
-        return _parse_qasm3(text)
+        return _parse_qasm3(text, include_dirs)
     if version not in (2, None):
         raise QAssertInputError(f"unsupported OpenQASM version {version}", hint="Use OpenQASM 2.0 or 3.0.")
     from qiskit import qasm2
@@ -75,21 +99,78 @@ def parse_qasm(text: str, *, include_dirs: list[str] | None = None):
         raise QAssertInputError(f"could not parse OpenQASM 2: {exc}", hint=hint) from exc
 
 
-def _parse_qasm3(text: str):
+_INCLUDE = re.compile(r'\binclude\s+"(?P<name>[^"]*)"\s*;')
+_QASM3_BUILTIN_INCLUDES = ("stdgates.inc",)
+_BUILTIN_INCLUDES = {2: ("qelib1.inc",), 3: _QASM3_BUILTIN_INCLUDES}
+
+
+def _check_includes(text: str, version: int | None) -> None:
+    """Refuse includes that would read files (used when file access is disabled, e.g. MCP)."""
+    allowed = _BUILTIN_INCLUDES.get(version or 2, ())
+    for m in _INCLUDE.finditer(_strip_comments(text)):
+        if m.group("name") not in allowed:
+            raise QAssertInputError(
+                f"include {m.group('name')!r} is not allowed here: only {', '.join(map(repr, allowed))} "
+                "can be included when file access is disabled",
+                hint="Paste the gate definitions from the include file into the program text.",
+            )
+
+
+def _inline_qasm3_includes(text: str, include_dirs: list[str] | None, depth: int = 0) -> str:
+    """Replace ``include "file.inc";`` (other than stdgates.inc) by the file's contents.
+
+    qiskit's OpenQASM 3 importer has no include path, so includes next to a
+    ``.qasm3`` file are resolved here. Includes are only read from
+    ``include_dirs`` (the file's own directory), never for program text from
+    the MCP server.
+    """
+    if depth > 8:
+        raise QAssertInputError("OpenQASM 3 includes are nested more than 8 deep")
+
+    def repl(m: re.Match) -> str:
+        name = m.group("name")
+        if name in _QASM3_BUILTIN_INCLUDES:
+            return m.group(0)
+        for d in include_dirs or ():
+            path = Path(d) / name
+            if path.is_file():
+                try:
+                    body = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise QAssertInputError(f"could not read include {name!r}: {exc}") from exc
+                body = _VERSION.sub("", body, count=1)
+                return _inline_qasm3_includes(body, include_dirs, depth + 1)
+        raise QAssertInputError(
+            f"OpenQASM 3 include {name!r} not found",
+            hint="Only \"stdgates.inc\" is built in. Put other include files next to the .qasm3 file, "
+                 "or paste their gate definitions into the program.",
+        )
+
+    return _INCLUDE.sub(repl, text)
+
+
+def _parse_qasm3(text: str, include_dirs: list[str] | None = None):
     from qiskit import qasm3
 
+    if include_dirs:
+        text = _inline_qasm3_includes(text, include_dirs)
     try:
         return qasm3.loads(text)
     except Exception as exc:
         if type(exc).__name__ == "MissingOptionalLibraryError" or "qiskit_qasm3_import" in str(exc):
             raise QAssertInputError(
-                "OpenQASM 3 parsing needs the optional package 'qiskit_qasm3_import'",
-                hint="Run `pip install qiskit_qasm3_import`, or send OpenQASM 2 "
+                "OpenQASM 3 parsing needs the package 'qiskit_qasm3_import'",
+                hint="Run `pip install qiskit_qasm3_import` (a qassert dependency), or send OpenQASM 2 "
                      "(qiskit.qasm2.dumps(circuit)) instead.",
             ) from exc
-        raise QAssertInputError(f"could not parse OpenQASM 3: {exc}",
-                                hint="Check the program against OpenQASM 3 syntax; "
-                                     "include \"stdgates.inc\" for standard gates.") from exc
+        msg = str(exc).strip()
+        hint = ("Check the program against OpenQASM 3 syntax; include \"stdgates.inc\" for standard gates. "
+                "qiskit's importer does not support every OpenQASM 3 feature (e.g. for loops, subroutines, "
+                "gates outside stdgates.inc such as sxdg); define such gates yourself or export with "
+                "qiskit.qasm3.dumps / qiskit.qasm2.dumps.")
+        if "not defined" in msg and "stdgates.inc" not in text:
+            hint = "Add 'include \"stdgates.inc\";' after the OPENQASM 3.0 header for the standard gates."
+        raise QAssertInputError(f"could not parse OpenQASM 3: {msg}", hint=hint) from exc
 
 
 def _load_python(path: Path, var: str | None):
@@ -197,7 +278,7 @@ def load_circuit(source: Any, *, allow_files: bool = True, allow_python: bool = 
         return parse_qasm(content, include_dirs=[str(path.parent.resolve())])
 
     if _looks_like_qasm(text):
-        return parse_qasm(text)
+        return parse_qasm(text, allow_file_includes=allow_files)
 
     if allow_files and Path(text).exists():
         raise QAssertInputError(
@@ -249,13 +330,14 @@ def _amplitudes(values: list[Any], num_qubits: int | None):
             f"statevector has length {n} ({int(math.log2(n))} qubits) but {num_qubits} qubits were expected",
             hint="Length must be 2**num_qubits (Qiskit order: index bit i is qubit i).",
         )
-    norm = float(np.linalg.norm(vec))
-    if abs(norm - 1.0) > NORM_TOLERANCE:
-        raise QAssertInputError(
-            f"statevector is not normalised (norm {norm:.6g})",
-            hint="Divide every amplitude by the norm, e.g. use 1/sqrt(2) = 0.7071067811865476.",
-        )
-    return vec / norm
+    if not np.all(np.isfinite(vec)):
+        raise QAssertInputError("statevector contains NaN or infinite amplitudes")
+    if not np.any(vec):
+        raise QAssertInputError("statevector is all zeros",
+                                hint="Give the amplitudes of a normalised state, e.g. [0.7071, 0, 0, 0.7071].")
+    # Not renormalised here: the core decides whether a deviation from norm 1
+    # is just decimal rounding (renormalised, with an info finding) or an error.
+    return vec
 
 
 def _probabilities(d: dict[Any, Any], num_qubits: int | None) -> dict[str, float]:
@@ -276,15 +358,17 @@ def _probabilities(d: dict[Any, Any], num_qubits: int | None) -> dict[str, float
             raise QAssertInputError("probability keys have different lengths")
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise QAssertInputError(f"probability for {k!r} is not a number: {v!r}")
-        if v < 0:
-            raise QAssertInputError(f"probability for {k!r} is negative")
-        out[key] = out.get(key, 0.0) + float(v)
+        if not math.isfinite(v) or v < 0:
+            raise QAssertInputError(f"probability for {k!r} must be a finite number >= 0, got {v!r}")
+        if key in out:
+            raise QAssertInputError(f"bitstring {key!r} appears more than once in the probability dict")
+        out[key] = float(v)
     if num_qubits is not None and width != num_qubits:
         raise QAssertInputError(f"bitstrings have {width} bits but {num_qubits} qubits were expected")
-    total = sum(out.values())
-    if abs(total - 1.0) > NORM_TOLERANCE:
-        raise QAssertInputError(f"probabilities sum to {total:.6g}, not 1")
-    return {k: v / total for k, v in out.items()}
+    if not any(out.values()):
+        raise QAssertInputError("probabilities are all zero")
+    # Not renormalised here; the core checks the sum (rounding-tolerant).
+    return out
 
 
 def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool = True,
@@ -293,7 +377,7 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
 
     Accepts (and returns):
 
-    * a named state ``"bell" | "ghz" | "w" | "plus" | "zero"`` -> the lower-case name;
+    * a named state (see ``named_states()``: ``"bell"``, ``"ghz"``, ``"w"``, ...) -> the lower-case name;
     * a list of amplitudes (numbers, ``[re, im]`` pairs, or ``"a+bj"`` strings),
       as Python data or JSON text -> complex numpy array of length 2**n;
     * a dict bitstring -> probability (Python or JSON text) -> ``dict[str, float]``;
@@ -301,9 +385,11 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
     * a path to a ``.json`` file holding one of the above;
     * any circuit source ``load_circuit`` accepts -> QuantumCircuit.
 
-    ``num_qubits`` (optional) is used to check widths. Amplitude lists and
-    probability dicts within ``NORM_TOLERANCE`` (1e-3) of normalised are
-    renormalised; further off raises. Raises QAssertInputError.
+    ``num_qubits`` (optional) is used to check widths. Amplitudes and
+    probabilities are validated (format, length, finite, not all zero) but
+    **not renormalised**: ``assert_state`` decides whether a norm or sum away
+    from 1 is decimal rounding (renormalised, with an info finding) or an
+    input error. Raises QAssertInputError.
     """
     from qiskit import QuantumCircuit
 
@@ -328,7 +414,8 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
         raise QAssertInputError(f"cannot use {type(spec).__name__} as a target state")
 
     text = spec.strip()
-    if text.lower() in NAMED_STATES:
+    names = named_states()
+    if text.lower() in names:
         return text.lower()
     if text.startswith(("[", "{")):
         try:
@@ -346,7 +433,7 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
         except json.JSONDecodeError as exc:
             raise QAssertInputError(f"{text} is not valid JSON: {exc}") from exc
         if isinstance(data, str):
-            if data.strip().lower() in NAMED_STATES:
+            if data.strip().lower() in names:
                 return data.strip().lower()
             raise QAssertInputError(f"{text} holds a string that is not a named state")
         return load_target(data, num_qubits)
@@ -355,7 +442,7 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
     except QAssertInputError as exc:
         raise QAssertInputError(
             f"target is not a named state, JSON amplitudes/probabilities, or a circuit: {exc.message}",
-            hint="Use one of: " + ", ".join(NAMED_STATES)
+            hint="Use one of: " + ", ".join(names)
                  + "; a JSON list of amplitudes like [0.7071, 0, 0, 0.7071]; "
                    "a JSON dict like {\"00\": 0.5, \"11\": 0.5}; or OpenQASM text.",
         ) from exc

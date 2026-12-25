@@ -15,6 +15,23 @@ Pass criterion (``atol``):
 Bit ordering is Qiskit's (little-endian) everywhere: qubit 0 is the rightmost
 bit of a bitstring. With ``qubits=[a, b, ...]`` the compared state has
 ``qubits[0]`` as its qubit 0 (rightmost bit), ``qubits[1]`` as its qubit 1, etc.
+
+Transpiled circuits (``apply_layout=True``, the default): a circuit that carries
+a transpiler ``.layout`` is mapped back to the qubits of the original circuit
+exactly as ``equiv`` does (initial layout, then the routing permutation). All
+qubit indices - ``qubits=``, the target, every finding - are then those of the
+original (logical) circuit. Ancilla qubits added by the transpiler are not part
+of the compared state; they must end in |0> (the norm of the state's component
+with any ancilla not in |0> must be ``<= atol``), otherwise the check fails with
+QA108. Ancillas that no gate touches are |0> trivially and are not simulated, so
+a small circuit transpiled for a large device is still checked exactly.
+
+Target normalisation: a statevector whose norm (or a probability dict whose
+sum) is within ``max(atol, 1e-9)`` of 1 is renormalised silently. A larger
+deviation is accepted only when it is explained by decimal rounding of the
+entries - renormalising changes no entry by more than ``ROUNDING_TOLERANCE``
+(5e-5, i.e. numbers typed to 4 decimals such as 0.7071) - and is then reported
+with a QA107 info finding. Anything else is rejected (QA904).
 """
 
 from __future__ import annotations
@@ -27,6 +44,7 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 from qiskit import QuantumCircuit
+from qiskit.circuit.library import HGate, SdgGate, SGate, XGate, YGate, ZGate
 from qiskit.quantum_info import Clifford, DensityMatrix, Operator, Pauli, StabilizerState, Statevector, state_fidelity
 
 from qassert.core import _sim
@@ -56,13 +74,24 @@ MAX_CORRECTION_QUBITS = 12
 MAX_SUBSET_QUBITS = 10
 #: Subset marginals on the stabilizer path are enumerated up to this many qubits.
 MAX_STABILIZER_MARGINAL_QUBITS = 16
-#: A target whose norm (or probability sum) is off by more than this is rejected.
-NORMALISATION_TOLERANCE = 1e-3
+#: A target is renormalised (with QA107) when that changes no entry by more than this:
+#: the deviation is then explained by entries rounded to about 4 decimals.
+ROUNDING_TOLERANCE = 5e-5
+#: A norm this close to 1 is float noise and never reported.
+NORM_NOISE = 1e-9
+#: Stabilizer-path diagnoses are attempted up to this many compared qubits.
+MAX_STABILIZER_DIAGNOSIS_QUBITS = 512
+#: Candidate qubit swaps verified by the stabilizer-path QA102 search.
+MAX_STABILIZER_SWAP_CANDIDATES = 2000
 
+LAYOUT_APPLIED_NOTE = (
+    "The circuit carries a transpiler layout, which was undone: qubit indices are those of the original "
+    "(logical) circuit, and transpiler ancillas were checked to end in |0> and left out of the compared state."
+)
 LAYOUT_NOTE = (
-    "The circuit carries a transpiler layout, which assert_state does not undo: qubit indices are the "
-    "circuit's own (physical) qubits, so the state can be permuted and padded with ancillas relative to "
-    "the original circuit. Check the circuit before transpiling, or select the physical qubits with qubits=[...]."
+    "The circuit carries a transpiler layout, which was not undone because apply_layout=False: qubit indices "
+    "are the circuit's own (physical) qubits, so the state can be permuted and padded with ancillas relative "
+    "to the original circuit. Use apply_layout=True (the default) to compare against the original circuit's state."
 )
 
 NAMED_STATES = ("zero", "one", "plus", "minus", "bell", "phi+", "phi-", "psi+", "psi-", "ghz", "w")
@@ -83,6 +112,8 @@ class _Target:
     values: np.ndarray  # amplitudes or probabilities, length 2**k
     description: str
     norm: float = 1.0
+    #: Set when the target was renormalised because of decimal rounding (QA107).
+    renormalised: Finding | None = None
 
 
 @dataclass
@@ -159,8 +190,45 @@ def _named_vector(name: str, k: int) -> np.ndarray:
     return state
 
 
-def _parse_probabilities(target: dict[Any, Any], k: int) -> dict[int, float]:
-    """Validate a ``{bitstring: probability}`` dict; returns ``{basis index: probability}``."""
+def _check_normalisation(what: str, total: float, largest: float, atol: float, hint: str) -> Finding | None:
+    """Decide what to do with a target whose norm / probability sum is ``total``.
+
+    Returns None (within ``max(atol, NORM_NOISE)`` of 1: renormalise silently) or a
+    QA107 info finding (renormalising changes no entry by more than
+    ``ROUNDING_TOLERANCE``, ``largest`` being the largest entry magnitude).
+    Raises ``_TargetError`` otherwise.
+    """
+    if abs(total - 1.0) <= max(atol, NORM_NOISE):
+        return None
+    change = largest * abs(1.0 - 1.0 / total) if total > 0 else math.inf
+    if change <= ROUNDING_TOLERANCE:
+        noun = "norm" if what == "statevector" else "sum"
+        lead = (
+            f"The target statevector has norm {total:.10g}, not 1; it was renormalised"
+            if what == "statevector"
+            else f"The target probabilities sum to {total:.10g}, not 1; they were renormalised"
+        )
+        return Finding(
+            "QA107",
+            f"{lead} (largest change to an entry: {change:.3g}, consistent with entries rounded to about 4 decimals).",
+            severity="info",
+            hint="Give more digits (or exact expressions such as 1/sqrt(2)) to avoid relying on renormalisation.",
+            data={"original_" + noun: total, "largest_entry_change": change},
+        )
+    if what == "statevector":
+        message = f"target statevector is not normalised (norm {fmt(total)})"
+    else:
+        message = f"target probabilities sum to {fmt(total)}, not 1"
+    raise _TargetError(message, hint=hint)
+
+
+def _parse_probabilities(
+    target: dict[Any, Any], k: int, atol: float = 0.0, notes: list[Finding] | None = None
+) -> dict[int, float]:
+    """Validate a ``{bitstring: probability}`` dict; returns ``{basis index: probability}``.
+
+    A QA107 finding is appended to ``notes`` when the sum needed rounding-level renormalisation.
+    """
     if not target:
         raise _TargetError("probability target is empty", hint='Example: {"00": 0.5, "11": 0.5}.')
     out: dict[int, float] = {}
@@ -190,27 +258,38 @@ def _parse_probabilities(target: dict[Any, Any], k: int) -> dict[int, float]:
             raise _TargetError(f"bitstring {bits!r} appears more than once in the probability target")
         out[index] = prob
     total = sum(out.values())
-    if abs(total - 1.0) > NORMALISATION_TOLERANCE:
-        raise _TargetError(
-            f"target probabilities sum to {fmt(total)}, not 1",
-            hint="Give probabilities that sum to 1. If these numbers are amplitudes, pass a statevector "
-            "(array of 2**n amplitudes) instead of a dict.",
-        )
+    note = _check_normalisation(
+        "probabilities",
+        total,
+        max(out.values()),
+        atol,
+        "Give probabilities that sum to 1 (a sum off by more than rounding to about 4 decimals is rejected). "
+        "If these numbers are amplitudes, pass a statevector (array of 2**n amplitudes) instead of a dict.",
+    )
+    if note is not None and notes is not None:
+        notes.append(note)
     return {i: p / total for i, p in out.items()}
 
 
-def _resolve_target(target: Any, k: int, n: int) -> _Target:
+def _resolve_target(target: Any, k: int, n: int, atol: float = 0.0) -> _Target:
     """Turn any accepted target form into amplitudes or probabilities over ``k`` qubits."""
     dim = 2**k
     if isinstance(target, str):
         name = target.strip().lower()
         return _Target("state", _named_vector(name, k), f"named state '{name}' on {k} qubit(s)")
     if isinstance(target, dict):
-        probs = _parse_probabilities(target, k)
+        notes: list[Finding] = []
+        probs = _parse_probabilities(target, k, atol, notes)
         values = np.zeros(dim, dtype=float)
         for index, prob in probs.items():
             values[index] = prob
-        return _Target("probabilities", values, "probability distribution", norm=float(sum(map(float, target.values()))))
+        return _Target(
+            "probabilities",
+            values,
+            "probability distribution",
+            norm=float(sum(map(float, target.values()))),
+            renormalised=notes[0] if notes else None,
+        )
     if isinstance(target, QuantumCircuit):
         if target.num_qubits != k:
             raise _TargetError(
@@ -257,13 +336,15 @@ def _resolve_target(target: Any, k: int, n: int) -> _Target:
     if not np.all(np.isfinite(vec)):
         raise _TargetError("target statevector contains NaN or infinite amplitudes")
     norm = float(np.linalg.norm(vec))
-    if abs(norm - 1.0) > NORMALISATION_TOLERANCE:
-        raise _TargetError(
-            f"target statevector is not normalised (norm {fmt(norm)})",
-            hint="Divide by the norm, e.g. v / numpy.linalg.norm(v); amplitudes like 1/sqrt(2) "
-            "need at least 4 significant digits (0.7071).",
-        )
-    return _Target("state", vec / norm, "statevector", norm=norm)
+    note = _check_normalisation(
+        "statevector",
+        norm,
+        float(np.max(np.abs(vec))),
+        atol,
+        "Divide by the norm, e.g. v / numpy.linalg.norm(v); amplitudes like 1/sqrt(2) "
+        "need at least 4 decimals (0.7071).",
+    )
+    return _Target("state", vec / norm, "statevector", norm=norm, renormalised=note)
 
 
 # --------------------------------------------------------------------------- comparison
@@ -355,9 +436,7 @@ def _mismatch_finding(
         compared = "probabilities"
     worst = rows[0]
     if compared == "amplitudes":
-        example = (
-            f"|{worst['basis']}>: expected amplitude {_fmt_c(worst['expected'])}, got {_fmt_c(worst['actual'])}"
-        )
+        example = f"|{worst['basis']}>: expected amplitude {_fmt_c(worst['expected'])}, got {_fmt_c(worst['actual'])}"
     else:
         example = f"|{worst['basis']}>: expected probability {fmt(worst['expected'])}, got {fmt(worst['actual'])}"
     hint = None
@@ -482,6 +561,7 @@ def _relative_phase_finding(actual: np.ndarray, target: _Target, k: int) -> Find
 
 def _correction_finding(
     prepared: Prepared,
+    logical: int,
     actual: np.ndarray,
     reduce: Callable[[np.ndarray], np.ndarray],
     matches: Callable[[np.ndarray], bool],
@@ -495,8 +575,8 @@ def _correction_finding(
         for name, gate in SINGLE_QUBIT_GATES.items():
             if matches(_apply_gate(actual, gate, pos, k)):
                 found.append({"gate": name, "qubit": int(sel[pos]), "position": "end"})
-    n = prepared.num_qubits
-    for qubit in range(n):
+    n = prepared.num_qubits  # simulated wires; start gates are only tried on the logical qubits
+    for qubit in range(logical):
         if qubit in prepared.reset_qubits:
             continue  # the circuit's own reset/initialize would undo a gate placed before it
         for name in ("h", "x"):
@@ -530,6 +610,7 @@ def assert_state(
     atol: float = 1e-6,
     up_to_global_phase: bool = True,
     qubits: Sequence[int] | None = None,
+    apply_layout: bool = True,
 ) -> CheckResult:
     """Check that ``circuit`` prepares ``target`` from |0...0>.
 
@@ -537,7 +618,9 @@ def assert_state(
     ``{bitstring: probability}`` dict (probabilities only), a ``QuantumCircuit``
     or a named state (see ``NAMED_STATES``). ``qubits`` restricts the check to a
     subset; the target then describes only those qubits, ``qubits[0]`` being its
-    qubit 0. See the module docstring for the exact pass criterion.
+    qubit 0. ``apply_layout`` (default True) maps a transpiled circuit back to
+    the original circuit's qubits first; ancillas must then end in |0>. See the
+    module docstring for the exact pass criterion.
     """
     if isinstance(atol, bool) or not isinstance(atol, numbers.Real) or not math.isfinite(atol) or atol <= 0:
         return input_error(TOOL, f"atol must be a positive finite number, got {atol!r}")
@@ -546,11 +629,41 @@ def assert_state(
         prepared = _sim.prepare(circuit)
     except CircuitInputError as exc:
         return input_error(TOOL, exc.message, exc.hint)
-    n = prepared.num_qubits
-    if n == 0:
+    if prepared.num_qubits == 0:
         return input_error(TOOL, "circuit has no qubits")
     if prepared.unsupported is not None:
         return _unsupported(prepared.unsupported)
+
+    # Undo a transpiler layout: afterwards qubits 0..n-1 are the original (logical) qubits and
+    # the remaining wires are ancillas. Ancillas no gate touches are trivially |0> and dropped.
+    physical = prepared.num_qubits
+    n = physical
+    has_layout = getattr(circuit, "layout", None) is not None
+    layout_info: dict[str, Any] | None = None
+    if has_layout and apply_layout:
+        try:
+            prepared = _sim.to_virtual_order(circuit, prepared)
+        except CircuitInputError as exc:
+            return input_error(TOOL, exc.message, exc.hint)
+        n = prepared.logical_qubits if prepared.logical_qubits is not None else physical
+        used = _sim.touched_qubits(prepared)
+        keep = list(range(n)) + [w for w in range(n, physical) if w in used]
+        if len(keep) < physical:
+            prepared = _sim.restrict_qubits(prepared, keep)
+        layout = circuit.layout
+        layout_info = {
+            "applied": True,
+            "logical_qubits": n,
+            "physical_qubits": physical,
+            "ancillas": physical - n,
+            "ancillas_used_by_gates": prepared.num_qubits - n,
+            "initial_physical_qubit_of_logical": list(layout.initial_index_layout(filter_ancillas=True)),
+            "final_physical_qubit_of_logical": list(layout.final_index_layout(filter_ancillas=True)),
+            "note": LAYOUT_APPLIED_NOTE,
+        }
+    elif has_layout:
+        layout_info = {"applied": False, "physical_qubits": physical, "note": LAYOUT_NOTE}
+    total = prepared.num_qubits  # simulated wires: n compared-from qubits plus used ancillas
 
     if qubits is None:
         sel = list(range(n))
@@ -562,10 +675,14 @@ def assert_state(
         except (TypeError, ValueError):
             return input_error(TOOL, f"qubits must be a list of qubit indices, got {qubits!r}")
         if not sel or len(set(sel)) != len(sel) or min(sel) < 0 or max(sel) >= n:
+            hint = f"The circuit has {n} qubit(s)."
+            if layout_info is not None and layout_info["applied"] and n < physical:
+                hint = (
+                    f"The transpiled circuit has {physical} physical qubits, but its layout was undone, so qubits "
+                    f"are the {n} qubit(s) of the original circuit. Pass apply_layout=False to address physical qubits."
+                )
             return input_error(
-                TOOL,
-                f"qubits={sel} is not a non-empty list of distinct indices in 0..{n - 1}",
-                hint=f"The circuit has {n} qubit(s).",
+                TOOL, f"qubits={sel} is not a non-empty list of distinct indices in 0..{n - 1}", hint=hint
             )
     k = len(sel)
     is_subset = k < n
@@ -579,8 +696,9 @@ def assert_state(
     }
     if qubits is not None:
         details["qubit_order"] = "qubits[0] is qubit 0 (rightmost bit) of the compared state"
-    if getattr(circuit, "layout", None) is not None:
-        details["layout_note"] = LAYOUT_NOTE
+    if layout_info is not None:
+        details["layout"] = layout_info
+        details["layout_note"] = layout_info["note"]
     info: list[Finding] = []
     if prepared.stripped_measurements:
         info.append(
@@ -592,13 +710,15 @@ def assert_state(
             )
         )
 
-    if n > MAX_STATEVECTOR_QUBITS:
-        return _stabilizer_check(prepared, target, sel, atol, up_to_global_phase, details, info)
+    if total > MAX_STATEVECTOR_QUBITS:
+        return _stabilizer_check(prepared, n, target, sel, atol, up_to_global_phase, details, info)
 
     try:
-        tgt = _resolve_target(target, k, n)
+        tgt = _resolve_target(target, k, n, atol)
     except _TargetError as exc:
         return input_error(TOOL, exc.message, exc.hint)
+    if tgt.renormalised is not None:
+        info.append(tgt.renormalised)
     if is_subset and k > MAX_SUBSET_QUBITS:
         return CheckResult(
             TOOL,
@@ -622,10 +742,17 @@ def assert_state(
     if isinstance(state, Unsupported):
         return _unsupported(state)
 
+    if total > n:
+        # Ancillas are the high bits: the part of the state with every ancilla in |0> is state[:2**n].
+        leak = float(np.sum(np.abs(state[2**n :]) ** 2))
+        if math.sqrt(leak) > atol:
+            return _ancilla_failure(state, n, total, leak, atol, k, details, info)
+
     def reduce(full: np.ndarray) -> np.ndarray:
+        logical = full[: 2**n] if total > n else full  # projection onto ancillas = |0...0>
         if is_subset:
-            return _sim.reduced_density(full, sel, n)
-        return _sim.select_qubits(full, sel, n)[:, 0]
+            return _sim.reduced_density(logical, sel, n)
+        return _sim.select_qubits(logical, sel, n)[:, 0]
 
     def compare(candidate: np.ndarray) -> _Comparison:
         return _compare(candidate, tgt, atol, up_to_global_phase)
@@ -648,7 +775,7 @@ def assert_state(
         details["compared"] = "statevector"
     details["method"] = "statevector"
     details["target"] = tgt.description
-    if abs(tgt.norm - 1.0) > 1e-9:
+    if abs(tgt.norm - 1.0) > NORM_NOISE:
         details["target_renormalised_from"] = tgt.norm
     if cmp.phase is not None:
         details["global_phase_radians"] = cmp.phase
@@ -660,6 +787,8 @@ def assert_state(
         "num_qubits": n,
         "num_qubits_compared": k,
     }
+    if layout_info is not None and layout_info["applied"]:
+        metrics["num_qubits_physical"] = physical
     what = "probabilities" if tgt.kind == "probabilities" else "state"
     verb_ok, verb_bad = ("match", "do not match") if tgt.kind == "probabilities" else ("matches", "does not match")
     scope = f" on qubits {sel}" if qubits is not None else ""
@@ -675,9 +804,9 @@ def assert_state(
         )
 
     findings = [_mismatch_finding(actual, tgt, cmp, k, up_to_global_phase)]
-    if "layout_note" in details:
+    if layout_info is not None:
         first = findings[0]
-        first.hint = (first.hint + " " if first.hint else "") + LAYOUT_NOTE
+        first.hint = (first.hint + " " if first.hint else "") + layout_info["note"]
     perm = _permutation_finding(actual, matches, sel, tgt, atol)
     if perm is not None:
         findings.append(perm)
@@ -695,15 +824,77 @@ def assert_state(
     if tgt.kind == "state" and not phase_only:
         tgt_p = np.abs(tgt.values) ** 2
         if 0.5 * float(np.sum(np.abs(_probabilities(actual) - tgt_p))) <= atol:
-            findings.append(_relative_phase_finding(actual, tgt, k))
-    if k <= MAX_CORRECTION_QUBITS and n <= MAX_CORRECTION_QUBITS and not phase_only:
-        fix = _correction_finding(prepared, actual, reduce, matches, sel)
+            phase_finding = _relative_phase_finding(actual, tgt, k)
+            if prepared.stripped_measurements:
+                phase_finding.hint = (phase_finding.hint or "") + (
+                    " The circuit ends in measurements: if it was transpiled, the transpiler may have removed "
+                    "diagonal gates in front of them, which changes phases but no measurement probability. "
+                    "Compare probabilities (a {bitstring: probability} target) if only the measured "
+                    "distribution matters."
+                )
+            findings.append(phase_finding)
+    if k <= MAX_CORRECTION_QUBITS and total <= MAX_CORRECTION_QUBITS and not phase_only:
+        fix = _correction_finding(prepared, n, actual, reduce, matches, sel)
         if fix is not None:
             findings.append(fix)
     extra = [f.code for f in findings[1:]]
     summary = f"The circuit's {what}{scope} {verb_bad} the target (fidelity {fmt(cmp.fidelity)})"
     summary += f"; likely cause: {findings[1].message}" if extra else "."
     return CheckResult(TOOL, "fail", summary, metrics=metrics, findings=findings + info, details=details)
+
+
+def _ancilla_failure(
+    state: np.ndarray,
+    n: int,
+    total: int,
+    leak: float,
+    atol: float,
+    k: int,
+    details: dict[str, Any],
+    info: list[Finding],
+) -> CheckResult:
+    """QA108: transpiler ancillas (wires n..total-1) do not end in |0>."""
+    layout = details["layout"]
+    used_wires = list(range(n, total))
+    rows = []
+    for wire in used_wires:
+        p1 = float(np.real(_sim.reduced_density(state, [wire], total)[1, 1]))
+        rows.append({"ancilla": wire - n, "p1": p1})
+    worst = max(rows, key=lambda r: (round(r["p1"], 12), -r["ancilla"]))
+    message = (
+        f"The transpiled circuit does not return its ancilla qubits to |0>: with probability {fmt(leak)} "
+        f"at least one ancilla is measured as 1 (allowed: atol**2 = {atol * atol:g})."
+    )
+    return CheckResult(
+        TOOL,
+        "fail",
+        message,
+        metrics={
+            "num_qubits": n,
+            "num_qubits_compared": k,
+            "num_qubits_physical": layout["physical_qubits"],
+            "ancilla_leakage": leak,
+        },
+        findings=[
+            Finding(
+                "QA108",
+                message,
+                hint="The circuit's layout says only the original qubits carry the state, yet gates leave population "
+                "(or entanglement) on an ancilla. The layout does not belong to this circuit, or gates were added "
+                "on ancilla qubits after transpiling. Pass apply_layout=False to compare the physical qubits as "
+                "they are.",
+                data={
+                    "ancilla_leakage": leak,
+                    "ancillas_used_by_gates": rows,
+                    "worst_ancilla": worst["ancilla"],
+                    "convention": "ancilla i is the i-th ancilla in the layout's virtual-qubit order (among those "
+                    "that gates act on)",
+                },
+            )
+        ]
+        + info,
+        details=details,
+    )
 
 
 def _unsupported(problem: Unsupported) -> CheckResult:
@@ -806,6 +997,7 @@ def _circuit_clifford_deviation(prepared: Prepared, cache: dict[Any, float | Non
 
 def _stabilizer_check(
     prepared: Prepared,
+    logical: int,
     target: Any,
     sel: list[int],
     atol: float,
@@ -813,10 +1005,15 @@ def _stabilizer_check(
     details: dict[str, Any],
     info: list[Finding],
 ) -> CheckResult:
-    """Exact check for Clifford circuits wider than the statevector limit."""
+    """Exact check for Clifford circuits wider than the statevector limit.
+
+    ``prepared`` has ``logical`` compared-from qubits followed by transpiler ancillas (if any).
+    """
     n = prepared.num_qubits
     k = len(sel)
-    metrics: dict[str, Any] = {"num_qubits": n, "num_qubits_compared": k}
+    metrics: dict[str, Any] = {"num_qubits": logical, "num_qubits_compared": k}
+    if "layout" in details and details["layout"]["applied"]:
+        metrics["num_qubits_physical"] = details["layout"]["physical_qubits"]
     details["method"] = "stabilizer"
 
     def inconclusive(message: str, hint: str | None = None) -> CheckResult:
@@ -857,22 +1054,49 @@ def _stabilizer_check(
         return not_exactly_clifford("The circuit", deviation)
     details["clifford_rounding_error_bound"] = deviation
 
+    # Transpiler ancillas (wires logical..n-1) must be in |0>: <Z> = +1 on each.
+    bad_ancillas = []
+    for wire in range(logical, n):
+        value = float(np.real(actual.expectation_value(Pauli("Z"), qargs=[wire])))
+        if abs(value - 1.0) > 1e-9:
+            bad_ancillas.append({"ancilla": wire - logical, "p1": (1.0 - value) / 2.0})
+    if bad_ancillas:
+        message = (
+            f"The transpiled circuit does not return its ancilla qubits to |0> "
+            f"({len(bad_ancillas)} ancilla(s) can be measured as 1)."
+        )
+        return CheckResult(
+            TOOL,
+            "fail",
+            message,
+            metrics=metrics,
+            findings=[
+                Finding(
+                    "QA108",
+                    message,
+                    hint="The layout does not belong to this circuit, or gates were added on ancilla qubits after "
+                    "transpiling. Pass apply_layout=False to compare the physical qubits as they are.",
+                    data={"ancillas_used_by_gates": bad_ancillas[:TOP_K]},
+                )
+            ]
+            + info,
+            details=details,
+        )
+
     if isinstance(target, dict):
         try:
-            probs = _parse_probabilities(target, k)
+            probs = _parse_probabilities(target, k, atol, info)
         except _TargetError as exc:
             return input_error(TOOL, exc.message, exc.hint)
         details["compared"] = "probabilities"
         details["target"] = "probability distribution"
-        if k == n:
+        if k == logical:
             # `i` indexes the compared state (bit j = qubit sel[j]); the stabilizer state wants circuit order
             def circuit_index(i: int) -> int:
                 return sum(((i >> j) & 1) << q for j, q in enumerate(sel))
 
             actual_p = {
-                i: float(
-                    next(iter(actual.probabilities_dict_from_bitstring(bitstring(circuit_index(i), n)).values()))
-                )
+                i: float(next(iter(actual.probabilities_dict_from_bitstring(bitstring(circuit_index(i), n)).values())))
                 for i in probs
             }
         elif k <= MAX_STABILIZER_MARGINAL_QUBITS:
@@ -880,7 +1104,7 @@ def _stabilizer_check(
             actual_p = {i: float(marginal.get(bitstring(i, k), 0.0)) for i in probs}
         else:
             return inconclusive(
-                f"Marginal probabilities of {k} of {n} qubits are not computed on the stabilizer path.",
+                f"Marginal probabilities of {k} of {logical} qubits are not computed on the stabilizer path.",
                 hint=f"Check at most {MAX_STABILIZER_MARGINAL_QUBITS} qubits, or all qubits.",
             )
         listed = sum(abs(actual_p[i] - probs[i]) for i in probs)
@@ -974,10 +1198,13 @@ def _stabilizer_check(
     details["compared"] = "stabilizers"
     # The reduced state on `sel` equals the pure target iff every target stabilizer has expectation +1.
     violated: list[dict[str, Any]] = []
-    for label in target_state.clifford.to_labels(mode="S"):
+    labels = list(target_state.clifford.to_labels(mode="S"))
+    values: list[float] = []
+    for index, label in enumerate(labels):
         value = float(np.real(actual.expectation_value(Pauli(label), qargs=sel)))
+        values.append(value)
         if abs(value - 1.0) > 1e-9:
-            violated.append({"stabilizer": label, "expected": 1.0, "actual": value})
+            violated.append({"stabilizer": label, "expected": 1.0, "actual": value, "index": index})
     if not violated:
         metrics["fidelity"] = 1.0
         metrics["trace_distance"] = 0.0
@@ -990,20 +1217,262 @@ def _stabilizer_check(
             details=details,
         )
     first = violated[0]
-    return CheckResult(
-        TOOL,
-        "fail",
-        f"The circuit's state does not match the target ({len(violated)} of {k} target stabilizers violated).",
-        metrics=metrics,
-        findings=[
-            Finding(
-                "QA101",
-                f"State does not match the target: target stabilizer {first['stabilizer']} has expectation "
-                f"{first['actual']:g} instead of +1.",
-                hint="Pauli labels are written with the last compared qubit on the left (Qiskit order).",
-                data={"compared": "stabilizers", "violated_stabilizers": violated[:TOP_K]},
-            )
-        ]
-        + info,
-        details=details,
+    mismatch = Finding(
+        "QA101",
+        f"State does not match the target: target stabilizer {first['stabilizer']} has expectation "
+        f"{first['actual']:g} instead of +1.",
+        hint="Pauli labels are written with the last compared qubit on the left (Qiskit order).",
+        data={"compared": "stabilizers", "violated_stabilizers": violated[:TOP_K]},
     )
+    findings = [mismatch]
+    if k <= MAX_STABILIZER_DIAGNOSIS_QUBITS:
+        findings += _stabilizer_diagnoses(actual, target_state, labels, [v["index"] for v in violated], values, sel)
+        mismatch.data["pauli_correction"] = _stabilizer_pauli_correction(
+            actual, target_state, labels, [v["index"] for v in violated], values, sel
+        )
+        if mismatch.data["pauli_correction"] is None:
+            del mismatch.data["pauli_correction"]
+        else:
+            fix = mismatch.data["pauli_correction"]
+            mismatch.hint += (
+                " The state equals the target up to a Pauli operator (verified by applying it): "
+                + _describe_pauli(fix)
+                + " at the end of the circuit gives the target."
+            )
+    for v in violated:
+        del v["index"]
+    summary = f"The circuit's state does not match the target ({len(violated)} of {k} target stabilizers violated)"
+    summary += f"; likely cause: {findings[1].message}" if len(findings) > 1 else "."
+    return CheckResult(TOOL, "fail", summary, metrics=metrics, findings=findings + info, details=details)
+
+
+# --------------------------------------------------------------------------- stabilizer diagnoses
+#
+# All of these work on the target's stabilizer generators S_1..S_k (Pauli labels on the k compared
+# qubits). The compared state equals the target iff <S_i> = +1 for every i. Every diagnosis is
+# verified by that same test on the corrected state before it is reported.
+
+_STABILIZER_GATES = {"x": XGate(), "y": YGate(), "z": ZGate(), "h": HGate(), "s": SGate(), "sdg": SdgGate()}
+
+
+def _expectations_ok(state: StabilizerState, labels: list[str], qargs: Sequence[int], first: Sequence[int]) -> bool:
+    """True iff every target stabilizer has expectation +1 on ``qargs`` (``first`` are tested first)."""
+    seen = set()
+    for i in list(first) + list(range(len(labels))):
+        if i in seen:
+            continue
+        seen.add(i)
+        if abs(float(np.real(state.expectation_value(Pauli(labels[i]), qargs=list(qargs)))) - 1.0) > 1e-9:
+            return False
+    return True
+
+
+def _describe_pauli(fix: dict[str, list[int]]) -> str:
+    parts = [f"{name.upper()} on qubit(s) {fix[name]}" for name in ("x", "y", "z") if fix[name]]
+    return ", ".join(parts)
+
+
+def _stabilizer_pauli_correction(
+    actual: StabilizerState,
+    target_state: StabilizerState,
+    labels: list[str],
+    violated: list[int],
+    values: list[float],
+    sel: Sequence[int],
+) -> dict[str, list[int]] | None:
+    """A Pauli operator P with P|actual> = |target> on the compared qubits, or None.
+
+    It exists iff every violated stabilizer has expectation exactly -1. The
+    target's destabilizer D_i anticommutes with S_i and commutes with every other
+    generator, so P = product of D_i over the violated i flips exactly the wrong
+    signs. P is one valid choice (it is only defined up to target stabilizers)
+    and is verified by applying it.
+    """
+    if any(abs(values[i] + 1.0) > 1e-9 for i in violated):
+        return None
+    k = len(sel)
+    cliff = target_state.clifford
+    x = np.zeros(k, dtype=bool)
+    z = np.zeros(k, dtype=bool)
+    for i in violated:
+        x ^= np.asarray(cliff.destab_x[i], dtype=bool)
+        z ^= np.asarray(cliff.destab_z[i], dtype=bool)
+    return _verified_pauli(actual, labels, violated, sel, x, z)
+
+
+def _verified_pauli(
+    actual: StabilizerState, labels: list[str], violated: list[int], sel: Sequence[int], x: np.ndarray, z: np.ndarray
+) -> dict[str, list[int]] | None:
+    """``{"x": [...], "y": [...], "z": [...]}`` (circuit qubits) if applying that Pauli gives the target."""
+    k = len(sel)
+    chars = ["I"] * k
+    fix: dict[str, list[int]] = {"x": [], "y": [], "z": []}
+    for j in range(k):
+        if x[j] and z[j]:
+            chars[j], name = "Y", "y"
+        elif x[j]:
+            chars[j], name = "X", "x"
+        elif z[j]:
+            chars[j], name = "Z", "z"
+        else:
+            continue
+        fix[name].append(int(sel[j]))
+    if not any(fix.values()):
+        return None
+    corrected = actual.evolve(Pauli("".join(reversed(chars))), qargs=list(sel))
+    if not _expectations_ok(corrected, labels, sel, violated):
+        return None
+    return fix
+
+
+def _solve_gf2(matrix: np.ndarray, rhs: np.ndarray) -> np.ndarray | None:
+    """One solution ``v`` of ``matrix @ v = rhs`` over GF(2) (free variables 0), or None."""
+    a = np.concatenate([matrix.astype(np.uint8) & 1, (rhs.astype(np.uint8) & 1)[:, None]], axis=1)
+    rows, cols = matrix.shape
+    pivots: list[int] = []
+    r = 0
+    for c in range(cols):
+        if r == rows:
+            break
+        hit = np.flatnonzero(a[r:, c])
+        if hit.size == 0:
+            continue
+        p = r + int(hit[0])
+        if p != r:
+            a[[r, p]] = a[[p, r]]
+        others = np.flatnonzero(a[:, c])
+        others = others[others != r]
+        a[others] ^= a[r]
+        pivots.append(c)
+        r += 1
+    if np.any(a[r:, cols]):
+        return None
+    solution = np.zeros(cols, dtype=bool)
+    for row, c in enumerate(pivots):
+        solution[c] = bool(a[row, cols])
+    return solution
+
+
+def _stabilizer_diagnoses(
+    actual: StabilizerState,
+    target_state: StabilizerState,
+    labels: list[str],
+    violated: list[int],
+    values: list[float],
+    sel: Sequence[int],
+) -> list[Finding]:
+    """QA102, QA105 and QA106 for the stabilizer path (each verified by applying the fix)."""
+    k = len(sel)
+    findings: list[Finding] = []
+    # paulis[i][j] = Pauli character of generator i on compared qubit j
+    paulis = np.array([list(reversed(label.lstrip("+-"))) for label in labels])
+
+    # ---- QA102: reversal, then single swaps of two compared qubits
+    perm: list[int] | None = None
+    if k >= 2:
+        reverse = list(range(k - 1, -1, -1))
+        if _expectations_ok(actual, labels, [sel[j] for j in reverse], violated):
+            perm = reverse
+        else:
+            # swapping positions i < j can only repair generator g if its Paulis on i and j differ
+            need = paulis[violated]  # (v, k)
+            tried = 0
+            for i in range(k):
+                differs = np.all(need != need[:, [i]], axis=0)
+                for j in np.flatnonzero(differs):
+                    j = int(j)
+                    if j <= i:
+                        continue
+                    tried += 1
+                    if tried > MAX_STABILIZER_SWAP_CANDIDATES:
+                        break
+                    order = list(sel)
+                    order[i], order[j] = order[j], order[i]
+                    if _expectations_ok(actual, labels, order, violated):
+                        perm = list(range(k))
+                        perm[i], perm[j] = j, i
+                        break
+                if perm is not None or tried > MAX_STABILIZER_SWAP_CANDIDATES:
+                    break
+    if perm is not None:
+        mapping = {int(sel[i]): int(sel[perm[i]]) for i in range(k) if perm[i] != i}
+        if perm == list(range(k - 1, -1, -1)):
+            kind = "reversed"
+            message = "The state matches the target with the qubit order reversed (endianness)."
+            hint = (
+                "Qiskit is little-endian: qubit 0 is the rightmost bit of a bitstring and the least-significant "
+                "bit of a statevector index. Reverse the qubit order of the target, or apply circuit.reverse_bits()."
+            )
+        else:
+            kind = "permutation"
+            moves = ", ".join(f"{a}->{b}" for a, b in mapping.items())
+            message = f"The state matches the target after relabelling qubits ({moves})."
+            hint = (
+                f"What the target expects on qubit b is prepared on qubit a for each a->b in: {moves}. "
+                "Swap those qubit indices in the circuit (or in the target)."
+            )
+        findings.append(
+            Finding(
+                "QA102",
+                message,
+                hint=hint,
+                data={
+                    "kind": kind,
+                    "permutation": perm if k <= 64 else None,
+                    "circuit_qubit_to_target_qubit": mapping if len(mapping) <= 64 else None,
+                    "convention": "permutation[i] = j: the i-th compared qubit holds what the target expects "
+                    "on the j-th",
+                },
+            )
+        )
+
+    # ---- QA105: a Z-type Pauli fixes it <=> only signs of the superposition are wrong.
+    # Z^v anticommutes with generator i iff x_i . v = 1 (mod 2), so solve X v = (violated) over GF(2).
+    if all(abs(values[i] + 1.0) <= 1e-9 for i in violated):
+        flags = np.zeros(k, dtype=bool)
+        flags[violated] = True
+        v = _solve_gf2(np.asarray(target_state.clifford.stab_x, dtype=bool), flags)
+        if v is not None:
+            fix = _verified_pauli(actual, labels, violated, sel, np.zeros(k, dtype=bool), v)
+            if fix is not None:
+                findings.append(
+                    Finding(
+                        "QA105",
+                        "All measurement probabilities match the target, but the relative phases differ: "
+                        f"applying Z on qubit(s) {fix['z']} gives the target.",
+                        hint="Look for a wrong or missing phase-type gate (Z, S, CZ) on those qubits. "
+                        "Z gates never change computational-basis probabilities.",
+                        data={"z_correction_qubits": fix["z"]},
+                    )
+                )
+
+    # ---- QA106: one X/Y/Z/H/S/Sdg at the end. A gate on qubit j can only repair generators that
+    # act on j, so j must be in the support of every violated generator.
+    support = np.all(paulis[violated] != "I", axis=0)
+    found: list[dict[str, Any]] = []
+    for j in np.flatnonzero(support):
+        j = int(j)
+        for name, gate in _STABILIZER_GATES.items():
+            # cheap filter: <actual| G^dagger S G |actual> for the first violated generator
+            try:
+                moved = Pauli(labels[violated[0]]).evolve(gate, qargs=[j], frame="h")
+                if abs(float(np.real(actual.expectation_value(moved, qargs=list(sel)))) - 1.0) > 1e-9:
+                    continue
+            except Exception:  # noqa: BLE001 - filter only; the real test follows
+                pass
+            corrected = actual.evolve(gate, qargs=[int(sel[j])])
+            if _expectations_ok(corrected, labels, sel, violated):
+                found.append({"gate": name, "qubit": int(sel[j]), "position": "end"})
+    if found:
+        best = found[0]
+        findings.append(
+            Finding(
+                "QA106",
+                f"The state matches the target after applying {best['gate'].upper()} on qubit {best['qubit']} "
+                "at the end of the circuit.",
+                hint=f"A single {best['gate'].upper()} gate on qubit {best['qubit']} is probably missing or extra "
+                "near the end of the circuit.",
+                data={"gate": best["gate"], "qubit": best["qubit"], "position": "end", "all_matches": found},
+            )
+        )
+    return findings

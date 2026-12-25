@@ -87,6 +87,18 @@ class Prepared:
     unsupported: Unsupported | None = None
     #: Qubits with an accepted leading ``reset``/``initialize`` (a gate put before it would be undone).
     reset_qubits: set[int] = field(default_factory=set)
+    #: Final measurements in circuit order as ``(qubit, clbit)`` index pairs.
+    measurements: list[tuple[int, int]] = field(default_factory=list)
+    #: Number of non-ancilla qubits (qubits ``0 .. logical_qubits-1``) once a transpiler layout
+    #: has been undone by :func:`to_virtual_order`; None when no layout was applied.
+    logical_qubits: int | None = None
+
+    def measurement_map(self) -> dict[int, int]:
+        """``{clbit: qubit}``: which qubit's final measurement each classical bit ends up holding.
+
+        A classical bit written by several final measurements keeps the last one.
+        """
+        return {clbit: qubit for qubit, clbit in self.measurements}
 
 
 def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit") -> Prepared:
@@ -120,6 +132,7 @@ def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit
 
     data = list(circuit.data)
     qindex = {q: i for i, q in enumerate(circuit.qubits)}
+    cindex = {c: i for i, c in enumerate(circuit.clbits)}
     skip = {"barrier", "delay"}
 
     final: set[int] = set()
@@ -145,6 +158,8 @@ def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit
         qs = tuple(qindex[q] for q in inst.qubits)
         if i in final:
             out.stripped_measurements += 1
+            if len(inst.clbits) == 1:
+                out.measurements.append((qs[0], cindex[inst.clbits[0]]))
             continue
         if name == "measure":
             out.unsupported = Unsupported(i, "measure", f"mid-circuit measurement of qubit {qs[0]} at instruction {i}")
@@ -386,11 +401,17 @@ def to_virtual_order(circuit: QuantumCircuit, prepared: Prepared) -> Prepared:
     virt_of_phys = [0] * n
     for v, p in enumerate(init):
         virt_of_phys[p] = v
+    try:
+        logical = len(layout.initial_index_layout(filter_ancillas=True))
+    except Exception:  # noqa: BLE001 - older layouts without ancilla information
+        logical = n
     ops = [Op(op.index, op.operation, tuple(virt_of_phys[q] for q in op.qubits)) for op in prepared.ops]
     # Virtual qubit v starts on wire v and ends on wire virt_of_phys[fin[v]].
     holder = [0] * n  # holder[w] = virtual qubit whose state is on wire w at the end
     for v in range(n):
         holder[virt_of_phys[fin[v]]] = v
+    # A final measurement of physical qubit p reads the virtual qubit that ends there.
+    measurements = [(holder[virt_of_phys[p]], clbit) for p, clbit in prepared.measurements]
     where = {v: w for w, v in enumerate(holder)}
     for v in range(n):
         w = where[v]
@@ -405,6 +426,32 @@ def to_virtual_order(circuit: QuantumCircuit, prepared: Prepared) -> Prepared:
         global_phase=prepared.global_phase,
         stripped_measurements=prepared.stripped_measurements,
         unsupported=prepared.unsupported,
+        reset_qubits={virt_of_phys[q] for q in prepared.reset_qubits},
+        measurements=measurements,
+        logical_qubits=logical,
+    )
+
+
+def touched_qubits(prepared: Prepared) -> set[int]:
+    """Qubits some operation acts on."""
+    return {q for op in prepared.ops for q in op.qubits}
+
+
+def restrict_qubits(prepared: Prepared, keep: Sequence[int]) -> Prepared:
+    """Drop every qubit not in ``keep`` (they must be idle); qubit ``keep[i]`` becomes qubit ``i``.
+
+    Measurements of dropped qubits are dropped too.
+    """
+    new = {q: i for i, q in enumerate(keep)}
+    return Prepared(
+        num_qubits=len(keep),
+        ops=[Op(op.index, op.operation, tuple(new[q] for q in op.qubits)) for op in prepared.ops],
+        global_phase=prepared.global_phase,
+        stripped_measurements=prepared.stripped_measurements,
+        unsupported=prepared.unsupported,
+        reset_qubits={new[q] for q in prepared.reset_qubits if q in new},
+        measurements=[(new[q], c) for q, c in prepared.measurements if q in new],
+        logical_qubits=prepared.logical_qubits,
     )
 
 

@@ -17,6 +17,7 @@ _LAZY = {
     "trace": ("qassert.core.trace", "trace"),
     "equiv": ("qassert.core.equiv", "equiv"),
     "cost": ("qassert.core.cost", "cost"),
+    "run_check": ("qassert._deadline", "run_check"),
     "CheckResult": ("qassert.result", "CheckResult"),
     "Finding": ("qassert.result", "Finding"),
 }

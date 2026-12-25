@@ -135,10 +135,17 @@ def test_trace_stops_at_classical_control():
 
 
 def test_too_many_qubits_is_inconclusive():
-    result = trace(QuantumCircuit(17))
+    def busy(n):
+        qc = QuantumCircuit(n)
+        qc.h(range(n))
+        return qc
+
+    result = trace(busy(17))
     assert result.verdict == "inconclusive" and codes(result) == ["QA902"]
-    assert trace(QuantumCircuit(3), max_qubits=2).verdict == "inconclusive"
-    assert trace(QuantumCircuit(17), max_qubits=17).verdict == "pass"
+    assert trace(busy(3), max_qubits=2).verdict == "inconclusive"
+    assert trace(busy(17), max_qubits=17).verdict == "pass"
+    # idle qubits do not count: only the qubits that gates act on are simulated
+    assert trace(QuantumCircuit(17)).verdict == "pass"
 
 
 def test_pairs_only_up_to_ten_qubits():
