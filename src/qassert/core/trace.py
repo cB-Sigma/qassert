@@ -134,13 +134,11 @@ def trace(circuit: QuantumCircuit, *, max_qubits: int = 16, top_k: int = 4) -> C
     steps: list[dict[str, Any]] = []
     problem = None
     for op in prepared.ops:
-        mat = _sim.op_matrix(op.operation)
-        if mat is None:
-            problem = _sim.Unsupported(
-                op.index, "non_unitary", f"operation '{op.operation.name}' at instruction {op.index} is not unitary"
-            )
+        result = _sim.apply_operation(state, op.operation, op.qubits, n)
+        if result is None:
+            problem = _sim.not_unitary(op)
             break
-        state = _sim.apply_matrix(state, mat, op.qubits, n)
+        state = result
         record: dict[str, Any] = {
             "index": op.index,
             "gate": op.operation.name,

@@ -24,6 +24,10 @@ from qiskit.quantum_info import Operator
 
 #: Largest width simulated as a dense statevector.
 MAX_STATEVECTOR_QUBITS = 24
+#: Gates wider than this are never turned into a dense matrix (only expanded via their definition).
+MAX_DENSE_GATE_QUBITS = 12
+#: Gates up to this width get their matrix from ``Operator`` directly.
+_SMALL_GATE_QUBITS = 3
 
 BIT_ORDER_NOTE = (
     "Qiskit little-endian ordering: qubit 0 is the rightmost bit of a bitstring "
@@ -81,6 +85,8 @@ class Prepared:
     global_phase: float = 0.0
     stripped_measurements: int = 0
     unsupported: Unsupported | None = None
+    #: Qubits with an accepted leading ``reset``/``initialize`` (a gate put before it would be undone).
+    reset_qubits: set[int] = field(default_factory=set)
 
 
 def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit") -> Prepared:
@@ -151,6 +157,7 @@ def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit
             break
         if name == "reset":
             if allow_state_prep and qs[0] not in touched:
+                out.reset_qubits.add(qs[0])
                 continue
             out.unsupported = Unsupported(i, "reset", f"reset of qubit {qs[0]} at instruction {i}")
             break
@@ -168,6 +175,7 @@ def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit
                 out.ops.append(Op(i, sub.operation, tuple(qs[dq[q]] for q in sub.qubits)))
             out.global_phase += float(definition.global_phase)
             touched.update(qs)
+            out.reset_qubits.update(qs)
             continue
         out.ops.append(Op(i, op, qs))
         touched.update(qs)
@@ -180,6 +188,49 @@ def op_matrix(operation: Any) -> np.ndarray | None:
         return np.asarray(Operator(operation).data, dtype=complex)
     except Exception:  # noqa: BLE001 - any failure means "not a plain unitary"
         return None
+
+
+def apply_operation(arr: np.ndarray, operation: Any, qubits: Sequence[int], n: int) -> np.ndarray | None:
+    """Apply a circuit operation to ``arr`` (see :func:`apply_matrix`); None when it is not unitary.
+
+    Same semantics as ``Operator(operation)``: the gate's own matrix when it has
+    one, else its definition. Wide gates without a matrix (multi-controlled
+    gates, custom gates, ...) are expanded gate by gate instead of being
+    multiplied out as a ``2**k x 2**k`` matrix, which would take minutes at
+    k = 12 and exhaust memory above that.
+    """
+    k = len(qubits)
+    if k <= _SMALL_GATE_QUBITS:
+        mat = op_matrix(operation)
+        return None if mat is None else apply_matrix(arr, mat, qubits, n)
+    if k <= MAX_DENSE_GATE_QUBITS and hasattr(operation, "to_matrix"):
+        try:
+            mat = np.asarray(operation.to_matrix(), dtype=complex)
+        except Exception:  # noqa: BLE001 - no matrix of its own: use the definition
+            mat = None
+        if mat is not None and mat.shape == (2**k, 2**k):
+            return apply_matrix(arr, mat, qubits, n)
+    definition = getattr(operation, "definition", None)
+    if definition is None:
+        if k > MAX_DENSE_GATE_QUBITS:
+            return None
+        mat = op_matrix(operation)
+        return None if mat is None else apply_matrix(arr, mat, qubits, n)
+    if definition.num_qubits != k:
+        return None
+    position = {q: j for j, q in enumerate(definition.qubits)}
+    for sub in definition.data:
+        name = sub.operation.name
+        if name in ("barrier", "delay"):
+            continue
+        if sub.clbits or name in ("measure", "reset") or isinstance(sub.operation, ControlFlowOp):
+            return None
+        result = apply_operation(arr, sub.operation, [qubits[position[q]] for q in sub.qubits], n)
+        if result is None:
+            return None
+        arr = result
+    phase = float(definition.global_phase)
+    return arr * np.exp(1j * phase) if phase else arr
 
 
 def apply_matrix(arr: np.ndarray, mat: np.ndarray, qubits: Sequence[int], n: int) -> np.ndarray:
@@ -262,6 +313,17 @@ def reduced_density(state: np.ndarray, qubits: Sequence[int], n: int) -> np.ndar
     return m @ m.conj().T
 
 
+def not_unitary(op: Op) -> Unsupported:
+    """The Unsupported record for an operation :func:`apply_operation` could not apply."""
+    reason = f"operation '{op.operation.name}' at instruction {op.index} is not unitary"
+    if len(op.qubits) > MAX_DENSE_GATE_QUBITS and getattr(op.operation, "definition", None) is None:
+        reason = (
+            f"operation '{op.operation.name}' at instruction {op.index} acts on {len(op.qubits)} qubits and has "
+            "no gate-level definition, so it is too wide to simulate"
+        )
+    return Unsupported(op.index, "non_unitary", reason)
+
+
 def simulate(prepared: Prepared, initial: np.ndarray | None = None) -> np.ndarray | Unsupported:
     """Final statevector of the prepared operations from |0...0> (or ``initial``)."""
     n = prepared.num_qubits
@@ -271,12 +333,10 @@ def simulate(prepared: Prepared, initial: np.ndarray | None = None) -> np.ndarra
     else:
         state = np.array(initial, dtype=complex)
     for op in prepared.ops:
-        mat = op_matrix(op.operation)
-        if mat is None:
-            return Unsupported(
-                op.index, "non_unitary", f"operation '{op.operation.name}' at instruction {op.index} is not unitary"
-            )
-        state = apply_matrix(state, mat, op.qubits, n)
+        result = apply_operation(state, op.operation, op.qubits, n)
+        if result is None:
+            return not_unitary(op)
+        state = result
     return state * np.exp(1j * prepared.global_phase)
 
 
@@ -285,12 +345,10 @@ def unitary(prepared: Prepared) -> np.ndarray | Unsupported:
     n = prepared.num_qubits
     mat_u = np.eye(2**n, dtype=complex)
     for op in prepared.ops:
-        mat = op_matrix(op.operation)
-        if mat is None:
-            return Unsupported(
-                op.index, "non_unitary", f"operation '{op.operation.name}' at instruction {op.index} is not unitary"
-            )
-        mat_u = apply_matrix(mat_u, mat, op.qubits, n)
+        result = apply_operation(mat_u, op.operation, op.qubits, n)
+        if result is None:
+            return not_unitary(op)
+        mat_u = result
     return mat_u * np.exp(1j * prepared.global_phase)
 
 

@@ -21,12 +21,13 @@ from __future__ import annotations
 
 import itertools
 import math
+import numbers
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
 import numpy as np
 from qiskit import QuantumCircuit
-from qiskit.quantum_info import DensityMatrix, Pauli, StabilizerState, Statevector, state_fidelity
+from qiskit.quantum_info import Clifford, DensityMatrix, Operator, Pauli, StabilizerState, Statevector, state_fidelity
 
 from qassert.core import _sim
 from qassert.core._sim import (
@@ -57,6 +58,12 @@ MAX_SUBSET_QUBITS = 10
 MAX_STABILIZER_MARGINAL_QUBITS = 16
 #: A target whose norm (or probability sum) is off by more than this is rejected.
 NORMALISATION_TOLERANCE = 1e-3
+
+LAYOUT_NOTE = (
+    "The circuit carries a transpiler layout, which assert_state does not undo: qubit indices are the "
+    "circuit's own (physical) qubits, so the state can be permuted and padded with ancillas relative to "
+    "the original circuit. Check the circuit before transpiling, or select the physical qubits with qubits=[...]."
+)
 
 NAMED_STATES = ("zero", "one", "plus", "minus", "bell", "phi+", "phi-", "psi+", "psi-", "ghz", "w")
 
@@ -490,6 +497,8 @@ def _correction_finding(
                 found.append({"gate": name, "qubit": int(sel[pos]), "position": "end"})
     n = prepared.num_qubits
     for qubit in range(n):
+        if qubit in prepared.reset_qubits:
+            continue  # the circuit's own reset/initialize would undo a gate placed before it
         for name in ("h", "x"):
             start = np.zeros(2**n, dtype=complex)
             start[0] = 1.0
@@ -530,8 +539,9 @@ def assert_state(
     subset; the target then describes only those qubits, ``qubits[0]`` being its
     qubit 0. See the module docstring for the exact pass criterion.
     """
-    if isinstance(atol, bool) or not isinstance(atol, (int, float)) or not math.isfinite(atol) or atol <= 0:
+    if isinstance(atol, bool) or not isinstance(atol, numbers.Real) or not math.isfinite(atol) or atol <= 0:
         return input_error(TOOL, f"atol must be a positive finite number, got {atol!r}")
+    atol = float(atol)
     try:
         prepared = _sim.prepare(circuit)
     except CircuitInputError as exc:
@@ -569,6 +579,8 @@ def assert_state(
     }
     if qubits is not None:
         details["qubit_order"] = "qubits[0] is qubit 0 (rightmost bit) of the compared state"
+    if getattr(circuit, "layout", None) is not None:
+        details["layout_note"] = LAYOUT_NOTE
     info: list[Finding] = []
     if prepared.stripped_measurements:
         info.append(
@@ -663,6 +675,9 @@ def assert_state(
         )
 
     findings = [_mismatch_finding(actual, tgt, cmp, k, up_to_global_phase)]
+    if "layout_note" in details:
+        first = findings[0]
+        first.hint = (first.hint + " " if first.hint else "") + LAYOUT_NOTE
     perm = _permutation_finding(actual, matches, sel, tgt, atol)
     if perm is not None:
         findings.append(perm)
@@ -718,6 +733,76 @@ def _unsupported(problem: Unsupported) -> CheckResult:
 
 # --------------------------------------------------------------------------- stabilizer path
 
+#: Parameter-free gates that are Clifford gates exactly.
+_EXACT_CLIFFORD_GATES = frozenset(
+    {"id", "x", "y", "z", "h", "s", "sdg", "sx", "sxdg", "cx", "cy", "cz", "swap", "iswap", "ecr", "dcx"}
+)
+#: Gates up to this width are compared with their Clifford as dense matrices.
+_MAX_CLIFFORD_MATRIX_QUBITS = 6
+
+
+def _clifford_deviation(operation: Any, cache: dict[Any, float | None]) -> float | None:
+    """Distance between a gate and the Clifford gate qiskit simulates in its place.
+
+    ``Clifford``/``StabilizerState`` accept rotation gates whose angle is only
+    *close* to a multiple of pi/2 (e.g. ``rx(pi/2 + 1e-5)``) and silently round
+    them. This returns an upper bound (Frobenius norm, global phase aligned) on
+    the error that rounding introduces, or None when it cannot be bounded.
+    """
+    name = operation.name
+    params = list(getattr(operation, "params", []) or [])
+    if name in _EXACT_CLIFFORD_GATES and not params:
+        return 0.0
+    key: Any = None
+    try:
+        key = (name, operation.num_qubits, tuple(float(p) for p in params))
+    except (TypeError, ValueError):
+        key = None
+    if key is not None and key in cache:
+        return cache[key]
+    result: float | None
+    if operation.num_qubits <= _MAX_CLIFFORD_MATRIX_QUBITS:
+        mat = _sim.op_matrix(operation)
+        try:
+            wrapper = QuantumCircuit(operation.num_qubits)
+            wrapper.append(operation, range(operation.num_qubits))
+            cliff = np.asarray(Operator(Clifford(wrapper)).data, dtype=complex)
+        except Exception:  # noqa: BLE001
+            cliff = None
+        if mat is None or cliff is None:
+            result = None
+        else:
+            overlap = complex(np.vdot(cliff, mat))
+            phase = overlap / abs(overlap) if abs(overlap) > 1e-12 else 1.0
+            result = float(np.linalg.norm(mat - phase * cliff))
+    else:
+        definition = getattr(operation, "definition", None)
+        if definition is None:
+            result = None
+        else:
+            result = 0.0
+            for sub in definition.data:
+                if sub.operation.name in ("barrier", "delay"):
+                    continue
+                part = _clifford_deviation(sub.operation, cache)
+                if part is None:
+                    result = None
+                    break
+                result += part
+    if key is not None:
+        cache[key] = result
+    return result
+
+
+def _circuit_clifford_deviation(prepared: Prepared, cache: dict[Any, float | None]) -> float | None:
+    total = 0.0
+    for op in prepared.ops:
+        part = _clifford_deviation(op.operation, cache)
+        if part is None:
+            return None
+        total += part
+    return total
+
 
 def _stabilizer_check(
     prepared: Prepared,
@@ -754,6 +839,24 @@ def _stabilizer_check(
             hint=f"Check a smaller instance (<= {MAX_STATEVECTOR_QUBITS} qubits) of the same construction.",
         )
 
+    # qiskit rounds near-Clifford rotations; `deviation` bounds how far the true state can be
+    # from the stabilizer state simulated here (and likewise for a target circuit below).
+    cache: dict[Any, float | None] = {}
+
+    def not_exactly_clifford(what: str, deviation: float | None) -> CheckResult:
+        size = "" if deviation is None else f" (total deviation about {deviation:.3g}, atol is {atol:g})"
+        return inconclusive(
+            f"{what} has {n} qubits (more than {MAX_STATEVECTOR_QUBITS}) and contains gates that are only "
+            f"approximately Clifford{size}, so it cannot be checked exactly.",
+            hint="Use exact multiples of pi/2 for rotation angles, or check a smaller instance "
+            f"(<= {MAX_STATEVECTOR_QUBITS} qubits) of the same construction.",
+        )
+
+    deviation = _circuit_clifford_deviation(prepared, cache)
+    if deviation is None or deviation > atol:
+        return not_exactly_clifford("The circuit", deviation)
+    details["clifford_rounding_error_bound"] = deviation
+
     if isinstance(target, dict):
         try:
             probs = _parse_probabilities(target, k)
@@ -762,8 +865,14 @@ def _stabilizer_check(
         details["compared"] = "probabilities"
         details["target"] = "probability distribution"
         if k == n:
+            # `i` indexes the compared state (bit j = qubit sel[j]); the stabilizer state wants circuit order
+            def circuit_index(i: int) -> int:
+                return sum(((i >> j) & 1) << q for j, q in enumerate(sel))
+
             actual_p = {
-                i: float(next(iter(actual.probabilities_dict_from_bitstring(bitstring(i, k)).values())))
+                i: float(
+                    next(iter(actual.probabilities_dict_from_bitstring(bitstring(circuit_index(i), n)).values()))
+                )
                 for i in probs
             }
         elif k <= MAX_STABILIZER_MARGINAL_QUBITS:
@@ -778,6 +887,8 @@ def _stabilizer_check(
         unlisted = max(0.0, 1.0 - sum(actual_p.values()))
         tv = 0.5 * (listed + unlisted)
         metrics["trace_distance"] = tv
+        if abs(tv - atol) <= deviation and deviation > 0:
+            return not_exactly_clifford("The circuit", deviation)
         if tv <= atol:
             metrics["fidelity"] = 1.0
             return CheckResult(
@@ -848,6 +959,13 @@ def _stabilizer_check(
             "The target is not a stabilizer state, so it cannot be compared exactly at this size.",
             hint=f"Check a smaller instance (<= {MAX_STATEVECTOR_QUBITS} qubits).",
         )
+    target_deviation = _circuit_clifford_deviation(_sim.prepare(target_circuit), cache)
+    if target_deviation is None or deviation + target_deviation > atol:
+        return not_exactly_clifford(
+            "The circuit" if target_deviation == 0 else "The comparison (circuit and target circuit together)",
+            None if target_deviation is None else deviation + target_deviation,
+        )
+    details["clifford_rounding_error_bound"] = deviation + target_deviation
     if not up_to_global_phase:
         return inconclusive(
             "Stabilizer simulation does not track the global phase.",

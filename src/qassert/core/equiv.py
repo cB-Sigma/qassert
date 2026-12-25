@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import numbers
 from typing import Any
 
 import numpy as np
@@ -218,6 +219,9 @@ def _counterexample(ua: np.ndarray, ub: np.ndarray, n: int, strict_phase: bool) 
     record = _cex_record("basis", [x1], ua[:, x1], ub[:, x1], n)
     if strict_phase:
         record["output_phase_difference_radians"] = float(np.angle(phases[x1]))
+    # No basis input (or pair of basis inputs) separates the circuits: they differ only by a
+    # global phase (strict_phase) or by a small numerical amount. This input is not a witness.
+    record["separates_outputs"] = False
     return record
 
 
@@ -244,7 +248,13 @@ def _not_equivalent_finding(cex: dict[str, Any] | None, process_fidelity: float 
         data["counterexample"] = cex
         top_a = cex["output_a"][0]["basis"] if cex["output_a"] else "?"
         top_b = cex["output_b"][0]["basis"] if cex["output_b"] else "?"
-        if cex["input_kind"] == "basis":
+        if cex.get("separates_outputs") is False:
+            message += (
+                " The difference is small or a pure phase: every computational-basis input gives the same "
+                "output to within 1e-9 in fidelity, so no basis-state counterexample exists "
+                "(see metrics.max_entry_difference)."
+            )
+        elif cex["input_kind"] == "basis":
             message += (
                 f" Counterexample: on input |{cex['input']}> the outputs have fidelity "
                 f"{fmt(cex['output_fidelity'])} (a's most likely outcome |{top_a}>, b's |{top_b}>)."
@@ -321,8 +331,9 @@ def equiv(
     if method not in METHODS:
         return input_error(TOOL, f"unknown method {method!r}", hint="Use one of: " + ", ".join(METHODS) + ".")
     for name, value in (("timeout", timeout), ("atol", atol)):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value) or value <= 0:
             return input_error(TOOL, f"{name} must be a positive finite number, got {value!r}")
+    timeout, atol = float(timeout), float(atol)
 
     prepared: list[Prepared] = []
     for label, circuit in (("a", a), ("b", b)):

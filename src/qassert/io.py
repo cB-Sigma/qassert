@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-NAMED_STATES = ("bell", "ghz", "w", "plus", "zero")
+NAMED_STATES = ("zero", "one", "plus", "minus", "bell", "phi+", "phi-", "psi+", "psi-", "ghz", "w")
 QASM_SUFFIXES = (".qasm", ".qasm2", ".qasm3")
 _PY_SPEC = re.compile(r"^(?P<path>.+\.py)(?::(?P<var>[A-Za-z_][A-Za-z0-9_]*))?$")
 # Targets whose norm (or probability sum) is within this of 1 are renormalised,
