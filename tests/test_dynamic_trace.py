@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 
-import numpy as np
 import pytest
 from qiskit import QuantumCircuit, transpile
 from qiskit.circuit.classical import types

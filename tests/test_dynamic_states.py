@@ -97,6 +97,44 @@ def test_teleportation_without_corrections_fails():
     assert "QA101" in codes(result)
 
 
+def test_teleportation_with_corrections_that_do_nothing_fails_per_outcome():
+    # Feed-forward is present (so the Bell measurements are mid-circuit, not final) but the corrections
+    # are identities. Outcome (m0, m1) leaves Bob with X^m1 Z^m0 |psi>; keys are "c1 c0":
+    #   "00": psi (fidelity 1)      "01": Z psi (<Z>^2)
+    #   "10": X psi (<X>^2)         "11": XZ psi = -iY psi (<Y>^2)
+    # The average over the four outcomes is I/2: fidelity 1/2 with any pure target.
+    qc = teleport(x_on=None, z_on=None)
+    for bit in qc.clbits:
+        with qc.if_test((bit, 1)):
+            qc.id(2)
+    for per_outcome in (None, True, False):
+        result = assert_state(qc, PSI, qubits=[2], per_outcome=per_outcome)
+        assert result.verdict == "fail", per_outcome
+        assert result.metrics["fidelity"] == pytest.approx(0.5)
+        assert result.metrics["trace_distance"] == pytest.approx(0.5)
+    result = assert_state(qc, PSI, qubits=[2])
+    assert codes(result)[:2] == ["QA101", "QA109"]
+    rows = {row["clbits"]: row for row in result.details["outcomes"]}
+    assert rows["00"]["matches"] is True and rows["00"]["fidelity"] == pytest.approx(1.0)
+    expected = {"01": (EXP_Z**2, "z"), "10": (EXP_X**2, "x"), "11": (EXP_Y**2, "y")}
+    failing = {row["clbits"]: row for row in finding(result, "QA109").data["outcomes"]}
+    assert sorted(failing) == ["01", "10", "11"]
+    for key, (fid, gate) in expected.items():
+        assert rows[key]["matches"] is False
+        assert failing[key]["probability"] == pytest.approx(0.25)
+        assert failing[key]["fidelity"] == pytest.approx(fid)
+        assert failing[key]["fix"] == {"gate": gate, "qubit": 2}
+    assert result.metrics["num_outcomes_failing"] == 3
+
+
+def test_teleportation_without_any_feed_forward_compares_the_state_before_the_final_measurements():
+    # Without corrections the Bell measurements are final, so (as for any static circuit) they are
+    # stripped and qubit 2's reduced state before them is compared: it is I/2, fidelity 1/2.
+    result = assert_state(teleport(x_on=None, z_on=None), PSI, qubits=[2])
+    assert result.verdict == "fail" and result.details["measurements_stripped"] == 2
+    assert result.metrics["fidelity"] == pytest.approx(0.5)
+
+
 def test_missing_z_correction_fails_exactly_for_outcomes_with_c0_set():
     # Only X is corrected: outcomes with c0 = 1 ("01" and "11", c0 rightmost) are left with Z|psi>,
     # fidelity <psi|Z|psi>^2 = cos(THETA)^2. A Z on qubit 2 repairs them.
@@ -198,6 +236,31 @@ def test_per_outcome_catches_a_rare_outcome_that_the_average_hides():
     assert averaged.verdict == "pass"
     assert codes(averaged) == ["QA109"] and averaged.findings[0].severity == "warning"
     assert averaged.details["per_outcome"] is False
+
+
+def test_per_outcome_catches_likely_outcomes_that_are_off_by_sqrt_atol():
+    # c0 is a fair coin; qubit 1 is left in ry(+2e)|0> for c0 = 1 and ry(-2e)|0> for c0 = 0, i.e.
+    # cos(e)|0> +- sin(e)|1>. Each outcome is at trace distance sin(e) ~ 1e-3 from |0>, but the cross
+    # terms cancel in the average cos^2(e)|0><0| + sin^2(e)|1><1|, at trace distance sin^2(e) ~ 1e-6.
+    e = 1e-3
+    qc = QuantumCircuit(2, 1)
+    qc.h(0)
+    qc.measure(0, 0)
+    with qc.if_test((qc.clbits[0], 1)) as else_:
+        qc.ry(2 * e, 1)
+    with else_:
+        qc.ry(-2 * e, 1)
+    atol = 1.5e-6  # above the average's distance, far below each outcome's
+    averaged = assert_state(qc, "zero", qubits=[1], atol=atol, per_outcome=False)
+    assert averaged.verdict == "pass"
+    assert averaged.metrics["trace_distance"] == pytest.approx(math.sin(e) ** 2, rel=1e-6)
+    assert averaged.metrics["max_outcome_trace_distance"] == pytest.approx(math.sin(e), rel=1e-6)
+    assert codes(averaged) == ["QA109"] and averaged.findings[0].severity == "warning"
+    strict = assert_state(qc, "zero", qubits=[1], atol=atol)
+    assert strict.verdict == "fail" and codes(strict) == ["QA109"]
+    assert strict.metrics["num_outcomes_failing"] == 2
+    # within atol = 1.5e-3 both outcomes are fine
+    assert assert_state(qc, "zero", qubits=[1], atol=1.5e-3).verdict == "pass"
 
 
 def test_outcomes_below_atol_squared_are_ignored():

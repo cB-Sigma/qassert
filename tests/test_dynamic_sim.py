@@ -9,7 +9,6 @@ import math
 import numpy as np
 import pytest
 from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister
-from qiskit.circuit import Parameter
 from qiskit.circuit.classical import expr, types
 
 import dynref

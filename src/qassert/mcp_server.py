@@ -153,7 +153,8 @@ def assert_state(
     apply_layout: Annotated[bool | None, Field(description=(
         "For a transpiled circuit that carries a layout: true undoes the layout so the target is "
         "compared on the original (virtual) qubits; false compares the physical qubits as they are. "
-        "Omit for the default (true)."))] = None,
+        "OpenQASM text carries no transpiler layout, so for circuits given to this server it has no "
+        "effect: their qubits are always the ones written in the text. Omit for the default (true)."))] = None,
     per_outcome: Annotated[bool | None, Field(description=(
         "Dynamic circuits (mid-circuit measurement, reset, if/while) only. true (default): a state target "
         "must hold for every measurement outcome separately (failing outcomes are listed in QA109). false: "
@@ -186,7 +187,8 @@ def trace_circuit(
     max_qubits: Annotated[int, Field(description="Refuse (inconclusive) above this many qubits.")] = 16,
     apply_layout: Annotated[bool | None, Field(description=(
         "For a transpiled circuit that carries a layout: true (default) reports the original circuit's "
-        "qubit numbers; false reports the physical qubits."))] = None,
+        "qubit numbers; false reports the physical qubits. OpenQASM text carries no transpiler layout, so "
+        "for circuits given to this server it has no effect."))] = None,
     max_branches: Annotated[int | None, Field(description=(
         "Dynamic circuits: how many measurement branches to list per step (default 8, most probable "
         "first)."))] = None,
@@ -319,7 +321,8 @@ _DESCRIPTIONS = {
         "where the state diverges from what you expect. Verdict is 'pass' (informational) unless input "
         "is invalid. Dynamic circuits are followed through every measurement outcome: each step then "
         "lists `branches` (probability, classical bits, state). It stops early (QA301) only at an "
-        "unsupported construct and is 'inconclusive' (QA902) above max_qubits. " + BIT_ORDER
+        "unsupported construct; it is 'inconclusive' above max_qubits or the branch limits (QA902) and "
+        "for a while loop that has not ended after the iteration bound (QA905). " + BIT_ORDER
     ),
     "check_equivalence": (
         "Check whether two OpenQASM circuits implement the same unitary, e.g. an original and an "

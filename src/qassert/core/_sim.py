@@ -197,6 +197,33 @@ def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit
     return out
 
 
+def hides_nonunitary(prepared: Prepared) -> bool:
+    """True when an operation is a composite instruction whose definition measures, resets, uses
+    classical bits or control flow (e.g. a custom instruction wrapping a reset)."""
+    from qiskit.circuit import Gate
+
+    seen: dict[int, bool] = {}
+
+    def check(operation: Any, depth: int) -> bool:
+        if isinstance(operation, Gate) or depth > 64:
+            return False
+        key = id(operation)
+        if key in seen:
+            return seen[key]
+        definition = getattr(operation, "definition", None)
+        found = False
+        if isinstance(definition, QuantumCircuit):
+            for sub in definition.data:
+                op = sub.operation
+                if sub.clbits or op.name in ("measure", "reset") or isinstance(op, ControlFlowOp) or check(op, depth + 1):
+                    found = True
+                    break
+        seen[key] = found
+        return found
+
+    return any(check(op.operation, 0) for op in prepared.ops)
+
+
 def op_matrix(operation: Any) -> np.ndarray | None:
     """Unitary matrix of an operation, or None when it has none (non-unitary)."""
     try:

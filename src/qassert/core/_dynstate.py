@@ -19,10 +19,15 @@ What is compared:
     (An outcome of probability ``<= atol**2`` is an amplitude ``<= atol``, the
     same size as the leakage tolerated elsewhere.)
 
-  The target is a pure state, so an averaged state that matches already forces
-  every outcome of non-negligible probability to match; ``per_outcome`` makes
-  that explicit, catches low-probability outcomes and names the failing ones.
-  A global phase is not observable here; ``up_to_global_phase`` has no effect.
+  The averaged test alone is much weaker than ``atol`` suggests. For a pure
+  target ``|t>``, ``D(rho, t) >= 1 - <t|rho|t> = sum_c p_c (1 - F_c)`` and
+  ``D(rho_c, t) <= sqrt(1 - F_c)``, so an average within ``atol`` only bounds
+  each outcome by ``D(rho_c, t) <= sqrt(atol / p_c)``. Example: two outcomes of
+  probability 1/2 left in ``ry(+-0.002)|0>`` instead of ``|0>`` are each at
+  trace distance 1e-3, yet their average is at distance 1e-6.
+  ``per_outcome`` therefore matters for outcomes of any probability, and names
+  the failing ones. A global phase is not observable here;
+  ``up_to_global_phase`` has no effect.
 * **Probability dict with ``qubits=``**: computational-basis probabilities of
   those qubits in the averaged state (total-variation distance ``<= atol``), as
   for static circuits.
@@ -282,7 +287,6 @@ def check(
     sel = states._parse_qubits(qubits, n, physical, layout_info)
     if isinstance(sel, CheckResult):
         return sel
-    k = len(sel)
 
     details: dict[str, Any] = {
         "bit_order": BIT_ORDER_NOTE,
@@ -450,12 +454,12 @@ def _classical_check(
             "num_clbits_compared": w,
         }
     )
-    scope = "" if clsel == list(range(m)) else f" on classical bits {clsel}"
+    bits = "the classical bits" if clsel == list(range(m)) else f"classical bits {clsel}"
     if distance <= atol:
         return CheckResult(
             TOOL,
             "pass",
-            f"The distribution of the classical bits{scope} matches the target "
+            f"The distribution of {bits} matches the target "
             f"(total-variation distance {fmt(distance)}).",
             metrics=metrics,
             findings=info,
@@ -473,7 +477,7 @@ def _classical_check(
     findings = [
         Finding(
             "QA110",
-            f"The distribution of the classical bits{scope} does not match the target (total-variation distance "
+            f"The distribution of {bits} does not match the target (total-variation distance "
             f"{fmt(distance)}). Largest difference at outcome {worst['clbits']}: expected probability "
             f"{fmt(worst['expected'])}, got {fmt(worst['actual'])}.",
             hint="Outcomes are classical bitstrings with classical bit 0 rightmost, final measurements included.",
@@ -527,7 +531,7 @@ def _classical_check(
             )
         )
     summary = (
-        f"The distribution of the classical bits{scope} does not match the target "
+        f"The distribution of {bits} does not match the target "
         f"(total-variation distance {fmt(distance)})"
     )
     summary += f"; likely cause: {findings[1].message}" if len(findings) > 1 else "."

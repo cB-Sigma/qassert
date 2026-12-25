@@ -1035,8 +1035,10 @@ def equiv(
     ``U_b = D U_a`` with D diagonal) or ``"auto"`` (measured when both circuits
     end in final measurements of every non-ancilla qubit, else unitary).
     ``method`` is ``"auto"``, ``"operator"`` or ``"qcec"``. ``timeout`` (seconds)
-    bounds each QCEC run. ``atol`` is the entrywise tolerance, with the same
-    meaning for every method and width (see the module docstring).
+    bounds each QCEC run. ``atol`` bounds the operator-norm distance between
+    the circuits (the largest distance between their output states over all
+    inputs), with the same meaning for every method and width (see the module
+    docstring). For instrument comparisons it bounds the diamond distance.
     """
     if method not in METHODS:
         return input_error(TOOL, f"unknown method {method!r}", hint="Use one of: " + ", ".join(METHODS) + ".")
@@ -1077,8 +1079,8 @@ def equiv(
                 prep = _sim.to_virtual_order(circuit, prep)
         except CircuitInputError as exc:
             return input_error(TOOL, exc.message, exc.hint)
-        if prep.unsupported is not None:
-            dynamic = True
+        if prep.unsupported is not None or _sim.hides_nonunitary(prep):
+            dynamic = True  # (a composite instruction that measures or resets inside counts too)
         prepared.append(prep)
         logical.append(prep.logical_qubits if prep.logical_qubits is not None else prep.num_qubits)
     if dynamic or explicit_instrument:

@@ -80,18 +80,46 @@ qassert state bell.qasm --target bell
 qassert state circuit.py:qc --target '{"00": 0.5, "11": 0.5}'
 qassert state prep.qasm --target '[0.7071, 0, 0, 0.7071]' --qubits 0,1
 qassert state bell.qasm3 --target bell --timeout 60
-qassert state transpiled.qasm --target ghz --no-apply-layout
+qassert state transpiled.py:qc --target ghz --no-apply-layout
 qassert equiv original.qasm optimised.qasm --method auto --timeout 30
 qassert equiv measured_a.qasm3 measured_b.qasm3 --compare measured
 qassert trace bell.qasm --top-k 4
 qassert state teleport.qasm3 --target '[0.6, 0.8]' --qubits 2          # every measurement outcome must give the state
 qassert state teleport.qasm3 --target '{"0": 0.5, "1": 0.5}' --clbits 0  # distribution of classical bit 0
-qassert equiv teleport.qasm3 swap02.qasm3 --input-qubits 0 --output-qubits 2 --output-clbits none
+qassert equiv protocol.qasm3 swap02.qasm3 --input-qubits 0 --output-qubits 2 --output-clbits none
 qassert trace teleport.qasm3 --max-branches 4
 qassert cost circuit.qasm --backend generic-heavyhex --opt-level 2 --seed 0 --max-2q 40 --max-depth 120
 qassert backends      # backend names accepted by cost
 qassert codes         # finding codes
 ```
+
+In the dynamic-circuit examples, `teleport.qasm3` prepares `0.6|0> + 0.8|1>` on
+qubit 0 and teleports it to qubit 2; `protocol.qasm3` is the same program
+without the preparation line, so its input on qubit 0 is arbitrary;
+`swap02.qasm3` is a single `swap q[0], q[2];`:
+
+```
+OPENQASM 3.0;
+include "stdgates.inc";
+bit[2] c;
+qubit[3] q;
+ry(1.8545904360032244) q[0];   // 2*atan(4/3): 0.6|0> + 0.8|1>  (left out in protocol.qasm3)
+h q[1];
+cx q[1], q[2];
+cx q[0], q[1];
+h q[0];
+c[0] = measure q[0];
+c[1] = measure q[1];
+if (c[1]) { x q[2]; }
+if (c[0]) { z q[2]; }
+```
+
+**Transpiler layouts** only exist on `QuantumCircuit` objects (Python API,
+`.py` files, pytest helpers). OpenQASM text has no layout, so a transpiled
+circuit written out as OpenQASM is checked on the physical qubits written in
+it, and `--no-apply-layout` / `apply_layout` change nothing for it. Use a `.py`
+file (as `transpiled.py:qc` above) to check a transpiled circuit against the
+original qubits.
 
 - **Output.** `--format json|text`. The default is `json` when stdout is not a
   terminal, and `text` when it is. In JSON mode, every run prints exactly one
@@ -187,6 +215,8 @@ Tool arguments:
   **`max_branches`** are passed to the check only when given, so the server
   works with checks that predate them (they then return an input error naming
   the argument).
+- OpenQASM text carries no transpiler layout, so `apply_layout` has no effect
+  on circuits given to the server (see [CLI](#cli)).
 
 Claude Code:
 
@@ -339,7 +369,9 @@ everywhere: qubit 0 (classical bit 0) is the rightmost character of a bitstring.
 `assert_state(circuit, target, *, atol=1e-6, up_to_global_phase=True, qubits=None, apply_layout=True, per_outcome=None, clbits=None)`
 
 The circuit is simulated exactly from |0…0> and compared with the target. Final
-measurements and barriers are removed first (QA103, info).
+measurements and barriers are removed first (QA103, info). This section is
+about circuits without mid-circuit measurement or classical control; for those,
+and for `per_outcome` and `clbits`, see [Dynamic circuits](#dynamic-circuits).
 
 - **Pass criterion.**
   - Statevector, named state or circuit target on all qubits: trace distance
@@ -379,7 +411,9 @@ measurements and barriers are removed first (QA103, info).
 
 `equiv(a, b, *, up_to_global_phase=True, method="auto", timeout=30.0, atol=1e-8, compare="auto", input_qubits=None, output_qubits=None, output_clbits=None)`
 
-For circuits made of gates and final measurements. Final measurements are
+For circuits made of gates and final measurements (dynamic circuits, and
+calls with `input_qubits` / `output_qubits` / `output_clbits`, are compared as
+instruments: see [Dynamic circuits](#dynamic-circuits)). Final measurements are
 removed and their qubit-to-classical-bit maps recorded, transpiler layouts are
 undone, and the narrower circuit is padded with idle qubits (which the other
 circuit must leave unchanged).
@@ -448,7 +482,8 @@ exceeded.
 ### Dynamic circuits
 
 A circuit is dynamic when it has a measurement that is not final, a reset of a
-qubit that is no longer in |0>, classical control flow or classical assignments.
+qubit after a gate has acted on it, classical control flow or classical
+assignments (also inside custom instructions). For `equiv`, any reset counts.
 A measurement is *final* when nothing afterwards touches its qubit and no
 control-flow or classical operation follows it.
 
@@ -466,12 +501,13 @@ the type's width).
   distance `atol` of the target, and by default (`per_outcome=True`) so must
   the state of *every outcome* with probability above `atol**2`. Outcomes that
   fail are listed in QA109, each with the single-qubit gate that would repair
-  it when there is one (a missing or wrong conditional correction). Because
-  targets are pure states, the averaged test already rules out every outcome of
-  noticeable probability; `per_outcome=False` (CLI `--average-outcomes`) drops
-  the per-outcome requirement for rare outcomes only. `details.outcomes` lists
-  probability, fidelity and trace distance per outcome.
-  `up_to_global_phase` has no effect here.
+  it when there is one (a missing or wrong conditional correction).
+  `per_outcome=False` (CLI `--average-outcomes`) only requires the average,
+  which is a much weaker test: an average within `atol` only guarantees that an
+  outcome of probability `p` is within about `sqrt(atol / p)` of the target
+  (two equally likely outcomes left in `ry(±0.002)|0>` instead of `|0>` are
+  each at trace distance 1e-3, yet their average is at distance 1e-6). `details.outcomes` lists probability, fidelity and trace
+  distance per outcome. `up_to_global_phase` has no effect here.
 - Probability dict with `qubits=`: basis-state probabilities of those qubits,
   averaged over the outcomes.
 - Probability dict over classical bits: with `clbits=[...]` (any circuit), or
@@ -511,7 +547,10 @@ measurements are performed, final ones included.
 **trace** follows every outcome: each step lists `num_branches` and `branches`
 (probability, classical bits, state; the `max_branches` most probable). With
 several branches, `top_states` and `qubit_marginals` describe the averaged
-state and `entangled_pairs` is null. A control-flow block is one step.
+state and `entangled_pairs` is null. A control-flow block is one step. At an
+unsupported construct the trace stops there with QA301 (verdict `pass`,
+`details.truncated` true); a loop that does not end (QA905) or a branch limit
+(QA902) gives `inconclusive` with the steps traced so far.
 
 **Limits.**
 

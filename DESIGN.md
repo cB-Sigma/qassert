@@ -95,11 +95,13 @@ raise only for programming errors. Bad user input becomes `verdict="error"` with
     probabilities that differ most: basis state, expected, actual.
   - QA102 qubit ordering: the actual state equals the target after reversing qubit
     order (endianness), or after some other permutation of qubits (search all
-    permutations only for n <= 8). Hint names the permutation.
+    permutations only for n <= 8, n <= 6 for reduced states). Hint names the
+    permutation.
   - QA104 global phase only (when up_to_global_phase=False and it matches up to phase).
   - QA105 relative phase error: probabilities match but amplitudes do not.
   - QA106 single-qubit correction: the state matches after applying one
-    X/Z/Y/H/S/Sdg on one qubit (n <= 12). Hint names the gate and qubit.
+    X/Y/Z/H/S/Sdg/T/Tdg on one qubit at the end, or one H/X on one qubit at the
+    start (n <= 12). Hint names the gate, qubit and position.
 - Exact statevector simulation up to 24 qubits; above that, if the circuit is
   Clifford use stabilizer methods, else verdict "inconclusive" with QA902.
 - **Stabilizer-path diagnoses** (> 24 qubits, stabilizer target). The compared
@@ -120,9 +122,9 @@ raise only for programming errors. Bad user input becomes `verdict="error"` with
 
 #### Dynamic circuits (assert_state)
 
-A circuit is dynamic when it has a measurement that is not final, a reset of a
-qubit that is no longer in |0>, a control-flow operation, a `store`, or a
-composite instruction that is not a plain unitary. It is simulated exactly by
+A circuit is dynamic when it has a measurement that is not final, a reset (or
+`initialize`) of a qubit after a gate has acted on it, a control-flow
+operation, a `store`, or a composite instruction that is not a plain unitary. It is simulated exactly by
 `_dynamic.simulate` (next section). Its output is a classical-quantum state
 `{c: (p_c, rho_c)}`: for every value `c` of the classical bits, its probability
 and the state of the qubits given `c`.
@@ -137,10 +139,12 @@ and the state of the qubits given `c`.
   all): the averaged state `rho = sum_c p_c rho_c` must be within trace distance
   `atol` of the target, and with `per_outcome=True` (the default, `None` means
   True) every outcome with `p_c > atol**2` must have `rho_c` within trace
-  distance `atol` of the target on its own. Because the target is pure, a
-  matching average already forces every outcome of non-negligible probability
-  to match; `per_outcome` also catches outcomes of probability between
-  `atol**2` and about `atol`, and names the failing ones. `per_outcome=False`
+  distance `atol` of the target on its own. The average alone is a weak test:
+  for a pure target `D(rho, t) >= sum_c p_c (1 - F_c)` and
+  `D(rho_c, t) <= sqrt(1 - F_c)`, so an average within `atol` only gives
+  `D(rho_c, t) <= sqrt(atol / p_c)` per outcome (two outcomes of probability
+  1/2 left in `ry(+-0.002)|0>` instead of `|0>` are each at distance 1e-3;
+  their average is at distance 1e-6). `per_outcome=False`
   only requires the average. A global phase is not observable in this
   comparison: `up_to_global_phase` has no effect.
   - `details.outcomes`: `{clbits, probability, fidelity, trace_distance,
@@ -343,6 +347,12 @@ circuits are equivalent iff they implement the same instrument: same outcome
 probabilities and same post-measurement states for every input, including
 inputs entangled with other systems. All measurements are performed, final
 ones included.
+
+For `equiv` a circuit is dynamic as soon as it has a mid-circuit measurement,
+any `reset` or `initialize` (also at the start: they are not unitary), classical
+control, or a composite instruction whose definition measures or resets
+(`_sim.hides_nonunitary`, checked before a method is chosen, so such circuits
+never reach QCEC).
 
 - `input_qubits` (default all): qubits whose input is arbitrary; the others
   start in |0>. `output_qubits` (default all): qubits whose output state is

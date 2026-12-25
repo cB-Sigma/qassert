@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 import pytest
-from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister, transpile
+from qiskit import QuantumCircuit, transpile
 from qiskit.quantum_info import Choi, Kraus, SuperOp, partial_trace, DensityMatrix
 from qiskit.transpiler import CouplingMap
 
@@ -526,3 +526,24 @@ def test_partial_trace_reference_for_output_qubits():
     out = dyn.simulate(a, initial=psi)
     mine = sum(dyn.group_density([s], [1], 2, False) for _c, s in out.branches)
     assert np.abs(mine - expected).max() < 1e-12
+
+
+def test_wide_composite_with_reset_inside_is_routed_to_the_instrument_comparison():
+    # 12 qubits would go to QCEC, which cannot handle a reset hidden inside a custom instruction;
+    # it is recognised up front and compared as an instrument instead.
+    inner = QuantumCircuit(1, name="rst")
+    inner.reset(0)
+    a = QuantumCircuit(12)
+    a.h(range(12))
+    a.append(inner.to_instruction(), [0])
+    b = QuantumCircuit(12)
+    b.h(range(12))
+    b.reset(0)
+    c = QuantumCircuit(12)
+    c.h(range(12))
+    # all 12 inputs arbitrary: 12 + 12 reference wires, above the limit
+    wide = equiv(a, b)
+    assert wide.verdict == "inconclusive" and codes(wide) == ["QA902"]
+    # only qubit 0 arbitrary: 13 wires. After the reset qubit 0 is |0> in a and b, |+>-rotated in c.
+    assert equiv(a, b, input_qubits=[0]).verdict == "pass"
+    assert equiv(a, c, input_qubits=[0]).verdict == "fail"
