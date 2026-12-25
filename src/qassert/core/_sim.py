@@ -1,0 +1,386 @@
+"""Shared exact-simulation helpers for the qassert core.
+
+Conventions (identical to Qiskit's):
+
+* Little-endian: bit ``i`` of a statevector index is qubit ``i``; in a bitstring
+  qubit 0 is the rightmost character.
+* A gate matrix on ``qubits = [q0, q1, ...]`` has bit ``j`` of its index on
+  ``qubits[j]``.
+
+Everything here is deterministic numpy linear algebra. Gate matrices come from
+``qiskit.quantum_info.Operator``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Sequence
+
+import numpy as np
+from qiskit import QuantumCircuit
+from qiskit.circuit import ControlFlowOp
+from qiskit.circuit.library import SwapGate
+from qiskit.quantum_info import Operator
+
+#: Largest width simulated as a dense statevector.
+MAX_STATEVECTOR_QUBITS = 24
+
+BIT_ORDER_NOTE = (
+    "Qiskit little-endian ordering: qubit 0 is the rightmost bit of a bitstring "
+    "and the least-significant bit of a statevector index."
+)
+
+_SQ2 = 1.0 / np.sqrt(2.0)
+
+#: Single-qubit gates tried by the "one gate fixes it" diagnoses, in search order.
+SINGLE_QUBIT_GATES: dict[str, np.ndarray] = {
+    "x": np.array([[0, 1], [1, 0]], dtype=complex),
+    "y": np.array([[0, -1j], [1j, 0]], dtype=complex),
+    "z": np.array([[1, 0], [0, -1]], dtype=complex),
+    "h": np.array([[_SQ2, _SQ2], [_SQ2, -_SQ2]], dtype=complex),
+    "s": np.array([[1, 0], [0, 1j]], dtype=complex),
+    "sdg": np.array([[1, 0], [0, -1j]], dtype=complex),
+    "t": np.array([[1, 0], [0, np.exp(0.25j * np.pi)]], dtype=complex),
+    "tdg": np.array([[1, 0], [0, np.exp(-0.25j * np.pi)]], dtype=complex),
+}
+
+
+class CircuitInputError(ValueError):
+    """The circuit cannot be used at all (maps to QA904)."""
+
+    def __init__(self, message: str, hint: str | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.hint = hint
+
+
+@dataclass(frozen=True)
+class Unsupported:
+    """First instruction that exact unitary simulation cannot handle (QA901/QA301)."""
+
+    index: int
+    kind: str  # "measure" | "reset" | "control_flow" | "classical" | "non_unitary"
+    reason: str
+
+
+@dataclass(frozen=True)
+class Op:
+    """One unitary instruction: position in ``circuit.data``, operation, qubit indices."""
+
+    index: int
+    operation: Any
+    qubits: tuple[int, ...]
+
+
+@dataclass
+class Prepared:
+    """A circuit reduced to a flat list of unitary operations."""
+
+    num_qubits: int
+    ops: list[Op] = field(default_factory=list)
+    global_phase: float = 0.0
+    stripped_measurements: int = 0
+    unsupported: Unsupported | None = None
+
+
+def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit") -> Prepared:
+    """Flatten ``circuit`` into unitary operations, stripping final measurements.
+
+    * Barriers and delays are dropped.
+    * A measurement is *final* when no later gate acts on its qubit; final
+      measurements are removed and counted (same rule as
+      ``QuantumCircuit.remove_final_measurements``, but instruction indices of
+      the original circuit are kept).
+    * With ``allow_state_prep`` a ``reset`` (or ``initialize``) on a qubit that
+      is still untouched is a no-op on |0> and is accepted.
+    * The first mid-circuit measurement, other reset, control-flow operation or
+      classically-conditioned instruction is recorded in ``unsupported`` and
+      preparation stops there (``ops`` then holds everything before it).
+
+    Raises:
+        CircuitInputError: not a QuantumCircuit, or it has unbound parameters.
+    """
+    if not isinstance(circuit, QuantumCircuit):
+        raise CircuitInputError(
+            f"{what} must be a qiskit.QuantumCircuit, got {type(circuit).__name__}",
+            hint="Load the circuit first (qassert.io.load_circuit handles OpenQASM and Python files).",
+        )
+    if circuit.parameters:
+        names = sorted(p.name for p in circuit.parameters)
+        raise CircuitInputError(
+            f"{what} has unbound parameters: {', '.join(names)}",
+            hint="Bind them with circuit.assign_parameters({...}) before checking.",
+        )
+
+    data = list(circuit.data)
+    qindex = {q: i for i, q in enumerate(circuit.qubits)}
+    skip = {"barrier", "delay"}
+
+    final: set[int] = set()
+    busy: set[int] = set()
+    for i in range(len(data) - 1, -1, -1):
+        inst = data[i]
+        name = inst.operation.name
+        if name in skip:
+            continue
+        qs = [qindex[q] for q in inst.qubits]
+        if name == "measure" and qs[0] not in busy:
+            final.add(i)
+            continue
+        busy.update(qs)
+
+    out = Prepared(num_qubits=circuit.num_qubits, global_phase=float(circuit.global_phase))
+    touched: set[int] = set()
+    for i, inst in enumerate(data):
+        op = inst.operation
+        name = op.name
+        if name in skip:
+            continue
+        qs = tuple(qindex[q] for q in inst.qubits)
+        if i in final:
+            out.stripped_measurements += 1
+            continue
+        if name == "measure":
+            out.unsupported = Unsupported(i, "measure", f"mid-circuit measurement of qubit {qs[0]} at instruction {i}")
+            break
+        if isinstance(op, ControlFlowOp):
+            out.unsupported = Unsupported(i, "control_flow", f"control-flow operation '{name}' at instruction {i}")
+            break
+        if inst.clbits or not qs and name != "global_phase":
+            out.unsupported = Unsupported(i, "classical", f"classical operation '{name}' at instruction {i}")
+            break
+        if name == "reset":
+            if allow_state_prep and qs[0] not in touched:
+                continue
+            out.unsupported = Unsupported(i, "reset", f"reset of qubit {qs[0]} at instruction {i}")
+            break
+        if name == "initialize":
+            definition = getattr(op, "definition", None)
+            if not allow_state_prep or touched.intersection(qs) or definition is None:
+                out.unsupported = Unsupported(
+                    i, "reset", f"initialize (which resets qubits {list(qs)}) at instruction {i}"
+                )
+                break
+            dq = {q: k for k, q in enumerate(definition.qubits)}
+            for sub in definition.data:
+                if sub.operation.name in ("reset", "barrier"):
+                    continue
+                out.ops.append(Op(i, sub.operation, tuple(qs[dq[q]] for q in sub.qubits)))
+            out.global_phase += float(definition.global_phase)
+            touched.update(qs)
+            continue
+        out.ops.append(Op(i, op, qs))
+        touched.update(qs)
+    return out
+
+
+def op_matrix(operation: Any) -> np.ndarray | None:
+    """Unitary matrix of an operation, or None when it has none (non-unitary)."""
+    try:
+        return np.asarray(Operator(operation).data, dtype=complex)
+    except Exception:  # noqa: BLE001 - any failure means "not a plain unitary"
+        return None
+
+
+def apply_matrix(arr: np.ndarray, mat: np.ndarray, qubits: Sequence[int], n: int) -> np.ndarray:
+    """Apply a gate matrix to the leading (2**n) index of ``arr``.
+
+    ``arr`` has shape ``(2**n,)`` (a state) or ``(2**n, m)`` (columns are states).
+    """
+    k = len(qubits)
+    mat = np.asarray(mat, dtype=complex)
+    if k == 0:
+        return arr * mat.reshape(-1)[0]
+    if k <= 2:
+        return _apply_small(arr, mat, list(qubits), n)
+    tensor = arr.reshape((2,) * n + arr.shape[1:])
+    gate = mat.reshape((2,) * (2 * k))
+    axes = [n - 1 - q for q in reversed(qubits)]
+    out = np.tensordot(gate, tensor, axes=(list(range(k, 2 * k)), axes))
+    out = np.moveaxis(out, list(range(k)), axes)
+    return np.ascontiguousarray(out).reshape(arr.shape)
+
+
+def _apply_small(arr: np.ndarray, mat: np.ndarray, qubits: list[int], n: int) -> np.ndarray:
+    """One- and two-qubit gates by slicing (no transposed copies of the state)."""
+    rest = arr.shape[1:]
+    out = np.empty(arr.shape, dtype=complex)
+    if len(qubits) == 1:
+        q = qubits[0]
+        shape = (2 ** (n - 1 - q), 2, 2**q) + rest
+        src, dst = arr.reshape(shape), out.reshape(shape)
+        parts_in = [src[:, 0], src[:, 1]]
+        parts_out = [dst[:, 0], dst[:, 1]]
+    else:
+        qa, qb = qubits
+        hi, lo = max(qa, qb), min(qa, qb)
+        shape = (2 ** (n - 1 - hi), 2, 2 ** (hi - lo - 1), 2, 2**lo) + rest
+        src, dst = arr.reshape(shape), out.reshape(shape)
+        # gate index g has bit 0 on qa and bit 1 on qb
+        order = [(g >> 1, g & 1) if qa == lo else (g & 1, g >> 1) for g in range(4)]  # (bit on hi, bit on lo)
+        parts_in = [src[:, bh, :, bl] for bh, bl in order]
+        parts_out = [dst[:, bh, :, bl] for bh, bl in order]
+    for row, target in enumerate(parts_out):
+        first = True
+        for col, source in enumerate(parts_in):
+            coeff = mat[row, col]
+            if coeff == 0:
+                continue
+            if first:
+                np.multiply(source, coeff, out=target)
+                first = False
+            else:
+                target += coeff * source
+        if first:
+            target[...] = 0
+    return out
+
+
+def permute_qubits(arr: np.ndarray, perm: Sequence[int], n: int) -> np.ndarray:
+    """Relabel qubits on the leading index: new qubit ``perm[i]`` carries old qubit ``i``."""
+    tensor = arr.reshape((2,) * n + arr.shape[1:])
+    extra = len(arr.shape) - 1
+    axes = [0] * n
+    for i, j in enumerate(perm):
+        axes[n - 1 - j] = n - 1 - i
+    axes += [n + e for e in range(extra)]
+    return np.ascontiguousarray(np.transpose(tensor, axes)).reshape(arr.shape)
+
+
+def select_qubits(state: np.ndarray, qubits: Sequence[int], n: int) -> np.ndarray:
+    """Reshape a state to ``(2**k, 2**(n-k))`` with row-index bit ``j`` = qubit ``qubits[j]``."""
+    k = len(qubits)
+    tensor = state.reshape((2,) * n)
+    front = [n - 1 - q for q in reversed(qubits)]
+    tensor = np.moveaxis(tensor, front, list(range(k)))
+    return np.ascontiguousarray(tensor).reshape(2**k, -1)
+
+
+def reduced_density(state: np.ndarray, qubits: Sequence[int], n: int) -> np.ndarray:
+    """Reduced density matrix of ``qubits`` (index bit ``j`` = ``qubits[j]``)."""
+    m = select_qubits(state, qubits, n)
+    return m @ m.conj().T
+
+
+def simulate(prepared: Prepared, initial: np.ndarray | None = None) -> np.ndarray | Unsupported:
+    """Final statevector of the prepared operations from |0...0> (or ``initial``)."""
+    n = prepared.num_qubits
+    if initial is None:
+        state = np.zeros(2**n, dtype=complex)
+        state[0] = 1.0
+    else:
+        state = np.array(initial, dtype=complex)
+    for op in prepared.ops:
+        mat = op_matrix(op.operation)
+        if mat is None:
+            return Unsupported(
+                op.index, "non_unitary", f"operation '{op.operation.name}' at instruction {op.index} is not unitary"
+            )
+        state = apply_matrix(state, mat, op.qubits, n)
+    return state * np.exp(1j * prepared.global_phase)
+
+
+def unitary(prepared: Prepared) -> np.ndarray | Unsupported:
+    """Full unitary matrix of the prepared operations (rows = outputs)."""
+    n = prepared.num_qubits
+    mat_u = np.eye(2**n, dtype=complex)
+    for op in prepared.ops:
+        mat = op_matrix(op.operation)
+        if mat is None:
+            return Unsupported(
+                op.index, "non_unitary", f"operation '{op.operation.name}' at instruction {op.index} is not unitary"
+            )
+        mat_u = apply_matrix(mat_u, mat, op.qubits, n)
+    return mat_u * np.exp(1j * prepared.global_phase)
+
+
+def build_circuit(prepared: Prepared) -> QuantumCircuit:
+    """A flat, measurement-free QuantumCircuit with the prepared operations."""
+    qc = QuantumCircuit(prepared.num_qubits, global_phase=prepared.global_phase)
+    for op in prepared.ops:
+        qc.append(op.operation, list(op.qubits))
+    return qc
+
+
+def to_virtual_order(circuit: QuantumCircuit, prepared: Prepared) -> Prepared:
+    """Undo a transpiler layout so the operations act on the original (virtual) qubits.
+
+    For a circuit with a ``TranspileLayout`` the result implements the same matrix
+    as ``Operator.from_circuit(circuit)``: physical qubit ``p`` is relabelled to
+    the virtual qubit placed on it, and the routing permutation is undone with
+    explicit SWAPs at the end. Ancillas become the highest-numbered qubits.
+    Circuits without a layout are returned unchanged.
+    """
+    layout = getattr(circuit, "layout", None)
+    if layout is None:
+        return prepared
+    n = prepared.num_qubits
+    try:
+        init = list(layout.initial_index_layout(filter_ancillas=False))
+        fin = list(layout.final_index_layout(filter_ancillas=False))
+    except Exception as exc:  # noqa: BLE001
+        raise CircuitInputError(f"could not read the circuit's transpiler layout: {exc}") from exc
+    if sorted(init) != list(range(n)) or sorted(fin) != list(range(n)):
+        raise CircuitInputError(
+            "the circuit's transpiler layout does not cover all of its qubits",
+            hint="Pass the circuit exactly as returned by qiskit.transpile, or remove its layout.",
+        )
+    virt_of_phys = [0] * n
+    for v, p in enumerate(init):
+        virt_of_phys[p] = v
+    ops = [Op(op.index, op.operation, tuple(virt_of_phys[q] for q in op.qubits)) for op in prepared.ops]
+    # Virtual qubit v starts on wire v and ends on wire virt_of_phys[fin[v]].
+    holder = [0] * n  # holder[w] = virtual qubit whose state is on wire w at the end
+    for v in range(n):
+        holder[virt_of_phys[fin[v]]] = v
+    where = {v: w for w, v in enumerate(holder)}
+    for v in range(n):
+        w = where[v]
+        if w != v:
+            ops.append(Op(-1, SwapGate(), (v, w)))
+            other = holder[v]
+            holder[v], holder[w] = v, other
+            where[v], where[other] = v, w
+    return Prepared(
+        num_qubits=n,
+        ops=ops,
+        global_phase=prepared.global_phase,
+        stripped_measurements=prepared.stripped_measurements,
+        unsupported=prepared.unsupported,
+    )
+
+
+def fmt(value: float) -> str:
+    """Number for messages: rounded to 10 decimals first so float noise prints as 0."""
+    return f"{round(float(value), 10) + 0.0:.6g}"
+
+
+def bitstring(index: int, n: int) -> str:
+    """Basis-state label in Qiskit order (qubit 0 rightmost)."""
+    return format(int(index), f"0{n}b")
+
+
+def top_amplitudes(state: np.ndarray, n: int, k: int, floor: float = 1e-12) -> list[dict[str, Any]]:
+    """The ``k`` most probable basis states: probability descending, index ascending."""
+    probs = np.abs(state) ** 2
+    order = top_indices(probs, k)
+    return [
+        {"basis": bitstring(i, n), "amplitude": complex(state[i]), "prob": float(probs[i])}
+        for i in order
+        if probs[i] > floor
+    ]
+
+
+def top_indices(scores: np.ndarray, k: int) -> list[int]:
+    """Indices of the ``k`` largest scores; ties (to 12 decimals) broken by lower index."""
+    rounded = np.round(np.asarray(scores, dtype=float), 12)
+    k = min(k, rounded.size)
+    if k <= 0:
+        return []
+    if rounded.size > 4 * k:
+        threshold = np.partition(rounded, rounded.size - k)[rounded.size - k]
+        candidates = np.flatnonzero(rounded >= threshold)
+    else:
+        candidates = np.arange(rounded.size)
+    order = candidates[np.lexsort((candidates, -rounded[candidates]))]
+    return [int(i) for i in order[:k]]

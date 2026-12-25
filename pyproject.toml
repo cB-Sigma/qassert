@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "qassert"
+dynamic = ["version"]
+description = "Deterministic checks for quantum circuits, built for AI coding agents and CI"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+dependencies = [
+  "qiskit>=2.0,<3",
+  "mqt.qcec>=3.0",
+  "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=2.0"]
+dev = ["pytest>=8", "mcp>=2.0"]
+
+[project.scripts]
+qassert = "qassert.cli:main"
+qassert-mcp = "qassert.mcp_server:main"
+
+[project.entry-points.pytest11]
+qassert = "qassert.pytest_plugin"
+
+[tool.hatch.version]
+path = "src/qassert/_version.py"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,118 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from qassert.cli import main
+
+SRC = str(Path(__file__).resolve().parents[1] / "src")
+BELL = 'OPENQASM 2.0; include "qelib1.inc"; qreg q[2]; h q[0]; cx q[0],q[1];'
+BELL_X = 'OPENQASM 2.0; include "qelib1.inc"; qreg q[2]; h q[0]; cx q[0],q[1]; x q[0];'
+
+
+def run(capsys, *argv):
+    code = main(list(argv))
+    out = capsys.readouterr().out
+    return code, out
+
+
+def run_json(capsys, *argv):
+    code, out = run(capsys, *argv, "--format", "json")
+    return code, json.loads(out)  # exactly one JSON document
+
+
+def test_cost_json(capsys):
+    code, d = run_json(capsys, "cost", BELL, "--backend", "all-to-all")
+    assert code == 0 and d["tool"] == "cost" and d["verdict"] == "pass"
+    assert d["metrics"]["two_qubit_gates_before"] == 1
+
+
+def test_cost_budget_exit_1(capsys):
+    code, d = run_json(capsys, "cost", BELL, "--backend", "all-to-all", "--max-2q", "0")
+    assert code == 1 and d["verdict"] == "fail" and d["findings"][0]["code"] == "QA401"
+
+
+def test_cost_text(capsys):
+    code, out = run(capsys, "cost", BELL, "--format", "text", "--backend", "generic-line")
+    assert code == 0 and out.startswith("[PASS] cost:") and "ops after" in out
+
+
+def test_unknown_backend_exit_3(capsys):
+    code, d = run_json(capsys, "cost", BELL, "--backend", "nope")
+    assert code == 3 and d["verdict"] == "error" and d["findings"][0]["code"] == "QA904"
+
+
+def test_bad_circuit_exit_3(capsys):
+    code, d = run_json(capsys, "cost", "not a circuit")
+    assert code == 3 and d["findings"][0]["code"] == "QA904"
+
+
+def test_usage_error_still_json(capsys):
+    code, d = run_json(capsys, "cost")
+    assert code == 3 and d["verdict"] == "error" and d["tool"] == "cli"
+    code, d = run_json(capsys, "frobnicate")
+    assert code == 3
+
+
+def test_codes_and_backends(capsys):
+    code, d = run_json(capsys, "codes")
+    assert code == 0 and "QA101" in d["details"]["codes"]
+    code, d = run_json(capsys, "backends")
+    assert code == 0 and "generic-heavyhex" in d["details"]["backends"]
+
+
+def test_file_and_stdin(tmp_path):
+    p = tmp_path / "bell.qasm"
+    p.write_text(BELL)
+    env = dict(os.environ, PYTHONPATH=SRC)
+    r = subprocess.run([sys.executable, "-m", "qassert.cli", "cost", str(p)], capture_output=True, text=True,
+                       env=env)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["verdict"] == "pass"  # not a TTY -> json by default
+    r = subprocess.run([sys.executable, "-m", "qassert.cli", "cost", "-"], input=BELL, capture_output=True,
+                       text=True, env=env)
+    assert r.returncode == 0 and json.loads(r.stdout)["tool"] == "cost"
+
+
+def test_python_file(tmp_path, capsys):
+    p = tmp_path / "c.py"
+    p.write_text("from qiskit import QuantumCircuit\nqc = QuantumCircuit(2)\nqc.cx(0, 1)\n")
+    code, d = run_json(capsys, "cost", f"{p}:qc", "--backend", "all-to-all")
+    assert code == 0 and d["details"]["before"]["two_qubit_gates"] == 1
+
+
+# ---- commands that need the core checks
+
+def test_state_pass_and_fail(capsys):
+    pytest.importorskip("qassert.core.states")
+    code, d = run_json(capsys, "state", BELL, "--target", "bell")
+    assert code == 0 and d["verdict"] == "pass"
+    code, d = run_json(capsys, "state", BELL_X, "--target", '{"00": 0.5, "11": 0.5}')
+    assert code == 1 and d["verdict"] == "fail"
+    code, d = run_json(capsys, "state", BELL, "--target", "[1, 0, 0]")
+    assert code == 3 and d["findings"][0]["code"] == "QA904"
+
+
+def test_state_text(capsys):
+    pytest.importorskip("qassert.core.states")
+    code, out = run(capsys, "state", BELL, "--target", "bell", "--format", "text")
+    assert code == 0 and out.startswith("[PASS]")
+
+
+def test_trace(capsys):
+    pytest.importorskip("qassert.core.trace")
+    code, d = run_json(capsys, "trace", BELL, "--top-k", "2")
+    assert code == 0 and d["verdict"] == "pass" and len(d["details"]["steps"]) == 2
+    code, out = run(capsys, "trace", BELL, "--format", "text")
+    assert code == 0
+
+
+def test_equiv(capsys):
+    pytest.importorskip("qassert.core.equiv")
+    code, d = run_json(capsys, "equiv", BELL, BELL)
+    assert code == 0 and d["verdict"] == "pass"
+    code, d = run_json(capsys, "equiv", BELL, BELL_X, "--method", "operator")
+    assert code == 1 and d["verdict"] == "fail"

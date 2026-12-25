@@ -1,0 +1,140 @@
+"""Structured result types shared by every qassert check.
+
+Every check returns a CheckResult. It is plain data: convert with
+``to_dict()`` / ``to_json()`` for agents and CI, or ``str()`` for humans.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from qassert._version import __version__
+
+Verdict = Literal["pass", "fail", "inconclusive", "error"]
+Confidence = Literal["exact", "formal", "heuristic", "none"]
+Severity = Literal["error", "warning", "info"]
+
+CODES: dict[str, str] = {
+    "QA101": "State mismatch",
+    "QA102": "Matches after qubit permutation",
+    "QA103": "Final measurements stripped before comparing states",
+    "QA104": "Differs only by global phase",
+    "QA105": "Probabilities match, phases differ",
+    "QA106": "Matches after one single-qubit gate correction",
+    "QA201": "Circuits not equivalent",
+    "QA202": "Equivalent after qubit permutation",
+    "QA203": "Equivalent up to one single-qubit gate at start or end",
+    "QA204": "Equivalent up to global phase",
+    "QA301": "Trace stopped at mid-circuit measurement",
+    "QA401": "Cost budget exceeded",
+    "QA901": "Unsupported circuit feature",
+    "QA902": "Too large for exact checking",
+    "QA903": "Checker timed out or returned no information",
+    "QA904": "Invalid input",
+}
+
+_ROUND = 10
+
+
+def _clean(value: Any) -> Any:
+    """Make a value JSON-serialisable and deterministic."""
+    if isinstance(value, complex):
+        return [round(value.real, _ROUND), round(value.imag, _ROUND)]
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            return None
+        return round(value, _ROUND)
+    if isinstance(value, dict):
+        return {str(k): _clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean(v) for v in value]
+    # numpy scalars and arrays, without importing numpy here
+    if hasattr(value, "tolist"):
+        return _clean(value.tolist())
+    if hasattr(value, "item"):
+        return _clean(value.item())
+    return value
+
+
+@dataclass
+class Finding:
+    code: str
+    message: str
+    severity: Severity = "error"
+    hint: str | None = None
+    location: dict[str, Any] | None = None
+    data: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.code not in CODES:
+            raise ValueError(f"unknown finding code {self.code!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "code": self.code,
+            "title": CODES[self.code],
+            "severity": self.severity,
+            "message": self.message,
+        }
+        if self.hint is not None:
+            out["hint"] = self.hint
+        if self.location is not None:
+            out["location"] = _clean(self.location)
+        if self.data is not None:
+            out["data"] = _clean(self.data)
+        return out
+
+
+@dataclass
+class CheckResult:
+    tool: str
+    verdict: Verdict
+    summary: str
+    confidence: Confidence = "exact"
+    metrics: dict[str, Any] = field(default_factory=dict)
+    findings: list[Finding] = field(default_factory=list)
+    details: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        return self.verdict == "pass"
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tool": self.tool,
+            "qassert_version": __version__,
+            "verdict": self.verdict,
+            "confidence": self.confidence,
+            "summary": self.summary,
+            "metrics": _clean(self.metrics),
+            "findings": [f.to_dict() for f in self.findings],
+            "details": _clean(self.details),
+        }
+
+    def to_json(self, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent, sort_keys=False)
+
+    def __str__(self) -> str:
+        lines = [f"[{self.verdict.upper()}] {self.tool}: {self.summary}"]
+        for f in self.findings:
+            lines.append(f"  {f.code} ({f.severity}) {f.message}")
+            if f.hint:
+                lines.append(f"    hint: {f.hint}")
+        return "\n".join(lines)
+
+
+def input_error(tool: str, message: str, hint: str | None = None) -> CheckResult:
+    """Shorthand for a QA904 invalid-input result."""
+    return CheckResult(
+        tool=tool,
+        verdict="error",
+        confidence="none",
+        summary=message,
+        findings=[Finding("QA904", message, hint=hint)],
+    )
