@@ -23,6 +23,13 @@ def _int_list(text: str) -> list[int]:
         raise argparse.ArgumentTypeError(f"expected comma-separated qubit indices like 0,1 — got {text!r}")
 
 
+def _int_list_or_none(text: str) -> list[int]:
+    """Like _int_list, but '', 'none' or '[]' give an empty list (compare nothing)."""
+    if text.strip().lower() in ("", "none", "[]"):
+        return []
+    return _int_list(text)
+
+
 def _nonneg_int(text: str) -> int:
     try:
         v = int(text)
@@ -85,13 +92,14 @@ def _optional(name: str, flag: str, kwarg: str, value: Any, kw: dict[str, Any]) 
 
 def _cmd_state(args) -> CheckResult:
     def run():
-        from qassert.io import load_circuit, load_target
+        from qassert.io import load_circuit, load_target_for
 
         circ = load_circuit(_read_arg(args.circuit))
-        width = len(args.qubits) if args.qubits else circ.num_qubits
-        target = load_target(args.target, num_qubits=width)
+        target = load_target_for(args.target, circ, qubits=args.qubits, clbits=args.clbits)
         kw: dict[str, Any] = {}
         _optional("assert_state", "--no-apply-layout", "apply_layout", False if args.no_apply_layout else None, kw)
+        _optional("assert_state", "--clbits", "clbits", args.clbits, kw)
+        _optional("assert_state", "--average-outcomes", "per_outcome", False if args.average_outcomes else None, kw)
         return _check("assert_state", args, circ, target, atol=args.atol,
                       up_to_global_phase=not args.exact_phase, qubits=args.qubits, **kw)
     return _call("assert_state", run)
@@ -101,8 +109,11 @@ def _cmd_trace(args) -> CheckResult:
     def run():
         from qassert.io import load_circuit
 
+        kw: dict[str, Any] = {}
+        _optional("trace", "--no-apply-layout", "apply_layout", False if args.no_apply_layout else None, kw)
+        _optional("trace", "--max-branches", "max_branches", args.max_branches, kw)
         return _check("trace", args, load_circuit(_read_arg(args.circuit)), max_qubits=args.max_qubits,
-                      top_k=args.top_k)
+                      top_k=args.top_k, **kw)
     return _call("trace", run)
 
 
@@ -116,6 +127,9 @@ def _cmd_equiv(args) -> CheckResult:
         b = load_circuit(_read_arg(args.b))
         kw: dict[str, Any] = {}
         _optional("equiv", "--compare", "compare", args.compare, kw)
+        _optional("equiv", "--input-qubits", "input_qubits", args.input_qubits, kw)
+        _optional("equiv", "--output-qubits", "output_qubits", args.output_qubits, kw)
+        _optional("equiv", "--output-clbits", "output_clbits", args.output_clbits, kw)
         return _check("equiv", args, a, b, up_to_global_phase=not args.exact_phase, method=args.method, **kw)
     return _call("equiv", run)
 
@@ -180,11 +194,22 @@ def render_text(result: CheckResult) -> str:
     if result.tool == "trace" and isinstance(det.get("steps"), list):
         for step in det["steps"]:
             top = ", ".join(
-                f"|{s.get('basis')}> {_fmt(s.get('amplitude'))}" for s in step.get("top_states", [])
+                f"|{s.get('basis')}> " + (_fmt(s["amplitude"]) if "amplitude" in s else f"p={_fmt(s.get('prob'))}")
+                for s in step.get("top_states", [])
             )
             ent = step.get("entangled_pairs") or []
             lines.append(f"  [{step.get('index')}] {step.get('gate')} {step.get('qubits')}  {top}"
                          + (f"  entangled={ent}" if ent else ""))
+            if step.get("num_branches", 1) > 1:
+                for br in step.get("branches", []):
+                    states = ", ".join(
+                        f"|{s.get('basis')}> " + (_fmt(s["amplitude"]) if "amplitude" in s
+                                                  else f"p={_fmt(s.get('prob'))}")
+                        for s in br.get("top_states", [])
+                    )
+                    lines.append(f"      c={br.get('clbits')} p={_fmt(br.get('probability'))}  {states}")
+                if step["num_branches"] > len(step.get("branches", [])):
+                    lines.append(f"      ... {step['num_branches']} branches in total")
         if det.get("notes"):
             lines.append(f"  note: {det['notes']}")
     elif result.tool == "cost" and "before" in det:
@@ -245,15 +270,27 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-apply-layout", action="store_true",
                    help="for a transpiled circuit, compare the physical-qubit state as is instead of "
                         "undoing its layout first")
+    s.add_argument("--clbits", type=_int_list, default=None,
+                   help="compare a JSON probability target with the distribution of these classical bits "
+                        "(final measurements included), e.g. 0,1; the first is the rightmost bit of a key")
+    s.add_argument("--average-outcomes", action="store_true",
+                   help="for a dynamic circuit, only require the state averaged over the measurement "
+                        "outcomes to match (default: every outcome must match)")
     s.set_defaults(func=_cmd_state)
 
     t = sub.add_parser("trace", parents=[common, timed], help="step-by-step state after each gate")
     t.add_argument("circuit")
     t.add_argument("--top-k", type=_nonneg_int, default=4)
     t.add_argument("--max-qubits", type=_nonneg_int, default=16)
+    t.add_argument("--no-apply-layout", action="store_true",
+                   help="for a transpiled circuit, report its own (physical) qubits instead of undoing its layout")
+    t.add_argument("--max-branches", type=_nonneg_int, default=None,
+                   help="dynamic circuits: measurement branches listed per step (default 8)")
     t.set_defaults(func=_cmd_trace)
 
-    e = sub.add_parser("equiv", parents=[common, timed], help="check two circuits implement the same unitary")
+    e = sub.add_parser("equiv", parents=[common, timed],
+                       help="check two circuits implement the same unitary (or, for dynamic circuits, the "
+                            "same quantum instrument)")
     e.add_argument("a")
     e.add_argument("b")
     e.add_argument("--method", choices=["auto", "operator", "qcec"], default="auto")
@@ -261,6 +298,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="what must match: the full unitary, or only the measured behaviour of circuits "
                         "that end in measurements (default: the check's own default, auto)")
     e.add_argument("--exact-phase", action="store_true", help="global phase difference counts as failure")
+    e.add_argument("--input-qubits", type=_int_list_or_none, default=None,
+                   help="instrument comparison: qubits whose input state is arbitrary, e.g. 0 (the others "
+                        "start in |0>; 'none' for no inputs). Default: all")
+    e.add_argument("--output-qubits", type=_int_list_or_none, default=None,
+                   help="instrument comparison: qubits whose output state is compared, the others are traced "
+                        "out ('none': classical outcomes only). Default: all")
+    e.add_argument("--output-clbits", type=_int_list_or_none, default=None,
+                   help="instrument comparison: classical bits whose value is compared ('none': ignore the "
+                        "classical bits). Default: all")
     e.set_defaults(func=_cmd_equiv)
 
     c = sub.add_parser("cost", parents=[common, timed], help="gate counts and depth before/after transpiling")

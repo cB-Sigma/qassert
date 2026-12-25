@@ -384,30 +384,40 @@ def test_final_measurements_are_stripped():
     assert assert_state(early, "phi-").verdict == "pass"
 
 
-def test_mid_circuit_measurement_is_rejected():
+def test_mid_circuit_measurement_is_simulated_over_both_outcomes():
+    # h, measure, h: outcome 0 leaves |+>, outcome 1 leaves |->; neither is |0> (fidelity 1/2 each)
     qc = QuantumCircuit(1, 1)
     qc.h(0)
     qc.measure(0, 0)
     qc.h(0)
     result = assert_state(qc, "zero")
-    assert result.verdict == "error"
-    assert codes(result) == ["QA901"]
-    assert result.findings[0].location == {"instruction": 1}
+    assert result.verdict == "fail"
+    assert codes(result) == ["QA101", "QA109"]
+    assert result.metrics["fidelity"] == pytest.approx(0.5)
+    assert result.metrics["num_outcomes"] == 2 and result.metrics["num_outcomes_failing"] == 2
+    assert result.details["dynamic"] is True
+    # the averaged state is maximally mixed
+    assert assert_state(qc, {"0": 0.5, "1": 0.5}, qubits=[0]).verdict == "pass"
+    # a dict target without qubits= is the distribution of the classical bit
+    assert assert_state(qc, {"0": 0.5, "1": 0.5}).details["compared"] == "classical_distribution"
 
 
-def test_classical_control_is_rejected():
+def test_classical_control_and_reset_are_simulated():
+    # measure q0 of |+>, copy the result onto q1: (|00> or |11>), each with probability 1/2, never Bell
     qc = QuantumCircuit(2, 1)
     qc.h(0)
     qc.measure(0, 0)
     with qc.if_test((qc.clbits[0], 1)):
         qc.x(1)
     result = assert_state(qc, "bell")
-    assert result.verdict == "error" and codes(result) == ["QA901"]
+    assert result.verdict == "fail" and result.metrics["fidelity"] == pytest.approx(0.5)
+    assert assert_state(qc, {"00": 0.5, "11": 0.5}, qubits=[0, 1]).verdict == "pass"
 
     reset = QuantumCircuit(1)
     reset.h(0)
     reset.reset(0)
-    assert codes(assert_state(reset, "zero")) == ["QA901"]
+    assert assert_state(reset, "zero").verdict == "pass"
+    assert assert_state(reset, "plus").verdict == "fail"
 
 
 def test_state_preparation_on_fresh_qubits_is_allowed():

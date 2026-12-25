@@ -329,18 +329,19 @@ def test_final_measurements_are_stripped():
     assert equiv(a, bell()).verdict == "pass"
 
 
-def test_non_unitary_circuits_are_rejected():
+def test_non_unitary_circuits_are_compared_as_instruments():
     mid = QuantumCircuit(1, 1)
     mid.h(0)
     mid.measure(0, 0)
     mid.h(0)
     result = equiv(mid, mid)
-    assert result.verdict == "error" and codes(result) == ["QA901"]
-    assert result.findings[0].location == {"circuit": "a", "instruction": 1}
+    assert result.verdict == "pass" and result.details["compare"] == "instrument"
     reset = QuantumCircuit(1)
     reset.reset(0)
-    assert codes(equiv(QuantumCircuit(1), reset)) == ["QA901"]
-    assert equiv(QuantumCircuit(1), reset).findings[0].location["circuit"] == "b"
+    # reset is not the identity: it maps |1> to |0>
+    result = equiv(QuantumCircuit(1), reset)
+    assert result.verdict == "fail" and codes(result) == ["QA207"]
+    assert result.findings[0].data["counterexample"]["input"] == "1"
 
 
 def test_invalid_input():

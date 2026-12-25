@@ -31,7 +31,7 @@ VERDICTS = (
     "Verdicts: 'pass' = the property holds (confidence 'exact' = exact simulation, 'formal' = "
     "formal verification); 'fail' = it does not hold, read `findings` for the diagnosis and the "
     "`hint` fields for the likely fix; 'inconclusive' = the checker could not decide (too large, QA902; "
-    "timed out, QA903): do not treat as pass, shrink the circuit, raise `timeout` or try another "
+    "timed out, QA903; a loop that does not terminate, QA905): do not treat as pass, shrink the circuit, raise `timeout` or try another "
     "method; 'error' = your input was invalid (finding QA904/QA901): fix the input, not the circuit."
 )
 
@@ -56,7 +56,8 @@ server); a check that runs longer is stopped and returns 'inconclusive' with fin
 QasmText = Annotated[str, Field(description=(
     "Full OpenQASM 2 or 3 program text, e.g. 'OPENQASM 2.0; include \"qelib1.inc\"; qreg q[2]; h q[0]; "
     "cx q[0],q[1];' or 'OPENQASM 3.0; include \"stdgates.inc\"; qubit[2] q; h q[0]; cx q[0], q[1];'. "
-    "Gate definitions and final measurements are allowed. Only qelib1.inc / stdgates.inc can be "
+    "Gate definitions, measurements, resets and classical control (if/else, while, for) are allowed. "
+    "Only qelib1.inc / stdgates.inc can be "
     "included. File paths are not accepted."
 ))]
 
@@ -153,16 +154,27 @@ def assert_state(
         "For a transpiled circuit that carries a layout: true undoes the layout so the target is "
         "compared on the original (virtual) qubits; false compares the physical qubits as they are. "
         "Omit for the default (true)."))] = None,
+    per_outcome: Annotated[bool | None, Field(description=(
+        "Dynamic circuits (mid-circuit measurement, reset, if/while) only. true (default): a state target "
+        "must hold for every measurement outcome separately (failing outcomes are listed in QA109). false: "
+        "only the state averaged over the outcomes must match."))] = None,
+    clbits: Annotated[list[int] | None, Field(description=(
+        "Compare a bitstring->probability target with the joint distribution of these classical bits at "
+        "the end of the circuit (final measurements included, like counts). clbits[0] is the rightmost "
+        "character of a key. For a dynamic circuit a dict target without `qubits` already means all "
+        "classical bits."))] = None,
     timeout: Timeout = None,
 ) -> dict[str, Any]:
     def run():
-        from qassert.io import load_target
+        from qassert.io import load_target_for
 
         circ = _circ(circuit)
-        width = len(qubits) if qubits else circ.num_qubits
-        tgt = load_target(target, num_qubits=width, allow_files=False, allow_python=False)
+        tgt = load_target_for(target, circ, qubits=qubits, clbits=clbits, allow_files=False,
+                              allow_python=False)
         kw: dict[str, Any] = {}
         _optional("assert_state", "apply_layout", apply_layout, kw)
+        _optional("assert_state", "per_outcome", per_outcome, kw)
+        _optional("assert_state", "clbits", clbits, kw)
         return _run("assert_state", timeout, circ, tgt, atol=atol, up_to_global_phase=up_to_global_phase,
                     qubits=qubits, **kw)
     return _guard("assert_state", run)
@@ -172,10 +184,19 @@ def trace_circuit(
     circuit: QasmText,
     top_k: Annotated[int, Field(description="How many largest-amplitude basis states to list per step.")] = 4,
     max_qubits: Annotated[int, Field(description="Refuse (inconclusive) above this many qubits.")] = 16,
+    apply_layout: Annotated[bool | None, Field(description=(
+        "For a transpiled circuit that carries a layout: true (default) reports the original circuit's "
+        "qubit numbers; false reports the physical qubits."))] = None,
+    max_branches: Annotated[int | None, Field(description=(
+        "Dynamic circuits: how many measurement branches to list per step (default 8, most probable "
+        "first)."))] = None,
     timeout: Timeout = None,
 ) -> dict[str, Any]:
     def run():
-        return _run("trace", timeout, _circ(circuit), max_qubits=max_qubits, top_k=top_k)
+        kw: dict[str, Any] = {}
+        _optional("trace", "apply_layout", apply_layout, kw)
+        _optional("trace", "max_branches", max_branches, kw)
+        return _run("trace", timeout, _circ(circuit), max_qubits=max_qubits, top_k=top_k, **kw)
     return _guard("trace", run)
 
 
@@ -190,6 +211,15 @@ def check_equivalence(
     compare: Annotated[str | None, Field(description=(
         "'unitary' (the full unitaries must match), 'measured' (circuits ending in measurements only "
         "need the same measured behaviour), or 'auto'. Omit for the default ('auto')."))] = None,
+    input_qubits: Annotated[list[int] | None, Field(description=(
+        "Instrument comparison (used for dynamic circuits): the qubits whose input state is arbitrary; all "
+        "other qubits start in |0>. Default: all qubits. [] compares the circuits from |0...0> only."))] = None,
+    output_qubits: Annotated[list[int] | None, Field(description=(
+        "Instrument comparison: the qubits whose output state is compared; the others are traced out. "
+        "Default: all. [] compares classical outcomes only."))] = None,
+    output_clbits: Annotated[list[int] | None, Field(description=(
+        "Instrument comparison: the classical bits whose final value is compared; the others are ignored. "
+        "Default: all. [] compares the quantum channel only (e.g. teleportation vs. a swap)."))] = None,
     timeout: Annotated[float | None, Field(description=(
         "Wall-clock limit in seconds (default 60, or the server's QASSERT_MCP_TIMEOUT); QCEC gets "
         "slightly less. Past it the verdict is 'inconclusive' (QA903): not a pass."))] = None,
@@ -202,6 +232,9 @@ def check_equivalence(
                                hint="Use 'auto', 'unitary' or 'measured'.")
         kw: dict[str, Any] = {}
         _optional("equiv", "compare", compare, kw)
+        _optional("equiv", "input_qubits", input_qubits, kw)
+        _optional("equiv", "output_qubits", output_qubits, kw)
+        _optional("equiv", "output_clbits", output_clbits, kw)
         return _run("equiv", timeout, _circ(circuit_a, "circuit_a"), _circ(circuit_b, "circuit_b"),
                     up_to_global_phase=up_to_global_phase, method=method, **kw)
     return _guard("equiv", run)
@@ -267,8 +300,12 @@ def qassert_info() -> dict[str, Any]:
 _DESCRIPTIONS = {
     "assert_state": (
         "Check that an OpenQASM circuit prepares a target quantum state, by exact statevector "
-        "simulation. Final measurements and barriers are stripped first (QA103 info). Mid-circuit "
-        "measurement / classical control returns 'error' QA901. On 'fail' the findings diagnose the "
+        "simulation. Final measurements and barriers are stripped first (QA103 info). Dynamic circuits "
+        "(mid-circuit measurement, reset, if/else, switch, while/for loops) are simulated exactly over "
+        "every measurement outcome: a state target must then hold for each outcome (QA109 lists the "
+        "outcomes that fail and a one-gate fix when there is one), and a bitstring->probability target is "
+        "compared with the distribution of the classical bits (QA110 on mismatch). On 'fail' the findings "
+        "diagnose the "
         "bug: QA101 lists the basis states that differ most (expected vs actual); QA102 means the "
         "state is right but qubits are permuted (often endianness: remember qubit 0 is the rightmost "
         "bit); QA104 global phase only; QA105 probabilities right but relative phases wrong (check "
@@ -280,8 +317,9 @@ _DESCRIPTIONS = {
         "basis states with amplitudes [re, im] and probabilities, each qubit's P(1), purity and Bloch "
         "vector, and which qubit pairs are entangled (details.steps). Use it to find the first gate "
         "where the state diverges from what you expect. Verdict is 'pass' (informational) unless input "
-        "is invalid; it stops at a mid-circuit measurement (QA301) and is 'inconclusive' (QA902) above "
-        "max_qubits. " + BIT_ORDER
+        "is invalid. Dynamic circuits are followed through every measurement outcome: each step then "
+        "lists `branches` (probability, classical bits, state). It stops early (QA301) only at an "
+        "unsupported construct and is 'inconclusive' (QA902) above max_qubits. " + BIT_ORDER
     ),
     "check_equivalence": (
         "Check whether two OpenQASM circuits implement the same unitary, e.g. an original and an "
@@ -289,8 +327,11 @@ _DESCRIPTIONS = {
         "'pass' = equivalent (QA204 info if only up to global phase). 'fail' = not equivalent: QA201 "
         "gives a computational-basis input where outputs differ, QA202 means equivalent after a qubit "
         "permutation (wires swapped / layout not undone), QA203 means one single-qubit gate at the start "
-        "or end is missing or extra. 'inconclusive' (QA902/QA903) = could not be decided in time: not a "
-        "pass. " + VERDICTS
+        "or end is missing or extra. Dynamic circuits (mid-circuit measurement, reset, classical control) "
+        "are compared as quantum instruments: same outcome probabilities and post-measurement states for "
+        "every input (QA207 on mismatch; QA208 if only the classical outcomes differ); use input_qubits / "
+        "output_qubits / output_clbits to compare e.g. teleportation with a swap. 'inconclusive' "
+        "(QA902/QA903/QA905) = could not be decided: not a pass. " + VERDICTS
     ),
     "circuit_cost": (
         "Transpile an OpenQASM circuit to a hardware-like target and report qubits, depth, size, "

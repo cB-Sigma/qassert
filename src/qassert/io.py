@@ -446,3 +446,28 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
                  + "; a JSON list of amplitudes like [0.7071, 0, 0, 0.7071]; "
                    "a JSON dict like {\"00\": 0.5, \"11\": 0.5}; or OpenQASM text.",
         ) from exc
+
+
+def load_target_for(spec: Any, circuit: Any, *, qubits: Any = None, clbits: Any = None,
+                    allow_files: bool = True, allow_python: bool = True):
+    """``load_target`` with the width ``assert_state`` will compare on ``circuit``.
+
+    The width is ``len(qubits)`` when ``qubits`` is given, else the circuit's
+    number of qubits. A ``{bitstring: probability}`` target may instead describe
+    classical bits (``clbits=`` given, or a dynamic circuit with classical bits):
+    its key width is then left to ``assert_state`` to check, which knows what
+    the keys refer to.
+    """
+    width = len(qubits) if qubits else getattr(circuit, "num_qubits", None)
+    try:
+        return load_target(spec, num_qubits=width, allow_files=allow_files, allow_python=allow_python)
+    except QAssertInputError as exc:
+        if clbits is None and (qubits or not getattr(circuit, "num_clbits", 0)):
+            raise
+        try:
+            target = load_target(spec, num_qubits=None, allow_files=allow_files, allow_python=allow_python)
+        except QAssertInputError:
+            raise exc from None
+        if isinstance(target, dict):
+            return target
+        raise exc from None

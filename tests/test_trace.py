@@ -108,21 +108,32 @@ def test_final_measurements_are_ignored():
     assert result.details["truncated"] is False
 
 
-def test_trace_stops_at_mid_circuit_measurement():
+def test_trace_continues_past_a_mid_circuit_measurement():
     qc = QuantumCircuit(2, 1)
     qc.h(0)
     qc.measure(0, 0)
     qc.cx(0, 1)
     result = trace(qc)
     assert result.verdict == "pass"
-    assert codes(result) == ["QA301"]
-    assert result.findings[0].severity == "warning"
-    assert result.findings[0].location == {"instruction": 1}
-    assert [s["gate"] for s in result.details["steps"]] == ["h"]
-    assert result.details["truncated"] is True
+    assert codes(result) == []
+    steps = result.details["steps"]
+    assert [s["gate"] for s in steps] == ["h", "measure", "cx"]
+    assert [s["num_branches"] for s in steps] == [1, 2, 2]
+    assert result.details["truncated"] is False and result.details["dynamic"] is True
+    # after the measurement: |00> with c=0 and |01> with c=1; after the CNOT the second is |11>
+    after_measure = {b["clbits"]: b for b in steps[1]["branches"]}
+    assert after_measure["0"]["probability"] == pytest.approx(0.5)
+    assert after_measure["0"]["top_states"][0]["basis"] == "00"
+    assert after_measure["1"]["top_states"][0]["basis"] == "01"
+    final = {b["clbits"]: b["top_states"][0]["basis"] for b in steps[2]["branches"]}
+    assert final == {"0": "00", "1": "11"}
+    assert steps[2]["top_states"] == [
+        {"basis": "00", "prob": pytest.approx(0.5)},
+        {"basis": "11", "prob": pytest.approx(0.5)},
+    ]
 
 
-def test_trace_stops_at_classical_control():
+def test_trace_follows_classical_control():
     qc = QuantumCircuit(2, 1)
     qc.h(0)
     qc.measure(0, 0)
@@ -130,8 +141,14 @@ def test_trace_stops_at_classical_control():
         qc.x(1)
     result = trace(qc)
     assert result.verdict == "pass"
-    assert codes(result) == ["QA901", "QA103"]
-    assert len(result.details["steps"]) == 1
+    assert codes(result) == []
+    steps = result.details["steps"]
+    assert [s["gate"] for s in steps] == ["h", "measure", "if_else"]
+    assert steps[2]["clbits"] == [0]
+    final = {b["clbits"]: b["top_states"][0]["basis"] for b in steps[2]["branches"]}
+    assert final == {"0": "00", "1": "11"}
+    assert steps[2]["qubit_marginals"][1]["p1"] == pytest.approx(0.5)
+    assert steps[2]["entangled_pairs"] is None
 
 
 def test_too_many_qubits_is_inconclusive():
