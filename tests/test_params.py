@@ -861,3 +861,57 @@ def test_run_check_passes_bindings_through():
     assert run_check("equiv", a, b, timeout=60).confidence == "proven"
     assert run_check("equiv", a, b, timeout=60, bindings={"a": 1, "b": 2}).verdict == "pass"
     assert run_check("assert_state", a, "zero", timeout=60, bindings={"a": 1, "b": 2}).verdict == "pass"
+
+
+# ================================================================ review cases
+
+
+def test_phase_inside_a_controlled_gate_is_relative():
+    import warnings
+
+    blk = QuantumCircuit(1, name="blk", global_phase=A)
+    blk.rx(B, 0)
+    plain = QuantumCircuit(1, name="blk0")
+    plain.rx(B, 0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with_phase = blk.to_gate().control(1, annotated=False)
+        without = plain.to_gate().control(1, annotated=False)
+    a = circ(2, lambda q: q.append(with_phase, [0, 1]))
+    refuted(a, circ(2, lambda q: q.append(without, [0, 1])))
+    proved(a, circ(2, lambda q: (q.append(without, [0, 1]), q.p(A, 0))), up_to_global_phase=False)
+    proved(a, circ(2, lambda q: (q.crx(B, 0, 1), q.p(A, 0))), up_to_global_phase=False)
+
+
+def test_periods_and_constant_turns():
+    rz = circ(1, lambda q: q.rz(A, 0))
+    proved(rz, circ(1, lambda q: (q.rz(A, 0), q.rz(4 * PI, 0))), up_to_global_phase=False)
+    refuted(rz, circ(1, lambda q: (q.rz(A, 0), q.rz(2 * PI, 0))), up_to_global_phase=False)  # rz(2 pi) = -1
+    proved(rz, circ(1, lambda q: (q.rz(A, 0), q.rz(2 * PI, 0))))
+    proved(rz, circ(1, lambda q: q.rz(A + 4 * PI, 0)), up_to_global_phase=False)
+    refuted(rz, circ(1, lambda q: q.rz(A + 2 * PI, 0)), up_to_global_phase=False)
+    p = circ(1, lambda q: q.p(A, 0))
+    proved(p, circ(1, lambda q: q.p(A + 2 * PI, 0)), up_to_global_phase=False)
+    refuted(p, circ(1, lambda q: q.p(A + PI, 0)))
+
+
+def test_padding_and_high_frequencies():
+    narrow = circ(1, lambda q: q.rx(A, 0))
+    proved(narrow, circ(3, lambda q: q.rx(A, 0)))
+    refuted(narrow, circ(3, lambda q: (q.rx(A, 0), q.rz(A, 2))))
+    fast = circ(1, lambda q: q.rz(1000 * A, 0))
+    r = proved(fast, circ(1, lambda q: [q.rz(250 * A, 0) for _ in range(4)]), up_to_global_phase=False)
+    assert r.metrics["grid_points"] == 5  # exponents {-1000, -500, 0, 500, 1000}
+    refuted(fast, circ(1, lambda q: [q.rz(250 * A, 0) for _ in range(3)]))
+
+
+def test_constant_angles_off_the_grid_are_never_ignored():
+    rz = circ(1, lambda q: q.rz(A, 0))
+    for tiny in (1e-9, 1e-300):
+        r = equiv(rz, circ(1, lambda q: (q.rz(A, 0), q.rz(tiny, 0))))
+        assert r.verdict == "inconclusive" and "exact engine cannot evaluate" in r.summary
+    r = equiv(rz, circ(1, lambda q: q.rz(A + 1e-12, 0)))
+    assert r.verdict == "inconclusive"
+    # the double next to 4/3 is not 4/3: no proof (2^52 Fourier modes), and no false pass
+    r = equiv(circ(1, lambda q: q.rz((4 * A) / 3, 0)), circ(1, lambda q: q.rz(math.nextafter(4 / 3, 2) * A, 0)))
+    assert r.verdict == "inconclusive"
