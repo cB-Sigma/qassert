@@ -628,7 +628,7 @@ class _Run:
     loop_iterations: int = 0
     top_index: int | None = None
     _matrices: dict[int, tuple[Any, np.ndarray | None]] = field(default_factory=dict)
-    _bound: dict[tuple[int, Any], QuantumCircuit] = field(default_factory=dict)
+    _bound: dict[tuple[int, Any], tuple[QuantumCircuit, QuantumCircuit]] = field(default_factory=dict)
 
     # ---- helpers
 
@@ -959,10 +959,16 @@ class _Run:
                 break
             bound = body
             if parameter is not None and parameter in body.parameters:
+                # Keyed by id(), so the entry keeps ``body`` alive and is checked against it: the
+                # operations inside a block are temporaries (qiskit builds a new object, with new
+                # blocks, on every access), and the id of a collected body is reused by a later
+                # one, which would run the wrong loop body.
                 key = (id(body), value)
-                if key not in self._bound:
-                    self._bound[key] = body.assign_parameters({parameter: value}, inplace=False)
-                bound = self._bound[key]
+                entry = self._bound.get(key)
+                if entry is None or entry[0] is not body:
+                    entry = (body, body.assign_parameters({parameter: value}, inplace=False))
+                    self._bound[key] = entry
+                bound = entry[1]
             broke: list = []
             cont: list = []
             normal = self._body(bound, inst, scope, active, broke, cont)

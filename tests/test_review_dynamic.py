@@ -394,3 +394,86 @@ def test_density_fallback_matches_branch_enumeration(monkeypatch):
         assert row["trace_distance"] == pytest.approx(rows[row["clbits"]]["trace_distance"], abs=1e-9)
     assert equiv(qc, qc).details["method"] == "choi_density_matrix"
     assert equiv(qc, qc).verdict == "pass"
+
+
+# ---------------------------------------------------------------- for_loop bodies are temporaries: no id() reuse
+
+
+def _two_loops_in_a_block() -> QuantumCircuit:
+    """if c0: { for a in 1,2: rx(0.3 a) q1 ; for b in 1,2: ry(0.5 b) q1 }, with c0 = 1."""
+    qc = QuantumCircuit(2, 1)
+    qc.x(0)
+    qc.measure(0, 0)
+    with qc.if_test((qc.clbits[0], 1)):
+        with qc.for_loop(range(1, 3)) as a:
+            qc.rx(0.3 * a, 1)
+        with qc.for_loop(range(1, 3)) as b:
+            qc.ry(0.5 * b, 1)
+    qc.store(qc.clbits[0], qc.clbits[0])  # classical no-op: the measurement is not final
+    return qc
+
+
+def _two_loops_state() -> np.ndarray:
+    """ry(1.5) rx(0.9) |0> on qubit 1, qubit 0 in |1>."""
+    rx = np.array([[math.cos(0.45), -1j * math.sin(0.45)], [-1j * math.sin(0.45), math.cos(0.45)]])
+    ry = np.array([[math.cos(0.75), -math.sin(0.75)], [math.sin(0.75), math.cos(0.75)]])
+    return np.kron(ry @ rx @ np.array([1.0, 0.0]), np.array([0.0, 1.0]))
+
+
+def test_qiskit_rebuilds_the_operations_of_a_block_on_every_access():
+    """Why a loop body may not be remembered by its id(): it does not outlive its for_loop operation."""
+    block = _two_loops_in_a_block().data[2].operation.blocks[0]
+    first, again = block.data[0].operation, block.data[0].operation
+    if first is again and first.params[2] is again.params[2]:
+        pytest.skip("this qiskit keeps the operations of a block")
+    assert first.params[2] is not again.params[2]
+
+
+def test_for_loop_bodies_are_not_confused_when_an_id_is_reused(monkeypatch):
+    """Two loops whose (temporary) bodies get the same id() must each run their own body.
+
+    The bound bodies were cached under ``(id(body), value)`` only: when the first body had been
+    collected and the second was allocated at its address, the second loop ran the first loop's
+    gates and a correct circuit failed (seen once in a full test run, garbage-collector dependent).
+    """
+    from qassert.core import _dynamic as dyn
+
+    monkeypatch.setattr(dyn, "id", lambda _obj: 7, raising=False)  # every object "at the same address"
+    qc = _two_loops_in_a_block()
+    ensemble = dyn.simulate(qc)
+    assert [c for c, _s in ensemble.branches] == [1]
+    assert abs(abs(np.vdot(_two_loops_state(), ensemble.branches[0][1])) - 1) < 1e-12
+    assert assert_state(qc, _two_loops_state(), atol=1e-9).verdict == "pass"
+    wrong = _two_loops_state()[[0, 3, 2, 1]]  # ry(1.5) rx(0.9) |0> replaced by its bit flip
+    assert assert_state(qc, wrong, atol=1e-9).verdict == "fail"
+
+
+@pytest.mark.parametrize("seed, threshold", [(167, (700, 10, 10)), (406, (50, 2, 2)), (406, (1, 1, 1))])
+def test_random_circuits_do_not_depend_on_the_garbage_collector(seed, threshold):
+    """The two circuits (and collector settings) with which the id() reuse above was reproduced."""
+    import gc
+
+    import dynref
+    from test_dynamic_sim import random_dynamic_circuit
+
+    from qassert.core import _dynamic as dyn
+
+    qc = random_dynamic_circuit(seed)
+    expected = dynref.run(qc)
+    old = gc.get_threshold()
+    gc.set_threshold(*threshold)
+    try:
+        ensemble = dyn.simulate(qc)
+    finally:
+        gc.set_threshold(*old)
+    assert dynref.distance(dynref.from_branches(ensemble), expected) < 1e-9
+
+
+def test_opaque_parameters_are_compared_by_identity_not_by_id():
+    from qassert.core.equiv import _Same
+
+    a, b = object(), object()
+    assert _Same(a) == _Same(a) and _Same(a) != _Same(b)
+    assert hash(_Same(a)) == hash(_Same(a))
+    key = _Same(object())  # the wrapper keeps its object, so the address cannot be handed out again
+    assert all(_Same(object()) != key for _ in range(100))
