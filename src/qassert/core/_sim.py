@@ -134,6 +134,14 @@ def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit
         )
 
     data = list(circuit.data)
+    misnamed = misnamed_instruction(circuit)
+    if misnamed is not None:
+        name, expected = misnamed
+        raise CircuitInputError(
+            f"{what} has a user-defined operation named '{name}' that is not Qiskit's {expected} instruction",
+            hint=f"Rename it (e.g. QuantumCircuit(..., name='my_gate').to_gate()): operations called '{name}' are "
+            "taken to be the instruction of that name, which would drop or misread this one.",
+        )
     qindex = {q: i for i, q in enumerate(circuit.qubits)}
     cindex = {c: i for i, c in enumerate(circuit.clbits)}
     skip = {"barrier", "delay"}
@@ -198,6 +206,83 @@ def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit
         out.ops.append(Op(i, op, qs))
         touched.update(qs)
     return out
+
+
+_reserved_classes: dict[str, Any] | None = None
+
+
+def reserved_instruction_classes() -> dict[str, Any]:
+    """``{name: class}`` of the instructions that qassert (like Qiskit itself) recognises by name:
+    barriers and delays are dropped, measurements, resets and ``initialize`` are treated as such."""
+    global _reserved_classes
+    if _reserved_classes is None:
+        from qiskit.circuit import Barrier, Delay, Measure, Reset
+        from qiskit.circuit.library import Initialize
+
+        _reserved_classes = {"barrier": Barrier, "delay": Delay, "measure": Measure, "reset": Reset,
+                             "initialize": Initialize}
+    return _reserved_classes
+
+
+def is_instruction(operation: Any, name: str) -> bool:
+    """True when ``operation`` *is* the Qiskit instruction called ``name`` ("barrier", "delay", "measure",
+    "reset", "initialize"), by class: a user-defined gate that is merely called so is not."""
+    cls = reserved_instruction_classes().get(name)
+    return cls is not None and getattr(operation, "name", None) == name and isinstance(operation, cls)
+
+
+def misnamed_instruction(circuit: Any) -> tuple[str, str] | None:
+    """``(name, expected class name)`` of an operation that carries the name of a barrier, delay,
+    measurement, reset or ``initialize`` without being that instruction, or None.
+
+    Such an operation (``QuantumCircuit(1, name="barrier")`` holding gates, turned into a gate) would be
+    dropped, or read as a measurement, by everything that recognises these instructions by name. The
+    search covers the circuit, control-flow blocks, and the definitions and base gates of operations that
+    can hold user-defined content; the definitions of Qiskit's own gate classes are the library's.
+    """
+    from qiskit.circuit import AnnotatedOperation, ControlledGate, Gate, Instruction
+
+    reserved = reserved_instruction_classes()
+    generic = (Gate, Instruction, ControlledGate)
+    seen: dict[int, Any] = {}  # id -> the operation (kept alive so that its id is not reused)
+
+    def check(operation: Any, depth: int) -> tuple[str, str] | None:
+        name = getattr(operation, "name", None)
+        expected = reserved.get(name)
+        if expected is not None:
+            return None if isinstance(operation, expected) else (str(name), expected.__name__)
+        if is_standard_gate(operation) or depth > 64 or id(operation) in seen:
+            return None  # (a standard gate's definition is Qiskit's own)
+        seen[id(operation)] = operation
+        if isinstance(operation, ControlFlowOp):
+            for block in operation.blocks:
+                found = walk(block, depth + 1)
+                if found is not None:
+                    return found
+            return None
+        for attribute in ("base_op", "base_gate", "gate"):  # annotated / controlled / multi-target wrappers
+            inner = getattr(operation, attribute, None)
+            if isinstance(inner, (Instruction, AnnotatedOperation)):
+                found = check(inner, depth + 1)
+                if found is not None:
+                    return found
+        cls = type(operation)
+        if cls not in generic and str(getattr(cls, "__module__", "")).startswith("qiskit."):
+            return None  # a library operation under its own name: its definition is the library's
+        try:
+            definition = getattr(operation, "definition", None)
+        except Exception:  # noqa: BLE001 - no definition: nothing to look into
+            definition = None
+        return walk(definition, depth + 1) if isinstance(definition, QuantumCircuit) else None
+
+    def walk(body: Any, depth: int) -> tuple[str, str] | None:
+        for instruction in body.data:
+            found = check(instruction.operation, depth)
+            if found is not None:
+                return found
+        return None
+
+    return walk(circuit, 0)
 
 
 def hides_nonunitary(prepared: Prepared) -> bool:

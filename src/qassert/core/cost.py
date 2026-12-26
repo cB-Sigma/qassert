@@ -265,6 +265,14 @@ def _cost(circuit, *, backend: str | None, optimization_level: int, seed: int,
 
     if not isinstance(circuit, QuantumCircuit):
         return input_error(TOOL, f"expected a QuantumCircuit, got {type(circuit).__name__}")
+    from qassert.core import _sim
+
+    misnamed = _sim.misnamed_instruction(circuit)
+    if misnamed is not None:  # the transpiler and the counts would take it for that instruction
+        return input_error(
+            TOOL, f"circuit has a user-defined operation named '{misnamed[0]}' that is not Qiskit's "
+                  f"{misnamed[1]} instruction",
+            hint="Rename it: operations with this name are not counted as gates.")
     if optimization_level not in (0, 1, 2, 3):
         return input_error(TOOL, f"optimization_level must be 0, 1, 2 or 3, got {optimization_level!r}")
     if not isinstance(seed, int) or isinstance(seed, bool):

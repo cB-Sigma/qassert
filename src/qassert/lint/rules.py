@@ -454,7 +454,7 @@ _rule(id="QL052", name="retired-cloud-simulator", title="IBM cloud simulators we
                      "string that mentions it are not reported.",
       detection="string literal `\"ibmq_qasm_simulator\"` as an argument, default or assigned value")
 _rule(id="QL053", name="removed-ibm-quantum-channel", title="The ibm_quantum channel was removed",
-      category="removal", package="qiskit-ibm-runtime", deprecated_in="0.40", removed_in="0.41",
+      category="removal", package="qiskit-ibm-runtime", deprecated_in="0.38", removed_in="0.41",
       summary="`QiskitRuntimeService(channel=\"ibm_quantum\")` no longer works (IBM Quantum Platform Classic was "
               "shut down on 1 July 2025).",
       fix="Use `channel=\"ibm_quantum_platform\"` (the default) with an IBM Cloud API key and instance CRN.",
@@ -471,7 +471,8 @@ _rule(id="QL054", name="removed-primitive-session-backend-arguments",
               "`mode=`.",
       fix="`SamplerV2(mode=backend)` / `SamplerV2(mode=session)`; pass a backend object, not its name "
           "(strings stopped being accepted in 0.34).",
-      autofix="renames the keyword to `mode` (not when the value is a string literal or `mode=` is also given)",
+      autofix="renames the keyword to `mode` (not when the value is a string literal, `mode=` is also given, or "
+              "both `session=` and `backend=` are given)",
       sources=(_RT,),
       precision="exact",
       precision_note="The callee must resolve to `qiskit_ibm_runtime.Sampler` / `SamplerV2` / `Estimator` / "
@@ -1086,7 +1087,9 @@ def _check_keywords(m: Module, src: Source) -> Iterator[Match]:
                     yield Match("QL036", kw, f"the `{kw.arg}` argument of `{fn}()`", hint=_TRANSPILE_KWARGS[kw.arg],
                                 span=_kw_span(kw), data={"argument": kw.arg, "function": fn})
         elif name in _RUNTIME_PRIMITIVES:
-            has_mode = _keyword(node, "mode") is not None
+            # one rename at most: `session=` and `backend=` together would become two `mode=` keywords
+            has_mode = (_keyword(node, "mode") is not None
+                        or sum(1 for kw in node.keywords if kw.arg in ("session", "backend")) > 1)
             cls = name.rsplit(".", 1)[1]
             for kw in node.keywords:
                 if kw.arg not in ("session", "backend"):

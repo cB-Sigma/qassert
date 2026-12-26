@@ -106,7 +106,7 @@ itself, and only where the linter has proven what the code refers to:
 | QL015 | renames the method (the removed methods were aliases with the same signature) | the removed methods were aliases of the new ones ("duplicated"), same signature |
 | QL016 | renames the method when it is called with positional arguments only | release notes: `assign_parameters` is "a drop-in replacement with all its defaults" |
 | QL017 | `u1` -> `p`, `u3` -> `u`, `cu1` -> `cp`, `mcu1` -> `mcp` (identical matrices and argument order); `u2` and `cu3` need new arguments and are not rewritten | `U1Gate` = `PhaseGate`, `U3Gate` = `UGate`, `CU1Gate` = `CPhaseGate`, `MCU1Gate` = `MCPhaseGate` as matrices (checked in the tests), same argument order |
-| QL054 | renames the keyword to `mode` (not when the value is a string literal or `mode=` is also given) | release notes: the arguments were "replaced with `mode`"; a string value is not rewritten |
+| QL054 | renames the keyword to `mode` (not when the value is a string literal, `mode=` is also given, or both `session=` and `backend=` are given) | release notes: the arguments were "replaced with `mode`"; a string value is not rewritten |
 | QL055 | renames the method | release notes: "removed and replaced with `backend()`" |
 
 Everything else is a suggestion (`hint`): `execute`, `c_if`, `qasm()`, V1 primitives,
@@ -219,7 +219,7 @@ Left out because no sound static detection was found, not because they are rare:
 | [QL050](#ql050-deprecated-ibm-provider) | `deprecated-ibm-provider` | qiskit-ibm-provider | 0.11 | - | warning | - |
 | [QL051](#ql051-removed-ibm-backend-run) | `removed-ibm-backend-run` | qiskit-ibm-runtime | 0.23 | 0.35 | error | - |
 | [QL052](#ql052-retired-cloud-simulator) | `retired-cloud-simulator` | ibm-quantum-platform | - | retired 2024-05-15 | error | - |
-| [QL053](#ql053-removed-ibm-quantum-channel) | `removed-ibm-quantum-channel` | qiskit-ibm-runtime | 0.40 | 0.41 | error | - |
+| [QL053](#ql053-removed-ibm-quantum-channel) | `removed-ibm-quantum-channel` | qiskit-ibm-runtime | 0.38 | 0.41 | error | - |
 | [QL054](#ql054-removed-primitive-session-backend-arguments) | `removed-primitive-session-backend-arguments` | qiskit-ibm-runtime | 0.24 | 0.30 | error | yes |
 | [QL055](#ql055-removed-service-get-backend) | `removed-service-get-backend` | qiskit-ibm-runtime | 0.24 | 0.30 | error | yes |
 | [QL056](#ql056-removed-runtime-v1-primitives) | `removed-runtime-v1-primitives` | qiskit-ibm-runtime | - | 0.28 | error | - |
@@ -619,7 +619,7 @@ The default severity is the one at a target at or above the removal; see [target
 
 **The ibm_quantum channel was removed.** `QiskitRuntimeService(channel="ibm_quantum")` no longer works (IBM Quantum Platform Classic was shut down on 1 July 2025).
 
-- **Versions:** deprecated in qiskit-ibm-runtime 0.40; removed in qiskit-ibm-runtime 0.41.
+- **Versions:** deprecated in qiskit-ibm-runtime 0.38; removed in qiskit-ibm-runtime 0.41.
 - **Detects:** keyword `channel="ibm_quantum"` in `QiskitRuntimeService(...)` / `QiskitRuntimeService.save_account(...)`.
 - **Fix:** Use `channel="ibm_quantum_platform"` (the default) with an IBM Cloud API key and instance CRN.
 - **Autofix:** none (suggestion only).
@@ -633,7 +633,7 @@ The default severity is the one at a target at or above the removal; see [target
 - **Versions:** deprecated in qiskit-ibm-runtime 0.24; removed in qiskit-ibm-runtime 0.30.
 - **Detects:** keywords `session=` / `backend=` in a call of the runtime primitives.
 - **Fix:** `SamplerV2(mode=backend)` / `SamplerV2(mode=session)`; pass a backend object, not its name (strings stopped being accepted in 0.34).
-- **Autofix:** renames the keyword to `mode` (not when the value is a string literal or `mode=` is also given).
+- **Autofix:** renames the keyword to `mode` (not when the value is a string literal, `mode=` is also given, or both `session=` and `backend=` are given).
 - **Precision:** exact. The callee must resolve to `qiskit_ibm_runtime.Sampler` / `SamplerV2` / `Estimator` / `EstimatorV2`.
 - **Sources:** <https://quantum.cloud.ibm.com/docs/api/qiskit-ibm-runtime/release-notes>
 

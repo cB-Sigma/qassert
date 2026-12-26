@@ -516,7 +516,7 @@ class Expression:
                     raise SpecError("expression: exponent is negative or the power is too large")
                 return a**b
             if isinstance(op, (ast.LShift, ast.RShift)):
-                if not 0 <= b <= _MAX_SHIFT:
+                if not 0 <= b <= _MAX_SHIFT or (isinstance(op, ast.LShift) and a.bit_length() + b > 1 << 16):
                     raise SpecError("expression: shift count is negative or too large")
                 return a << b if isinstance(op, ast.LShift) else a >> b
             if isinstance(op, ast.BitAnd):

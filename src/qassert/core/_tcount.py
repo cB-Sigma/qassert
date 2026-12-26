@@ -262,15 +262,16 @@ class _Analysis:
 
     def _leaves(self, operation: Any, depth: int, path: str) -> list[_Leaf]:
         from qiskit import QuantumCircuit
-        from qiskit.circuit import Barrier, ControlFlowOp, Delay
+        from qiskit.circuit import Barrier, ControlFlowOp, Delay, Measure, Reset
 
         name = str(getattr(operation, "name", "?"))
         here = name if not path else f"{path} > {name}"
         width = int(getattr(operation, "num_qubits", 0) or 0)
         everything = tuple(range(width))
-        if isinstance(operation, (Barrier, Delay)) or name in ("barrier", "delay"):
+        # by class, never by name: a user-defined gate called "barrier" or "measure" is expanded like any other
+        if isinstance(operation, (Barrier, Delay)):
             return []
-        if name in ("measure", "reset"):
+        if isinstance(operation, (Measure, Reset)):
             return [_Leaf("other", (), everything)]
         if isinstance(operation, ControlFlowOp):
             return [self._unknown(here, "control flow: the gates that run depend on classical values")]
@@ -330,8 +331,17 @@ class _Analysis:
 
     @staticmethod
     def _key(operation: Any) -> Any:
-        """A cache key for standard gates with plain float parameters (None: do not cache)."""
+        """A cache key for an operation whose expansion is fixed by the key, else None (do not cache).
+
+        Class, parameters, width and ``ctrl_state`` do not determine the definition of every Qiskit
+        gate: ``MCXVChain(4, dirty_ancillas=True)`` and ``MCXVChain(4)`` differ in nothing else. They
+        do for the gates of Qiskit's ``StandardGate`` enumeration (``h``, ``ccx``, ``cp``, ``c3x``, ...:
+        the class attribute ``_standard_gate``), so only those are cached.
+        """
         if not _sim.is_standard_gate(operation):
+            return None
+        cls = getattr(operation, "base_class", type(operation))
+        if getattr(cls, "_standard_gate", None) is None:
             return None
         params = getattr(operation, "params", []) or []
         values = []
@@ -339,10 +349,8 @@ class _Analysis:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 return None
             values.append((type(value).__name__, float(value).hex() if isinstance(value, float) else value))
-        return (
-            getattr(operation, "base_class", type(operation)), tuple(values),
-            int(getattr(operation, "num_qubits", 0) or 0), getattr(operation, "ctrl_state", None),
-        )
+        return (cls, tuple(values), int(getattr(operation, "num_qubits", 0) or 0),
+                getattr(operation, "ctrl_state", None))
 
     def _unknown(self, where: str, reason: str) -> _Leaf:
         if len(self.unknown_examples) < _MAX_EXAMPLES:
@@ -366,11 +374,13 @@ class _Analysis:
     # ---- top level
 
     def add(self, operation: Any, qubits: Sequence[int]) -> None:
+        from qiskit.circuit import Barrier, Delay
+
         name = str(getattr(operation, "name", "?"))
         leaves = self._expand(operation, 0, "")
         if not leaves and not (getattr(operation, "num_qubits", 0) or 0):
             return
-        if name in ("barrier", "delay"):
+        if isinstance(operation, (Barrier, Delay)):
             return
         entry = self.by_gate.setdefault(name, {
             "count": 0, "t_count": 0, "rotation_count": 0, "parameterized_rotation_count": 0, "unknown_gates": 0,
