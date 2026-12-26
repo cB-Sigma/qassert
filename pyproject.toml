@@ -42,7 +42,7 @@ mcp = ["mcp>=2.0"]
 # Qiskit Aer as an engine: dense simulation above qassert's own 24-qubit limit, and an independent
 # implementation for engine="cross-check" (see docs/engines.md).
 aer = ["qiskit-aer>=0.17"]
-dev = ["pytest>=8", "mcp>=2.0", "build>=1.2", "twine>=5"]
+dev = ["pytest>=8", "mcp>=2.0", "build>=1.2", "twine>=5", "jsonschema>=4.18"]
 
 [project.urls]
 Homepage = "https://github.com/cB-Sigma/qassert"

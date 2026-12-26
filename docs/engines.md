@@ -146,7 +146,7 @@ qubits traced out) and `project_zero(qubits, drop=...)`. `other` is always a
 state from the same engine. The state need not be normalised; a `bounded`
 engine's `error_bound` bounds its 2-norm distance from the exact state.
 
-An `ExactArray(coefficients, order, exponent=0, interpretations=())` is an
+An `ExactArray(coefficients, order, exponent=0, interpretations=(), lowering=None)` is an
 array of complex numbers given exactly, in the ring `Z[1/2][zeta]`,
 `zeta = exp(2 pi i / order)`, `order` a power of two >= 4: entry `x` is
 `2**-exponent * sum_j coefficients[x, j] * zeta**j` for `0 <= j < order/2`.
@@ -160,6 +160,13 @@ the one step of a `proven` verdict that is not arithmetic. Do not return an
 qassert checks what you return: the type and shape, that a state (each column
 of a unitary) has norm exactly 1, and that it agrees with dense floating-point
 simulation to 1e-8; a failure is verdict "error" (QA906).
+
+`lowering` is optional and only matters for [proof certificates](certificates.md):
+the circuit you simulated as `{"num_qubits": n, "gates": [...], "max_k": K}`,
+`gates` in the vocabulary of section 4 of that document (angles as
+`[m, k, float64 bits]`, read under the rule `ulp8-grid20` with `max_k = K`).
+Without it your `proven` results stand, but have no certificate and no
+`details.exact.float_circuit` bound.
 
 `Prepared` (`qassert.core._sim`) is the circuit after qassert has stripped
 final measurements, undone a transpiler layout and dropped idle qubits:

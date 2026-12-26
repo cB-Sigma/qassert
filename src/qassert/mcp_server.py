@@ -101,6 +101,16 @@ EngineSpec = Annotated[str | None, Field(description=(
     "An engine that cannot handle the input gives "
     "verdict 'error' with QA906, an unknown name QA904."))]
 
+CertificateFlag = Annotated[bool | None, Field(description=(
+    "true: also return a proof certificate of the verdict, inline as the member `certificate` of the result "
+    "(JSON, qcert format 1.0): the circuits as exact gate lists, the claim with atol as an exact rational, and "
+    "the evidence an independent checker (the `qcert` package: integer arithmetic, JSON and SHA-256 only) needs "
+    "to re-verify the verdict without qassert. Only a verdict of confidence 'proven' has one, so with "
+    "`certificate` true and no `engine` the engine 'exact' is used. `details.certificate` says "
+    "{emitted: true, sha256, scope} or {emitted: false, reason}; scope 'float' means the verdict is proven for "
+    "the circuit with its float angles too, 'interpreted' only for the angles read as pi*m/2^k. Circuits given "
+    "as text are bound to the certificate by the SHA-256 of that text (circuits.<name>.source). Omit for no "
+    "certificate."))]
 TargetSpec = Annotated[Union[str, list[Any], dict[str, float]], Field(description=(
     "Target state. One of: (1) a named state: 'bell' (|00>+|11>)/sqrt2, 'ghz', 'w', 'plus' (|+>^n), "
     "'zero', 'one', 'minus', 'phi+', 'phi-', 'psi+', 'psi-', sized to the circuit (or to `qubits`); "
@@ -153,12 +163,33 @@ def _optional(name: str, kwarg: str, value: Any, kwargs: dict[str, Any]) -> None
     kwargs[kwarg] = value
 
 
-def _circ(text: Any, what: str = "circuit"):
-    from qassert.io import QAssertInputError, load_circuit
-
+def _circ(text: Any, what: str = "circuit", sources: dict[str, Any] | None = None, key: str | None = None):
+    from qassert.io import QAssertInputError, load_circuit_source
     if not isinstance(text, str):
         raise QAssertInputError(f"{what} must be OpenQASM text (a string)")
-    return load_circuit(text, allow_files=False, allow_python=False)
+    circuit, info = load_circuit_source(text, allow_files=False, allow_python=False)
+    if sources is not None and key is not None and info is not None:
+        sources[key] = info
+    return circuit
+
+
+def _certificate(name: str, flag: Any, engine: Any, sources: dict[str, Any], kwargs: dict[str, Any]) -> None:
+    """``certificate: true``: ask the core for an inline certificate; the engine defaults to ``exact``."""
+    from qassert.io import QAssertInputError
+
+    if flag is None or flag is False:
+        return
+    if flag is not True:
+        raise QAssertInputError(f"certificate must be true or false, got {flag!r}")
+    from qassert._deadline import supports_kwarg
+    from qassert.certificate import Request
+
+    if not supports_kwarg(name, "certificate"):
+        raise QAssertInputError(f"certificates are not supported by this qassert server's {name} check",
+                                hint="Omit 'certificate', or upgrade qassert on the server.")
+    kwargs["certificate"] = Request(sources=sources)
+    if engine is None:
+        kwargs["engine"] = "exact"
 
 
 # ----------------------------------------------------------------- tools
@@ -188,14 +219,16 @@ def assert_state(
         "classical bits."))] = None,
     engine: EngineSpec = None,
     timeout: Timeout = None,
+    certificate: CertificateFlag = None,
 ) -> dict[str, Any]:
     def run():
         from qassert.io import load_target_for
-
-        circ = _circ(circuit)
+        sources: dict[str, Any] = {}
+        circ = _circ(circuit, sources=sources, key="circuit")
         tgt = load_target_for(target, circ, qubits=qubits, clbits=clbits, allow_files=False,
-                              allow_python=False)
+                              allow_python=False, sources=sources)
         kw: dict[str, Any] = {}
+        _certificate("assert_state", certificate, engine, sources, kw)
         _optional("assert_state", "apply_layout", apply_layout, kw)
         _optional("assert_state", "per_outcome", per_outcome, kw)
         _optional("assert_state", "clbits", clbits, kw)
@@ -252,6 +285,7 @@ def check_equivalence(
     timeout: Annotated[float | None, Field(description=(
         "Wall-clock limit in seconds (default 60, or the server's QASSERT_MCP_TIMEOUT); QCEC gets "
         "slightly less. Past it the verdict is 'inconclusive' (QA903): not a pass."))] = None,
+    certificate: CertificateFlag = None,
 ) -> dict[str, Any]:
     def run():
         if method not in ("auto", "operator", "qcec"):
@@ -265,8 +299,11 @@ def check_equivalence(
         _optional("equiv", "output_qubits", output_qubits, kw)
         _optional("equiv", "output_clbits", output_clbits, kw)
         _optional("equiv", "engine", engine, kw)
-        return _run("equiv", timeout, _circ(circuit_a, "circuit_a"), _circ(circuit_b, "circuit_b"),
-                    up_to_global_phase=up_to_global_phase, method=method, **kw)
+        sources: dict[str, Any] = {}
+        a = _circ(circuit_a, "circuit_a", sources, "a")
+        b = _circ(circuit_b, "circuit_b", sources, "b")
+        _certificate("equiv", certificate, engine, sources, kw)
+        return _run("equiv", timeout, a, b, up_to_global_phase=up_to_global_phase, method=method, **kw)
     return _guard("equiv", run)
 
 
@@ -344,6 +381,10 @@ def qassert_info() -> dict[str, Any]:
         "finding_codes": dict(CODES),
         "result_shape": ["tool", "qassert_version", "verdict", "confidence", "summary", "metrics",
                          "findings", "details"],
+        "certificates": "assert_state and check_equivalence take `certificate: true` and then return a proof "
+                        "certificate (qcert format 1.0) as the extra member `certificate` when the verdict has "
+                        "confidence 'proven' (engine 'exact'); details.certificate says whether one was emitted "
+                        "and why not. An independent checker (package `qcert`) verifies it without qassert.",
         "complex_numbers": "Serialised as [re, im]. Floats rounded to 10 decimal places.",
         "cost_backends": backends,
         "circuit_formats": ["OpenQASM 2 text (include \"qelib1.inc\")",

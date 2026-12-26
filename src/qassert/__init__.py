@@ -24,6 +24,10 @@ _LAZY = {
 
 
 def __getattr__(name: str) -> Any:
+    if name == "certificate":  # the submodule qassert.certificate (proof certificates)
+        import importlib
+
+        return importlib.import_module("qassert.certificate")
     if name in _LAZY:
         import importlib
 

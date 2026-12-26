@@ -822,9 +822,46 @@ angle reading with integer arithmetic, bounds the operator-norm distance
 `delta` between the circuit as read and the circuit with the float angles, and
 can so confirm the verdict for the float circuit too (decided at `atol -
 delta` for a pass, `atol + delta` for a fail; "scope `float`"). The lowering
-from the user's circuit to the gate list is bound by hash, not proven. The
-format is specified first; `--certificate` and the checker package follow.
+from the user's circuit to the gate list is bound by hash, not proven.
 Examples: `docs/examples/`, schema: `schemas/qcert-v1.schema.json`.
+
+*Emission* (`qassert.certificate`; the checker is a separate package).
+
+- The gate list is written by the compiler that builds the matrices
+  (`_exactsim._Compiler`: every `emit` of a matrix has a `lower` of the same
+  gate next to it, `Program.lowered`), and travels with the result
+  (`ExactArray.lowering = {"num_qubits", "gates", "max_k"}`). So the certificate
+  holds the circuit that was simulated, not a second reading of the input. One
+  matrix may be two gates of the vocabulary (`CUGate`: a controlled `u` and a
+  `gphase` under the same controls) and a gate may have no matrix (a global
+  phase whose float is not 0 but was read as 0 is written as `gphase [0, 0, f]`
+  because the shift bound has to count it; `id` has a matrix and is not
+  written). A test rebuilds a Qiskit circuit from the gate list and compares
+  unitaries.
+- The claim is the criterion `_exactcheck.decide_state` / `decide_unitary`
+  decided, and the evidence is read off that decision (`decide_unitary` reports
+  whether it found the unitaries proportional, the rows proportional, or a
+  witness). Powers of `zeta` are converted from the ring the simulation used to
+  the ring order the format derives from the gate list; the two can differ.
+- `details.exact.float_circuit` is computed for every `proven` result: the
+  shift bound from the gate lists (rational arithmetic with the bounds on pi
+  that read the angles), and the exact criterion decided once more at `atol -+
+  delta` (skipped when `delta = 0`). It never changes a verdict or a
+  confidence; it sets the certificate's scope.
+- A certificate is built inside the check (so it crosses the `--timeout` worker
+  as plain data) and attached at the very end, by identity of the result
+  object, only if the final result is still a `proven` pass or fail: a
+  cross-check, a measurement-map mismatch or the verdict rule may have replaced
+  or downgraded it. Every other result carries the reason instead.
+- qassert validates what it writes against the vocabulary (`NoCertificate` for
+  anything that does not fit, which then is a reason, not an error) and against
+  the JSON Schema in the tests. It does not run a checker on it: the checker's
+  value is that it is someone else's arithmetic.
+- The CLI exits with 4 when `--certificate` was given, the verdict is pass or
+  fail and nothing was written, so that a script cannot mistake an unproven
+  pass for a certified one. `--certificate` (CLI) and `certificate: true` (MCP)
+  select the engine `exact` when none is named; the Python API does not, since
+  it cannot tell a default `engine="auto"` from an explicit one.
 
 ### Selection (`qassert.engines.select`, `Session.select`)
 

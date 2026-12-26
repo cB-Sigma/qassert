@@ -157,7 +157,7 @@ def _result_from_dict(d: dict[str, Any]):
                         location=f.get("location"), data=f.get("data")) for f in d.get("findings", [])]
     return CheckResult(d["tool"], d["verdict"], d["summary"], confidence=d.get("confidence", "none"),
                        metrics=dict(d.get("metrics") or {}), findings=findings,
-                       details=dict(d.get("details") or {}))
+                       details=dict(d.get("details") or {}), certificate=d.get("certificate"))
 
 
 # ------------------------------------------------------------ circuit fallback encoding

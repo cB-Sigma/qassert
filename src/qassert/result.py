@@ -111,6 +111,9 @@ class CheckResult:
     metrics: dict[str, Any] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
     details: dict[str, Any] = field(default_factory=dict)
+    #: The proof certificate of the verdict (``qcert`` format, see docs/certificates.md), when one was
+    #: asked for with ``certificate=`` and the result is ``proven``; else None.
+    certificate: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -120,7 +123,7 @@ class CheckResult:
         return self.ok
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "tool": self.tool,
             "qassert_version": __version__,
             "verdict": self.verdict,
@@ -130,6 +133,9 @@ class CheckResult:
             "findings": [f.to_dict() for f in self.findings],
             "details": _clean(self.details),
         }
+        if self.certificate is not None:
+            out["certificate"] = self.certificate  # integers and strings only: nothing to round
+        return out
 
     def to_json(self, indent: int | None = 2) -> str:
         return json.dumps(self.to_dict(), indent=indent, sort_keys=False)

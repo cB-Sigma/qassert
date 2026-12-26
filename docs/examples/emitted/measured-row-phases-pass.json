@@ -1,0 +1,101 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "qassert",
+    "version": "0.1.1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "h", "q": [0]},
+        {"g": "x", "q": [1], "c": [[0, 1]]}
+      ],
+      "sha256": "ce7d211a038df8515d24de7c1e1140c3e3f9d42b6d622e90bcce43a3029a7c6d",
+      "source": {
+        "format": "openqasm2",
+        "sha256": "2fb143875ed170f0535a9227c3f6bece9ac82278de05a5a9513aec75dc9ada33",
+        "size": 96,
+        "name": "bell_measured.qasm"
+      }
+    },
+    "b": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "h", "q": [0]},
+        {"g": "x", "q": [1], "c": [[0, 1]]},
+        {"g": "s", "q": [0]},
+        {"g": "z", "q": [1], "c": [[0, 1]]}
+      ],
+      "sha256": "5a082950aac11b15c0ab2de54c5e71d637f48f41ae319978c5afa0a0e498a8c2",
+      "source": {
+        "format": "openqasm2",
+        "sha256": "34012a36d9e0589a8dfc2f7522603a673ce0f6826fd90b1a2a2c00172502da94",
+        "size": 118,
+        "name": "bell_measured_phases.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "measured",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "row_phases",
+    "powers": [0, 2, 0, 6]
+  },
+  "context": {
+    "tool": "equiv",
+    "arguments": {
+      "up_to_global_phase": true,
+      "compare": "measured"
+    },
+    "atol": {
+      "float64": "3e45798ee2308c3a",
+      "repr": "1e-08"
+    },
+    "lowering": {
+      "num_qubits_compared": 2,
+      "layout_applied": {
+        "a": false,
+        "b": false
+      },
+      "measurements_stripped": {
+        "a": 2,
+        "b": 2
+      },
+      "measurement_map": {
+        "a": {
+          "0": 0,
+          "1": 1
+        },
+        "b": {
+          "0": 0,
+          "1": 1
+        },
+        "convention": "{classical bit: logical qubit whose final measurement it holds}"
+      },
+      "wire_to_original_qubit": [0, 1]
+    },
+    "not_checked": "The gate lists are what qassert's exact engine simulated. How they were obtained from the user's circuit (gate definitions expanded, final measurements stripped, layouts undone, idle qubits dropped, as recorded here) is not checked by a certificate checker.",
+    "engine": {
+      "name": "exact",
+      "implementation": "qassert-exact",
+      "version": "0.1.1"
+    },
+    "summary": "The circuits are equivalent as measured circuits (they differ only by phases before measurement).",
+    "finding_codes": ["QA206", "QA103"]
+  },
+  "sha256": "d2676fefc6ea32a2fd0b214e9ac31c1be43916927930a405df93c4e5129af38e"
+}

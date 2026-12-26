@@ -698,6 +698,7 @@ def assert_state(
     per_outcome: bool | None = None,
     clbits: Sequence[int] | None = None,
     engine: str = "auto",
+    certificate: Any = False,
 ) -> CheckResult:
     """Check that ``circuit`` prepares ``target`` from |0...0>.
 
@@ -725,8 +726,21 @@ def assert_state(
     cannot handle the input), or ``"cross-check"`` (two independent engines
     must agree). ``details.engine`` records what ran. See
     :mod:`qassert.engines`.
+
+    ``certificate`` asks for a proof certificate of the verdict
+    (:mod:`qassert.certificate`, format in ``docs/certificates.md``): ``True``
+    returns it as ``result.certificate``, a path also writes it to that file.
+    Only a result of confidence ``proven`` (``engine="exact"``) has one;
+    ``details.certificate`` says whether it was emitted and, if not, why.
     """
-    return _session.run(
+    from qassert import certificate as _certificate
+
+    try:
+        request = _certificate.parse_request(certificate)
+    except ValueError as exc:
+        return _session.no_engine(input_error(TOOL, str(exc)), "the certificate argument was rejected")
+    collector = None if request is None else _certificate.Collector(request)
+    result = _session.run(
         TOOL,
         engine,
         lambda session: _assert_state(
@@ -739,8 +753,10 @@ def assert_state(
             per_outcome=per_outcome,
             clbits=clbits,
             session=session,
+            certificate=collector,
         ),
     )
+    return _certificate.finish(result, collector)
 
 
 def _assert_state(
@@ -754,6 +770,7 @@ def _assert_state(
     per_outcome: bool | None,
     clbits: Sequence[int] | None,
     session: _session.Session,
+    certificate: Any = None,
 ) -> CheckResult:
     """The check behind :func:`assert_state`; ``session`` selects the engine.
 
@@ -784,6 +801,7 @@ def _assert_state(
     decision: str | None = None
     reason: str | None = None
     source: str | None = None
+    tgt = None
     if result.verdict in ("pass", "fail"):
         try:
             tgt = _exactcheck.exact_target(target, len(exact["sel"]), choice, apply_layout)
@@ -802,10 +820,44 @@ def _assert_state(
             raise _session.EngineFailure(choice.name, "the exact decision", exc) from exc
     block = _exactcheck.record(order, notes, target=source)
     measured = [session._evidence.get("distance"), result.metrics.get("trace_distance"), exact.get("leak")]
-    return _exactcheck.combine(
+    result = _exactcheck.combine(
         result, decision, reason, block, session, what="state", mismatch_code="QA101",
         margin=_exactcheck.at_margin(float(atol), measured),
     )
+    if result.confidence != "proven" or block.get("decision") != "exact_arithmetic" or tgt is None:
+        return result
+    # ---- proven: is the same verdict proven for the circuit with its float angles? (and the certificate)
+    assert decision is not None
+    n, sel = exact["n"], exact["sel"]
+    lowerings = [(x.lowering, 1)]
+    if tgt.from_circuit:
+        assert tgt.state is not None
+        lowerings.append((tgt.state.lowering, 2))  # the normalised target moves by at most twice its shift
+    try:
+        block["float_circuit"] = scope = _exactcheck.float_circuit(
+            lowerings, decision, float(atol),
+            lambda tolerance: _exactcheck.decide_state(
+                x, n, sel, tgt, float(atol), bool(up_to_global_phase), tolerance=tolerance
+            ),
+        )
+        if certificate is not None:
+            from qassert import certificate as _certificate
+
+            try:
+                certificate.offer(result, _certificate.state_certificate(
+                    state=x, logical_qubits=n, qubits=sel, target=tgt, atol=float(atol),
+                    up_to_global_phase=bool(up_to_global_phase), verdict=decision,
+                    scope="float" if scope.get("holds") else "interpreted",
+                    engine=choice.engine, details=result.details, result=result,
+                    sources=certificate.request.sources,
+                ))
+            except _certificate.NoCertificate as exc:
+                certificate.offer(result, str(exc))
+    except (_session.EngineFailure, _engines.EngineUnsupported):
+        raise
+    except Exception as exc:  # noqa: BLE001 - a fault here must not escape as a traceback
+        raise _session.EngineFailure(choice.name, "the float-circuit bound", exc) from exc
+    return result
 
 
 def _assert_state_dense(
