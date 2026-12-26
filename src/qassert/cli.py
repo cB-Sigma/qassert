@@ -5,6 +5,10 @@ Exit codes: 0 pass, 1 fail, 2 inconclusive, 3 error (bad input or internal error
 ``--certificate`` was not written (the verdict is in the output; a message on
 stderr says why). In ``--format json`` mode exactly one JSON document is
 printed to stdout.
+
+``qassert lint`` uses the same codes: 0 no finding at or above ``--fail-on``,
+1 findings, 2 part of the input could not be parsed (and nothing failed), 3 bad
+usage or nothing could be linted. ``--format sarif`` prints one SARIF 2.1.0 log.
 """
 
 from __future__ import annotations
@@ -237,6 +241,34 @@ def _cmd_engines(args) -> CheckResult:
     return _call("engines", run)
 
 
+def _cmd_lint(args) -> CheckResult:
+    """``qassert lint``: static analysis only; the linted files are read, never imported or run."""
+    def run():
+        from qassert import lint
+
+        if args.list_rules:
+            table = lint.rules_table()
+            return CheckResult("lint_rules", "pass", f"{len(table)} lint rules", confidence="none",
+                               details={"rules": table})
+        versions: dict[str, str] = {}
+        for item in args.package_version or []:
+            name, sep, version = item.partition("=")
+            if not sep or not name.strip() or not version.strip():
+                raise_input(f"--package-version expects NAME=VERSION, got {item!r}",
+                            hint="Example: --package-version qiskit-ibm-runtime=0.30")
+            versions[name.strip()] = version.strip()
+        options = dict(qiskit_version=args.qiskit_version, package_versions=versions, select=args.select,
+                       ignore=args.ignore, fail_on=args.fail_on, fix=args.fix)
+        if not args.paths:
+            raise_input("lint needs at least one file or directory (or '-' for stdin)")
+        if "-" in args.paths:
+            if len(args.paths) != 1:
+                raise_input("'-' (stdin) cannot be combined with other paths")
+            return lint.lint_source(sys.stdin.read(), filename=args.stdin_filename or "<stdin>", **options)
+        return lint.lint_paths(args.paths, **options)
+    return _call("lint", run)
+
+
 def _cmd_codes(args) -> CheckResult:
     return CheckResult("codes", "pass", f"{len(CODES)} finding codes", confidence="exact",
                        details={"codes": dict(CODES)})
@@ -252,6 +284,10 @@ def _fmt(value: Any) -> str:
 
 
 def render_text(result: CheckResult) -> str:
+    if result.tool == "lint":
+        from qassert.lint import render_text as render_lint
+
+        return render_lint(result)
     d = result.to_dict()
     lines = [str(result)]
     if d["metrics"]:
@@ -292,6 +328,13 @@ def render_text(result: CheckResult) -> str:
         lines.extend(f"  {n}" for n in det["backends"])
     elif result.tool == "codes":
         lines.extend(f"  {k}  {v}" for k, v in det["codes"].items())
+    elif result.tool == "lint_rules":
+        for r in det["rules"]:
+            when = ", ".join(x for x in (f"deprecated {r['deprecated_in']}" if r["deprecated_in"] else "",
+                                         f"removed {r['removed_in']}" if r["removed_in"] else "") if x)
+            lines.append(f"  {r['id']}  {r['name']}  [{r['package']}" + (f": {when}" if when else "") + "]"
+                         + ("  (autofix)" if r["autofix"] else ""))
+            lines.append(f"      {r['title']}")
     elif result.tool == "engines" and isinstance(det.get("engines"), list):
         for entry in det["engines"]:
             if entry.get("status") != "ok":
@@ -450,6 +493,37 @@ def build_parser() -> argparse.ArgumentParser:
                        help="list simulation / verification engines with their operations, guarantees and "
                             "availability")
     g.set_defaults(func=_cmd_engines)
+    lint = sub.add_parser(
+        "lint",
+        help="find Qiskit API drift (removed / deprecated APIs, V1-style primitive code) in Python files "
+             "and notebooks, statically",
+        description="Static analysis of Python source and Jupyter notebooks for Qiskit APIs that were removed "
+                    "or changed (docs/lint-rules.md). Files are parsed, never imported or run. Exit codes: 0 no "
+                    "finding at or above --fail-on, 1 findings, 2 part of the input could not be parsed, 3 bad "
+                    "usage or nothing could be linted.")
+    lint.add_argument("paths", nargs="*", metavar="PATH",
+                      help=".py / .ipynb files, directories (searched recursively for both), or '-' for stdin")
+    lint.add_argument("--format", choices=["json", "text", "sarif"], default=None,
+                      help="output format (default: json when stdout is not a terminal, else text); sarif is "
+                           "SARIF 2.1.0 for GitHub code scanning")
+    lint.add_argument("--qiskit-version", default=None, metavar="VERSION",
+                      help="Qiskit version the code must run on (default: the installed qiskit); a rule fires as "
+                           "an error from the version that removed the API, as a warning from the one that "
+                           "deprecated it")
+    lint.add_argument("--package-version", action="append", default=None, metavar="NAME=VERSION",
+                      help="target version of another package with version-dependent rules "
+                           "(qiskit-ibm-runtime, qiskit-ibm-provider); default: installed, else latest. Repeatable")
+    lint.add_argument("--select", default=None, metavar="RULES", help="only these rules (ids or names, comma-separated)")
+    lint.add_argument("--ignore", default=None, metavar="RULES", help="skip these rules (ids or names, comma-separated)")
+    lint.add_argument("--fail-on", choices=["error", "warning", "info", "never"], default="warning",
+                      help="lowest severity that makes the verdict 'fail' (default: warning)")
+    lint.add_argument("--fix", action="store_true",
+                      help="apply the rewrites that are provably equivalent (docs/lint-rules.md lists them) to the "
+                           "files; with '-' the fixed text is in details.fixed_source")
+    lint.add_argument("--stdin-filename", default=None, metavar="NAME",
+                      help="name to report for stdin; a name ending in .ipynb makes stdin a notebook")
+    lint.add_argument("--list-rules", action="store_true", help="list the lint rules and exit")
+    lint.set_defaults(func=_cmd_lint)
     k = sub.add_parser("codes", parents=[common], help="list finding codes")
     k.set_defaults(func=_cmd_codes)
     return p
@@ -481,6 +555,10 @@ def main(argv: list[str] | None = None) -> int:
             code = _after_certificate(args, result)
     if fmt == "json":
         sys.stdout.write(result.to_json() + "\n")
+    elif fmt == "sarif":
+        from qassert.lint import to_sarif
+
+        sys.stdout.write(json.dumps(to_sarif(result), indent=2) + "\n")
     else:
         sys.stdout.write(render_text(result) + "\n")
     sys.stdout.flush()

@@ -14,6 +14,7 @@ SRC = str(Path(__file__).resolve().parents[1] / "src")
 BELL = 'OPENQASM 2.0; include "qelib1.inc"; qreg q[2]; h q[0]; cx q[0],q[1];'
 BELL_X = BELL + " x q[0];"
 EXPECTED = {"assert_state", "trace_circuit", "check_equivalence", "circuit_cost", "qassert_info"}
+EXPECTED |= {"qassert_lint"}
 
 
 def test_tools_registered_with_descriptions():

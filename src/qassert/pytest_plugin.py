@@ -188,12 +188,38 @@ def assert_cost_ok(circuit: Any, *, budget: dict[str, int], timeout: Any = _UNSE
     return _check(_run("cost", timeout, circ, budget=budget, **kw), False)
 
 
+def assert_lint_ok(*paths: Any, source: str | None = None, allow_inconclusive: bool = False, **options: Any):
+    """Assert that ``qassert lint`` finds no Qiskit API drift (see qassert.lint, docs/lint-rules.md).
+
+    Pass files / directories (``assert_lint_ok("src", "notebooks")``) or source text
+    (``assert_lint_ok(source=code)``). ``options`` are those of ``qassert.lint.lint_paths``:
+    ``qiskit_version``, ``package_versions``, ``select``, ``ignore``, ``fail_on``. The files are
+    parsed, never imported or run.
+    """
+    __tracebackhide__ = True
+    from qassert import lint
+
+    if (source is None) == (not paths):
+        raise TypeError("assert_lint_ok takes either paths or source=")
+    if source is not None:
+        result = lint.lint_source(source, **options)
+    else:
+        result = lint.lint_paths([str(p) for p in paths], **options)
+    if result.verdict == "pass" or (allow_inconclusive and result.verdict == "inconclusive"):
+        return result
+    raise AssertionError(lint.render_text(result))
+
+
+__all__.append("assert_lint_ok")
+
+
 class QAssertHelpers:
     """What the ``qassert`` fixture returns."""
 
     assert_state_ok = staticmethod(assert_state_ok)
     assert_equiv_ok = staticmethod(assert_equiv_ok)
     assert_cost_ok = staticmethod(assert_cost_ok)
+    assert_lint_ok = staticmethod(assert_lint_ok)
 
     @staticmethod
     def state(circuit: Any, target: Any, *, timeout: Any = _UNSET, engine: str | None = None, **kw: Any):
