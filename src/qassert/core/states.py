@@ -58,6 +58,9 @@ from qassert.core._sim import (
     bitstring,
     fmt,
 )
+from qassert.engines import base as _engines
+from qassert.engines import session as _session
+from qassert.engines.select import Strategy
 from qassert.result import CheckResult, Finding, input_error
 
 TOOL = "assert_state"
@@ -83,6 +86,8 @@ NORM_NOISE = 1e-9
 MAX_STABILIZER_DIAGNOSIS_QUBITS = 512
 #: Candidate qubit swaps verified by the stabilizer-path QA102 search.
 MAX_STABILIZER_SWAP_CANDIDATES = 2000
+#: Most probability-target entries compared on the query-state (MPS) path.
+MAX_QUERY_OUTCOMES = 4096
 
 LAYOUT_APPLIED_NOTE = (
     "The circuit carries a transpiler layout, which was undone: qubit indices are those of the original "
@@ -123,6 +128,12 @@ class _Comparison:
     trace_distance: float
     phase: float | None = None  # arg(<target|actual>), pure-state comparisons only
     phase_free_match: bool = False
+    #: The distance `match` compared with atol, when it is not `trace_distance` (strict global phase).
+    strict_distance: float | None = None
+
+    @property
+    def distance(self) -> float:
+        return self.trace_distance if self.strict_distance is None else self.strict_distance
 
 
 # --------------------------------------------------------------------------- targets
@@ -419,9 +430,10 @@ def _compare(actual: np.ndarray, target: _Target, atol: float, up_to_global_phas
     # sqrt(1 - F), computed stably as the norm of the part of `actual` orthogonal to the target
     dist = min(float(np.linalg.norm(actual - t * overlap)), 1.0)
     phase_free = dist <= atol
-    match = phase_free if up_to_global_phase else float(np.linalg.norm(actual - t)) <= atol
+    strict = None if up_to_global_phase else float(np.linalg.norm(actual - t))
+    match = phase_free if strict is None else strict <= atol
     phase = float(np.angle(overlap)) if abs(overlap) > 1e-12 else None
-    return _Comparison(match, fid, dist, phase, phase_free)
+    return _Comparison(match, fid, dist, phase, phase_free, strict)
 
 
 def _permute(actual: np.ndarray, perm: Sequence[int], k: int) -> np.ndarray:
@@ -683,6 +695,7 @@ def assert_state(
     apply_layout: bool = True,
     per_outcome: bool | None = None,
     clbits: Sequence[int] | None = None,
+    engine: str = "auto",
 ) -> CheckResult:
     """Check that ``circuit`` prepares ``target`` from |0...0>.
 
@@ -703,7 +716,44 @@ def assert_state(
     distribution of those classical bits (final measurements included) instead
     of a quantum state; on a dynamic circuit with classical bits a dict target
     without ``qubits`` means all classical bits.
+
+    ``engine`` chooses what does the simulation: ``"auto"`` (default; the
+    strongest guarantee that supports the input), an engine name such as
+    ``"statevector"`` or ``"stabilizer"`` (verdict "error" with QA906 when it
+    cannot handle the input), or ``"cross-check"`` (two independent engines
+    must agree). ``details.engine`` records what ran. See
+    :mod:`qassert.engines`.
     """
+    return _session.run(
+        TOOL,
+        engine,
+        lambda session: _assert_state(
+            circuit,
+            target,
+            atol=atol,
+            up_to_global_phase=up_to_global_phase,
+            qubits=qubits,
+            apply_layout=apply_layout,
+            per_outcome=per_outcome,
+            clbits=clbits,
+            session=session,
+        ),
+    )
+
+
+def _assert_state(
+    circuit: QuantumCircuit,
+    target: Any,
+    *,
+    atol: float,
+    up_to_global_phase: bool,
+    qubits: Sequence[int] | None,
+    apply_layout: bool,
+    per_outcome: bool | None,
+    clbits: Sequence[int] | None,
+    session: _session.Session,
+) -> CheckResult:
+    """The check behind :func:`assert_state`; ``session`` selects the engine."""
     if isinstance(atol, bool) or not isinstance(atol, numbers.Real) or not math.isfinite(atol) or atol <= 0:
         return input_error(TOOL, f"atol must be a positive finite number, got {atol!r}")
     atol = float(atol)
@@ -728,6 +778,7 @@ def assert_state(
             apply_layout=apply_layout,
             per_outcome=per_outcome,
             clbits=clbits,
+            session=session,
         )
 
     if prepared.unsupported is not None or clbits is not None:
@@ -794,8 +845,24 @@ def assert_state(
             )
         )
 
-    if total > MAX_STATEVECTOR_QUBITS:
-        return _stabilizer_check(prepared, n, target, sel, atol, up_to_global_phase, details, info, apply_layout)
+    # ---- engine: a dense statevector when one fits, else a stabilizer state, else a query state (MPS)
+    choice = session.select(
+        [
+            Strategy(_engines.STATEVECTOR, (prepared,)),
+            Strategy(_engines.STABILIZER_STATE, (prepared,)),
+            Strategy(_engines.QUERY_STATE, (prepared,)),
+        ]
+    )
+    if choice is not None and choice.operation == _engines.QUERY_STATE:
+        return _query_state_check(
+            prepared, n, target, sel, qubits is not None, atol, up_to_global_phase, details, info, apply_layout,
+            choice, session,
+        )
+    if choice is None or choice.operation == _engines.STABILIZER_STATE:
+        return _stabilizer_check(
+            prepared, n, target, sel, atol, up_to_global_phase, details, info, apply_layout,
+            engine=None if choice is None else choice.engine,
+        )
 
     try:
         tgt = _resolve_target(target, k, n, atol, apply_layout)
@@ -822,14 +889,43 @@ def assert_state(
             details=details,
         )
 
-    state = _sim.simulate(prepared)
-    if isinstance(state, Unsupported):
+    try:
+        raw = choice.engine.statevector(prepared)
+        state, error_bound = _engines.unwrap(raw)
+        if choice.guarantee == "bounded" and not isinstance(raw, _engines.Bounded):
+            error_bound = None  # an approximate engine that reports no bound cannot back a verdict
+    except _engines.EngineUnsupported as exc:
+        if choice.guarantee == "bounded" and not isinstance(exc.detail, _sim.Unsupported):
+            # an approximate engine gave up (e.g. its error bound grew too large): nothing is decided,
+            # and the circuit is not a dynamic one
+            message = f"Engine '{choice.name}' could not simulate the circuit: {exc}."
+            return CheckResult(
+                TOOL,
+                "inconclusive",
+                message,
+                confidence="none",
+                metrics={"num_qubits": n, "num_qubits_compared": k},
+                findings=[
+                    Finding(
+                        "QA902",
+                        message,
+                        severity="warning",
+                        hint="Use engine='auto' (an exact engine at this width), or raise the engine's accuracy "
+                        "(for 'mps': QASSERT_MPS_MAX_BOND).",
+                    )
+                ]
+                + info,
+                details=details,
+            )
         return dynamic()  # e.g. a composite instruction that resets or measures inside
 
+    leak_norm = 0.0
     if total > n:
         # Ancillas are the high bits: the part of the state with every ancilla in |0> is state[:2**n].
         leak = float(np.sum(np.abs(state[2**n :]) ** 2))
-        if math.sqrt(leak) > atol:
+        leak_norm = math.sqrt(leak)
+        if leak_norm > atol:
+            session.evidence(atol=atol, distance=leak_norm, error_bound=error_bound)
             return _ancilla_failure(state, n, total, leak, atol, k, details, info)
 
     def reduce(full: np.ndarray) -> np.ndarray:
@@ -851,6 +947,12 @@ def assert_state(
 
     actual = reduce(state)
     cmp = compare(actual)
+    # Every criterion above is 1-Lipschitz in the 2-norm of the state, so the engine's bound carries
+    # over. A pass asserts two things, that the ancillas end in |0> and that the state matches: both
+    # distances must clear atol by the bound, so the larger one is the evidence of a pass.
+    session.evidence(
+        atol=atol, distance=max(cmp.distance, leak_norm) if cmp.match else cmp.distance, error_bound=error_bound
+    )
     if tgt.kind == "probabilities":
         details["compared"] = "probabilities"
     elif is_subset:
@@ -981,12 +1083,384 @@ def _ancilla_failure(
     )
 
 
+# --------------------------------------------------------------------------- query-state (MPS) path
+#
+# Used for unitary circuits that no dense engine can simulate and that are not Clifford circuits
+# (in practice: wider than 24 qubits, with the ``mps`` engine). The engine returns the final state
+# phi as a QueryState with a bound eps >= ||psi - phi||_2 on its distance to the exact state psi
+# (phi need not be normalised; ||psi|| = 1). Every reported distance d comes with a bound e such
+# that the exact criterion D lies in [d - e, d + e]; the verdict rule then passes only when
+# d + e <= atol and fails only when d - e > atol. The derivations (|x| is the 2-norm):
+#
+# * Lipschitz functions. If f(v) = ||P v|| for a projector P (or any contraction), then
+#   |f(psi) - f(phi)| <= ||P(psi - phi)|| <= eps.
+# * Ancilla leakage: L(v) = ||(1 - P0) v||, P0 the projector onto "every ancilla in |0>":
+#   |L(psi) - L(phi)| <= eps. The compared state is then P0 v (ancillas dropped), and
+#   ||P0 psi - P0 phi|| <= eps, so every bound below holds with phi replaced by P0 phi.
+# * State target t (normalised), all qubits, up to a global phase: D = sqrt(1 - |<t|psi>|^2)
+#   = ||P_t^perp psi|| (the trace distance of two pure states). With the target itself simulated
+#   as tau, ||tau - t|| <= eps_t, and tau^ = tau / ||tau||:
+#       d = ||P_{tau^}^perp phi|| = ||phi - tau <tau|phi> / ||tau||^2||,
+#       |D - d| <= eps + ||(P_t - P_{tau^}) phi|| <= eps + ||phi|| * eps_t / (1 - eps_t),
+#   because ||P_t - P_u||_op = sqrt(1 - |<t|u>|^2) = ||P_t^perp u|| = ||P_t^perp (tau - t)|| / ||tau||
+#   <= eps_t / ||tau|| and ||tau|| >= 1 - eps_t. Named targets are prepared by nearest-neighbour
+#   circuits whose MPS never truncates (eps_t = 0).
+# * Same, global phase included: D = ||psi - t||, d = ||phi - tau^||,
+#   |D - d| <= eps + ||t - tau^|| <= eps + ||t - tau|| + (1 - ||tau||) <= eps + 2 eps_t.
+# * Probability target q on qubits S: D = TV(p_psi, q) with p_v(x) = ||Pi_x v||^2. For any phi,
+#   sum_x |p_psi(x) - p_phi(x)| = sum_x |a_x - b_x| (a_x + b_x)   (a_x = ||Pi_x psi||, b_x = ||Pi_x phi||)
+#       <= sqrt(sum_x (a_x - b_x)^2) * sqrt(sum_x (a_x + b_x)^2)                       (Cauchy-Schwarz)
+#       <= ||psi - phi|| * (||psi|| + ||phi||)                                           (Minkowski)
+#   so |TV(p_psi, q) - TV(p_phi, q)| <= eps (1 + ||phi||) / 2. TV(p_phi, q) is computed exactly as
+#   (sum over listed x of |p_phi(x) - q(x)| + (||phi||^2 - sum over listed x of p_phi(x))) / 2.
+# Distances are computed with QueryState.difference_norm, which has no cancellation.
+
+
+def _nearest_neighbour_named_circuit(name: str, k: int) -> QuantumCircuit:
+    """A circuit preparing a named state whose two-qubit gates act on neighbouring qubits.
+
+    An MPS simulates these with bond dimension <= 2 and no SWAPs (GHZ by a CX chain, W by the
+    linear cascade of controlled RY and CX, which leaves every amplitude 1/sqrt(k) and positive).
+    """
+    if name == "ghz":
+        qc = QuantumCircuit(k)
+        qc.h(0)
+        for i in range(k - 1):
+            qc.cx(i, i + 1)
+        return qc
+    if name == "w" and k > 2:
+        qc = QuantumCircuit(k)
+        qc.x(0)
+        for i in range(k - 1):
+            qc.cry(2.0 * math.acos(math.sqrt(1.0 / (k - i))), i, i + 1)
+            qc.cx(i + 1, i)
+        return qc
+    circuit = _named_circuit(name, k)
+    assert circuit is not None
+    return circuit
+
+
+class _CheckedState:
+    """Wraps an engine's QueryState: an exception or a non-finite number from one of its queries
+    becomes an ``EngineFailure`` (verdict "error", QA906) instead of escaping the check."""
+
+    def __init__(self, state: Any, engine: str) -> None:
+        self._state = state
+        self._engine = engine
+        self.info = getattr(state, "info", None)
+
+    def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        args = tuple(a._state if isinstance(a, _CheckedState) else a for a in args)
+        try:
+            value = getattr(self._state, method)(*args, **kwargs)
+            numbers_ = value if isinstance(value, list) else [value]
+            if method != "project_zero" and not all(
+                isinstance(v, numbers.Number) and math.isfinite(abs(complex(v))) for v in numbers_
+            ):
+                raise ValueError(f"{method}() returned a value that is not a finite number: {value!r}")
+        except _engines.EngineUnsupported:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a faulty engine must not crash the check
+            raise _session.EngineFailure(self._engine, f"query_state().{method}", exc) from exc
+        return _CheckedState(value, self._engine) if method == "project_zero" else value
+
+    def norm_squared(self) -> float:
+        return float(complex(self._call("norm_squared")).real)
+
+    def overlap(self, other: Any) -> complex:
+        return complex(self._call("overlap", other))
+
+    def difference_norm(self, other: Any, coefficient: complex = 1.0) -> float:
+        return float(abs(self._call("difference_norm", other, coefficient)))
+
+    def probabilities(self, outcomes: Sequence[int], qubits: Sequence[int]) -> list[float]:
+        values = list(self._call("probabilities", list(outcomes), list(qubits)))
+        if len(values) != len(outcomes):
+            raise _session.EngineFailure(
+                self._engine, "query_state().probabilities",
+                ValueError(f"returned {len(values)} values for {len(outcomes)} outcomes"),
+            )
+        return [float(v) for v in values]
+
+    def project_zero(self, qubits: Sequence[int], *, drop: bool) -> "_CheckedState":
+        return self._call("project_zero", list(qubits), drop=drop)
+
+
+def _query_state_check(
+    prepared: Prepared,
+    logical: int,
+    target: Any,
+    sel: list[int],
+    subset_given: bool,
+    atol: float,
+    up_to_global_phase: bool,
+    details: dict[str, Any],
+    info: list[Finding],
+    apply_layout: bool,
+    choice: Any,
+    session: _session.Session,
+) -> CheckResult:
+    """Check with an engine's ``query_state`` (see the derivations above)."""
+    total = prepared.num_qubits
+    n = logical
+    k = len(sel)
+    engine = choice.engine
+    bounded = choice.guarantee == "bounded"
+    metrics: dict[str, Any] = {"num_qubits": n, "num_qubits_compared": k}
+    if "layout" in details and details["layout"]["applied"]:
+        metrics["num_qubits_physical"] = details["layout"]["physical_qubits"]
+    details["method"] = "query_state"
+    scope = f" on qubits {sel}" if subset_given else ""
+
+    def inconclusive(message: str, hint: str | None = None, code: str = "QA902") -> CheckResult:
+        return CheckResult(
+            TOOL,
+            "inconclusive",
+            message,
+            confidence="none",
+            metrics=metrics,
+            findings=[Finding(code, message, severity="warning", hint=hint)] + info,
+            details=details,
+        )
+
+    def simulate(what: Prepared) -> tuple[Any, float | None]:
+        raw = engine.query_state(what)
+        value, bound = _engines.unwrap(raw)
+        value = _CheckedState(value, choice.name)
+        if bounded and not isinstance(raw, _engines.Bounded):
+            return value, None  # an approximate engine that reports no bound cannot back a verdict
+        return value, bound
+
+    # ---- the target (validated before anything is simulated)
+    probs: dict[int, float] | None = None
+    target_prepared: Prepared | None = None
+    if isinstance(target, dict):
+        try:
+            probs = _parse_probabilities(target, k, atol, info)
+        except _TargetError as exc:
+            return input_error(TOOL, exc.message, exc.hint)
+        if len(probs) > MAX_QUERY_OUTCOMES:
+            return inconclusive(
+                f"The probability target lists {len(probs)} outcomes; at most {MAX_QUERY_OUTCOMES} are compared "
+                f"for circuits this large (engine '{choice.name}').",
+                hint="List fewer outcomes (those with non-zero probability), or check fewer qubits.",
+            )
+        details["compared"] = "probabilities"
+        details["target"] = "probability distribution"
+    else:
+        if k < n:
+            return inconclusive(
+                f"Reduced states of a subset of qubits are not compared for circuits this large (engine "
+                f"'{choice.name}' gives the state of all {n} qubits).",
+                hint="Compare all qubits, or give a {bitstring: probability} target for the subset.",
+            )
+        try:
+            if isinstance(target, str):
+                name = target.strip().lower()
+                _named_circuit(name, k)  # validates the name and the width
+                target_prepared = _sim.prepare(_nearest_neighbour_named_circuit(name, k))
+                details["target"] = f"named state '{name}' on {k} qubit(s)"
+            elif isinstance(target, QuantumCircuit):
+                target_prepared, _logical = _target_prepared(target, k, apply_layout)
+                if target_prepared.num_qubits != k:
+                    return inconclusive(
+                        "The transpiled target circuit acts on ancilla qubits, which are not projected out at "
+                        "this size.",
+                        hint="Give the target as the original (untranspiled) circuit.",
+                    )
+                details["target"] = "output state of the target circuit"
+            elif k <= MAX_STATEVECTOR_QUBITS:
+                vector = _resolve_target(target, k, n, atol, apply_layout)
+                if vector.renormalised is not None:
+                    info.append(vector.renormalised)
+                details["target"] = vector.description
+                # an exact preparation of the vector: initialize() is expanded into gates
+                qc = QuantumCircuit(k)
+                qc.initialize(vector.values, range(k))
+                target_prepared = _sim.prepare(qc)
+            else:
+                return inconclusive(
+                    f"A statevector target of {k} qubits (2**{k} amplitudes) is not compared for circuits this "
+                    "large.",
+                    hint="Give the target as a circuit, a named state or a {bitstring: probability} dict.",
+                )
+        except _TargetError as exc:
+            return input_error(TOOL, exc.message, exc.hint)
+        details["compared"] = "statevector"
+
+    # ---- the circuit
+    try:
+        state, eps = simulate(prepared)
+    except _engines.EngineUnsupported as exc:
+        return inconclusive(
+            f"Engine '{choice.name}' could not simulate the circuit: {exc}.",
+            hint="Raise the engine's bond dimension (for 'mps': QASSERT_MPS_MAX_BOND), check a smaller "
+            "instance, or compare probabilities of fewer qubits.",
+        )
+    record = dict(getattr(state, "info", {}) or {})
+    record["error_bound"] = eps
+    details["query_state"] = record
+    if eps is not None:
+        metrics["error_bound"] = eps
+
+    # ---- transpiler ancillas must end in |0>
+    if total > n:
+        ancillas = list(range(n, total))
+        leak = state.difference_norm(state.project_zero(ancillas, drop=False), 1.0)
+        metrics["ancilla_leakage_norm"] = leak
+        if leak > atol:
+            session.evidence(atol=atol, distance=leak, error_bound=eps)
+            message = (
+                f"The transpiled circuit does not return its ancilla qubits to |0>: the part of the state with an "
+                f"ancilla in |1> has norm {fmt(leak)} (allowed: atol = {atol:g})."
+            )
+            return CheckResult(
+                TOOL,
+                "fail",
+                message,
+                metrics=metrics,
+                findings=[
+                    Finding(
+                        "QA108",
+                        message,
+                        hint="The layout does not belong to this circuit, or gates were added on ancilla qubits "
+                        "after transpiling. Pass apply_layout=False to compare the physical qubits as they are.",
+                        data={"ancilla_leakage_norm": leak, "error_bound": eps},
+                    )
+                ]
+                + info,
+                details=details,
+            )
+        if eps is None or leak + eps > atol:
+            return inconclusive(
+                "Not decided: the ancilla qubits cannot be shown to end in |0> within atol = "
+                f"{atol:g} (leakage {fmt(leak)}, error bound {'none' if eps is None else f'{eps:.3g}'}).",
+                hint="Use an engine with a stronger guarantee, a larger atol, or a smaller instance.",
+                code="QA908",
+            )
+        state = state.project_zero(ancillas, drop=True)
+
+    norm = math.sqrt(max(0.0, state.norm_squared()))
+    approx = f"engine '{choice.name}'" + ("" if eps is None else f", error bound {eps:.3g}")
+
+    if probs is not None:
+        outcomes = sorted(probs)
+        actual = state.probabilities(outcomes, sel)
+        listed = math.fsum(abs(p - probs[i]) for i, p in zip(outcomes, actual))
+        unlisted = max(0.0, norm * norm - math.fsum(actual))
+        tv = min(1.0, 0.5 * (listed + unlisted))
+        bound = None if eps is None else eps * (1.0 + norm) / 2.0
+        session.evidence(atol=atol, distance=tv, error_bound=bound)
+        metrics["trace_distance"] = tv
+        metrics["fidelity"] = min(1.0, math.fsum(math.sqrt(max(p, 0.0) * probs[i]) for i, p in zip(outcomes, actual)) ** 2)
+        details["distance_error_bound"] = bound
+        if tv <= atol:
+            return CheckResult(
+                TOOL,
+                "pass",
+                f"The circuit's probabilities{scope} match the target (total-variation distance {fmt(tv)}; {approx}).",
+                metrics=metrics,
+                findings=info,
+                details=details,
+            )
+        order = sorted(range(len(outcomes)), key=lambda j: (-round(abs(actual[j] - probs[outcomes[j]]), 12), outcomes[j]))
+        rows = [
+            {"basis": bitstring(outcomes[j], k), "expected": probs[outcomes[j]], "actual": actual[j]}
+            for j in order[:TOP_K]
+        ]
+        return CheckResult(
+            TOOL,
+            "fail",
+            f"The circuit's probabilities{scope} do not match the target (total-variation distance {fmt(tv)}; "
+            f"{approx}).",
+            metrics=metrics,
+            findings=[
+                Finding(
+                    "QA101",
+                    f"Probabilities differ from the target; largest difference at |{rows[0]['basis']}>: "
+                    f"expected {fmt(rows[0]['expected'])}, got {fmt(rows[0]['actual'])}.",
+                    data={
+                        "compared": "probabilities",
+                        "bit_order": "qubit 0 is the rightmost bit",
+                        "top_differences": rows,
+                        "probability_outside_listed_states": unlisted,
+                        "error_bound": bound,
+                    },
+                )
+            ]
+            + info,
+            details=details,
+        )
+
+    assert target_prepared is not None
+    try:
+        reference, eps_t = simulate(target_prepared)
+    except _engines.EngineUnsupported as exc:
+        return inconclusive(
+            f"Engine '{choice.name}' could not simulate the target: {exc}.",
+            hint="Give a simpler target, or check a smaller instance.",
+        )
+    details["query_state"]["target_error_bound"] = eps_t
+    tnorm_sq = reference.norm_squared()
+    if not tnorm_sq > 0.25:
+        return inconclusive(f"Engine '{choice.name}' lost most of the target state's norm; it cannot be compared.")
+    tnorm = math.sqrt(tnorm_sq)
+    overlap = complex(reference.overlap(state))  # <tau|phi>
+    fidelity = min(1.0, abs(overlap) ** 2 / (tnorm_sq * max(norm * norm, 1e-300)))
+    phase_free = min(1.0, state.difference_norm(reference, overlap / tnorm_sq))
+    known = eps is not None and eps_t is not None
+    if up_to_global_phase:
+        distance = phase_free
+        bound = None if not known else (eps + max(1.0, norm) * eps_t / (1.0 - eps_t) if eps_t < 1.0 else 2.0)
+    else:
+        distance = state.difference_norm(reference, 1.0 / tnorm)
+        bound = None if not known else eps + 2.0 * eps_t
+    session.evidence(atol=atol, distance=distance, error_bound=bound)
+    details["distance_error_bound"] = bound
+    phase = float(np.angle(overlap)) if abs(overlap) > 1e-12 else None
+    if phase is not None:
+        details["global_phase_radians"] = phase
+    metrics["fidelity"] = fidelity
+    metrics["trace_distance"] = phase_free
+    if distance <= atol:
+        return CheckResult(
+            TOOL,
+            "pass",
+            f"The circuit's state matches the target (fidelity {fmt(fidelity)}; {approx}).",
+            metrics=metrics,
+            findings=info,
+            details=details,
+        )
+    findings = [
+        Finding(
+            "QA101",
+            f"State does not match the target (fidelity {fmt(fidelity)}, distance {fmt(distance)}).",
+            hint="Amplitudes of circuits this large are not listed; check a smaller instance of the same "
+            "construction for the full diagnosis.",
+            data={"compared": "statevector", "distance": distance, "error_bound": bound},
+        )
+    ]
+    if not up_to_global_phase and phase_free <= atol and phase is not None:
+        findings.append(
+            Finding(
+                "QA104",
+                f"The state equals the target up to a global phase of {fmt(phase)} rad.",
+                hint="A global phase is not physically observable. Pass up_to_global_phase=True to ignore it, "
+                "or fix the phase (e.g. circuit.global_phase).",
+                data={"global_phase_radians": phase},
+            )
+        )
+    summary = f"The circuit's state does not match the target (fidelity {fmt(fidelity)}; {approx})"
+    summary += f"; likely cause: {findings[1].message}" if len(findings) > 1 else "."
+    return CheckResult(TOOL, "fail", summary, metrics=metrics, findings=findings + info, details=details)
+
+
 # --------------------------------------------------------------------------- stabilizer path
 
 #: Parameter-free gates that are Clifford gates exactly.
 _EXACT_CLIFFORD_GATES = frozenset(
     {"id", "x", "y", "z", "h", "s", "sdg", "sx", "sxdg", "cx", "cy", "cz", "swap", "iswap", "ecr", "dcx"}
-)
+)  # (the stabilizer engine keeps its own copy: qassert.engines.stabilizer.EXACT_CLIFFORD_GATES)
 #: Gates up to this width are compared with their Clifford as dense matrices.
 _MAX_CLIFFORD_MATRIX_QUBITS = 6
 
@@ -1001,13 +1475,17 @@ def _clifford_deviation(operation: Any, cache: dict[Any, float | None]) -> float
     """
     name = operation.name
     params = list(getattr(operation, "params", []) or [])
-    if name in _EXACT_CLIFFORD_GATES and not params:
+    # Only a Qiskit standard gate is known by its name. A user-defined gate that is merely called
+    # "s" is simulated by qiskit as S; its own matrix is compared with that below, every time.
+    standard = _sim.is_standard_gate(operation)
+    if standard and name in _EXACT_CLIFFORD_GATES and not params:
         return 0.0
     key: Any = None
-    try:
-        key = (name, operation.num_qubits, tuple(float(p) for p in params))
-    except (TypeError, ValueError):
-        key = None
+    if standard:
+        try:
+            key = (name, operation.num_qubits, tuple(float(p) for p in params))
+        except (TypeError, ValueError):
+            key = None
     if key is not None and key in cache:
         return cache[key]
     result: float | None
@@ -1064,10 +1542,12 @@ def _stabilizer_check(
     details: dict[str, Any],
     info: list[Finding],
     apply_layout: bool = True,
+    engine: Any = None,
 ) -> CheckResult:
-    """Exact check for Clifford circuits wider than the statevector limit.
+    """Exact check for Clifford circuits, used when no dense statevector fits (or on request).
 
     ``prepared`` has ``logical`` compared-from qubits followed by transpiler ancillas (if any).
+    ``engine`` provides ``stabilizer_state``; None means that no engine supports the circuit.
     """
     n = prepared.num_qubits
     k = len(sel)
@@ -1075,6 +1555,8 @@ def _stabilizer_check(
     if "layout" in details and details["layout"]["applied"]:
         metrics["num_qubits_physical"] = details["layout"]["physical_qubits"]
     details["method"] = "stabilizer"
+    #: wider than any dense simulation (the only case before engines could be chosen by hand)
+    wide = n > MAX_STATEVECTOR_QUBITS
 
     def inconclusive(message: str, hint: str | None = None) -> CheckResult:
         return CheckResult(
@@ -1088,8 +1570,16 @@ def _stabilizer_check(
         )
 
     try:
-        actual = StabilizerState(_sim.build_circuit(prepared))
-    except Exception:  # noqa: BLE001 - qiskit raises QiskitError for non-Clifford gates
+        if engine is None:
+            raise _engines.EngineUnsupported("no engine supports this circuit")
+        actual = engine.stabilizer_state(prepared)
+    except _engines.EngineUnsupported:
+        if not wide:
+            return inconclusive(
+                "No engine can simulate this circuit: it is not a Clifford circuit and no dense simulation of "
+                f"its {n} qubits is available.",
+                hint="Use engine='auto', or check a smaller instance of the same construction.",
+            )
         return inconclusive(
             f"The circuit has {n} qubits (more than {MAX_STATEVECTOR_QUBITS}) and is not a Clifford circuit, "
             "so it cannot be simulated exactly.",
@@ -1102,6 +1592,12 @@ def _stabilizer_check(
 
     def not_exactly_clifford(what: str, deviation: float | None) -> CheckResult:
         size = "" if deviation is None else f" (total deviation about {deviation:.3g}, atol is {atol:g})"
+        if not wide:
+            return inconclusive(
+                f"{what} contains gates that are only approximately Clifford{size}, so the stabilizer engine "
+                "cannot check it exactly.",
+                hint="Use exact multiples of pi/2 for rotation angles, or engine='auto' (dense simulation).",
+            )
         return inconclusive(
             f"{what} has {n} qubits (more than {MAX_STATEVECTOR_QUBITS}) and contains gates that are only "
             f"approximately Clifford{size}, so it cannot be checked exactly.",
@@ -1228,6 +1724,12 @@ def _stabilizer_check(
         target_circuit = _sim.build_circuit(tprep)
         details["target"] = "output state of the target circuit"
     else:
+        if not wide:
+            return inconclusive(
+                "The stabilizer engine can only compare stabilizer targets, not a statevector.",
+                hint="Give the target as a Clifford circuit, a named stabilizer state (zero, one, plus, minus, "
+                "bell, ghz) or a {bitstring: probability} dict, or use engine='auto' (dense simulation).",
+            )
         return inconclusive(
             f"The circuit has {n} qubits; above {MAX_STATEVECTOR_QUBITS} qubits only stabilizer targets "
             "can be compared.",
@@ -1239,6 +1741,11 @@ def _stabilizer_check(
             raise ValueError("not a stabilizer state")
         target_state = StabilizerState(target_circuit)
     except Exception:  # noqa: BLE001
+        if not wide:
+            return inconclusive(
+                "The target is not a stabilizer state, so the stabilizer engine cannot compare it.",
+                hint="Use engine='auto' (dense simulation).",
+            )
         return inconclusive(
             "The target is not a stabilizer state, so it cannot be compared exactly at this size.",
             hint=f"Check a smaller instance (<= {MAX_STATEVECTOR_QUBITS} qubits).",

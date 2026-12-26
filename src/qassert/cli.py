@@ -15,6 +15,10 @@ from qassert.result import CODES, CheckResult, input_error
 
 EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2, "error": 3}
 
+ENGINE_HELP = ("engine that does the work: auto (default: the strongest guarantee that supports the input), "
+               "cross-check (two independent engines must agree), or an engine name; `qassert engines` lists "
+               "them with their guarantees (proven, formal, exact, bounded, heuristic)")
+
 
 def _int_list(text: str) -> list[int]:
     try:
@@ -48,6 +52,19 @@ def _positive_float(text: str) -> float:
     if not v > 0 or v == float("inf"):
         raise argparse.ArgumentTypeError("must be a positive number of seconds")
     return v
+
+
+def _engine_name(text: str) -> str:
+    """``--engine`` value: 'auto', 'cross-check' or the name of a usable engine (registry is read lazily)."""
+    from qassert.engines import registry
+
+    names = registry.names()
+    if text in ("auto", "cross-check") or text in names:
+        return text
+    choices = ", ".join(["auto", "cross-check"] + names)
+    failed = [f for f in registry.available(details=True) if f.get("status") == "error" and f.get("name") == text]
+    extra = f" (an engine of that name failed to load: {failed[0].get('error')})" if failed else ""
+    raise argparse.ArgumentTypeError(f"invalid choice: {text!r}{extra} (choose from {choices})")
 
 
 def _read_arg(value: str) -> str:
@@ -100,6 +117,7 @@ def _cmd_state(args) -> CheckResult:
         _optional("assert_state", "--no-apply-layout", "apply_layout", False if args.no_apply_layout else None, kw)
         _optional("assert_state", "--clbits", "clbits", args.clbits, kw)
         _optional("assert_state", "--average-outcomes", "per_outcome", False if args.average_outcomes else None, kw)
+        _optional("assert_state", "--engine", "engine", args.engine, kw)
         return _check("assert_state", args, circ, target, atol=args.atol,
                       up_to_global_phase=not args.exact_phase, qubits=args.qubits, **kw)
     return _call("assert_state", run)
@@ -112,6 +130,7 @@ def _cmd_trace(args) -> CheckResult:
         kw: dict[str, Any] = {}
         _optional("trace", "--no-apply-layout", "apply_layout", False if args.no_apply_layout else None, kw)
         _optional("trace", "--max-branches", "max_branches", args.max_branches, kw)
+        _optional("trace", "--engine", "engine", args.engine, kw)
         return _check("trace", args, load_circuit(_read_arg(args.circuit)), max_qubits=args.max_qubits,
                       top_k=args.top_k, **kw)
     return _call("trace", run)
@@ -130,6 +149,7 @@ def _cmd_equiv(args) -> CheckResult:
         _optional("equiv", "--input-qubits", "input_qubits", args.input_qubits, kw)
         _optional("equiv", "--output-qubits", "output_qubits", args.output_qubits, kw)
         _optional("equiv", "--output-clbits", "output_clbits", args.output_clbits, kw)
+        _optional("equiv", "--engine", "engine", args.engine, kw)
         return _check("equiv", args, a, b, up_to_global_phase=not args.exact_phase, method=args.method, **kw)
     return _call("equiv", run)
 
@@ -164,6 +184,22 @@ def _cmd_backends(args) -> CheckResult:
         return CheckResult("backends", "pass", f"{len(names)} backend names available", confidence="exact",
                            details={"backends": names, "default": DEFAULT_BACKEND})
     return _call("backends", run)
+
+
+def _cmd_engines(args) -> CheckResult:
+    def run():
+        from qassert.engines import registry
+
+        entries = registry.available(details=True)
+        usable = [e["name"] for e in entries if e.get("status") == "ok"]
+        failed = [e for e in entries if e.get("status") != "ok"]
+        summary = f"{len(usable)} engines available ({', '.join(usable)})"
+        if failed:
+            summary += f"; {len(failed)} could not be loaded ({', '.join(str(e.get('name')) for e in failed)})"
+        return CheckResult("engines", "pass", summary, confidence="exact",
+                           details={"engines": entries, "modes": ["auto", "cross-check"],
+                                    "guarantees": ["proven", "formal", "exact", "bounded", "heuristic"]})
+    return _call("engines", run)
 
 
 def _cmd_codes(args) -> CheckResult:
@@ -221,6 +257,18 @@ def render_text(result: CheckResult) -> str:
         lines.extend(f"  {n}" for n in det["backends"])
     elif result.tool == "codes":
         lines.extend(f"  {k}  {v}" for k, v in det["codes"].items())
+    elif result.tool == "engines" and isinstance(det.get("engines"), list):
+        for entry in det["engines"]:
+            if entry.get("status") != "ok":
+                lines.append(f"  {entry.get('name')}  unavailable ({entry.get('source')}): {entry.get('error')}")
+                continue
+            lines.append(f"  {entry['name']}  {entry.get('implementation')} {entry.get('version')}  "
+                         f"[{entry.get('source')}]")
+            for cap in entry.get("capabilities", []):
+                limit = cap.get("max_qubits")
+                lines.append(f"      {cap['operation']}: {cap['guarantee']}, gate set {cap['gate_set']}, "
+                             f"max qubits {'none' if limit is None else limit}"
+                             + (f" (auto from {cap['auto_min_qubits']})" if cap.get("auto_min_qubits") else ""))
     return "\n".join(lines)
 
 
@@ -276,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--average-outcomes", action="store_true",
                    help="for a dynamic circuit, only require the state averaged over the measurement "
                         "outcomes to match (default: every outcome must match)")
+    s.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
     s.set_defaults(func=_cmd_state)
 
     t = sub.add_parser("trace", parents=[common, timed], help="step-by-step state after each gate")
@@ -286,6 +335,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="for a transpiled circuit, report its own (physical) qubits instead of undoing its layout")
     t.add_argument("--max-branches", type=_nonneg_int, default=None,
                    help="dynamic circuits: measurement branches listed per step (default 8)")
+    t.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
     t.set_defaults(func=_cmd_trace)
 
     e = sub.add_parser("equiv", parents=[common, timed],
@@ -307,6 +357,7 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--output-clbits", type=_int_list_or_none, default=None,
                    help="instrument comparison: classical bits whose value is compared ('none': ignore the "
                         "classical bits). Default: all")
+    e.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
     e.set_defaults(func=_cmd_equiv)
 
     c = sub.add_parser("cost", parents=[common, timed], help="gate counts and depth before/after transpiling")
@@ -322,6 +373,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     b = sub.add_parser("backends", parents=[common], help="list backend names accepted by `cost`")
     b.set_defaults(func=_cmd_backends)
+    g = sub.add_parser("engines", parents=[common],
+                       help="list simulation / verification engines with their operations, guarantees and "
+                            "availability")
+    g.set_defaults(func=_cmd_engines)
     k = sub.add_parser("codes", parents=[common], help="list finding codes")
     k.set_defaults(func=_cmd_codes)
     return p

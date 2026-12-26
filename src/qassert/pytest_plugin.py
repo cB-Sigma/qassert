@@ -17,6 +17,12 @@ Time limits: every helper takes ``timeout=`` (seconds; None = no limit). The
 default comes from the ``qassert_timeout`` ini option or ``--qassert-timeout``
 (none if unset). A check that runs longer is stopped and is "inconclusive"
 (QA903), which fails the assertion unless ``allow_inconclusive=True``.
+
+Engines: ``assert_state_ok``, ``assert_equiv_ok`` and the fixture's ``state``,
+``equiv`` and ``trace`` take ``engine=`` ("auto", "cross-check" or an engine
+name, see ``qassert.engines.available()``); it is passed on to the check, also
+into the worker process that enforces a timeout. A "bounded" pass (e.g. from the
+``mps`` engine) counts as a pass: its error bound has already been accounted for.
 """
 
 from __future__ import annotations
@@ -114,6 +120,12 @@ def _run(name: str, timeout: Any, *args: Any, **kw: Any):
     return run_check(name, *args, timeout=_timeout(timeout), timeout_source=_TIMEOUT_SOURCE, **kw)
 
 
+def _with_engine(kw: dict[str, Any], engine: Any) -> dict[str, Any]:
+    if engine is not None:
+        kw["engine"] = engine
+    return kw
+
+
 def _target(target: Any, circ: Any, kw: dict[str, Any]):
     from qassert.io import load_target_for
 
@@ -123,7 +135,7 @@ def _target(target: Any, circ: Any, kw: dict[str, Any]):
 # ------------------------------------------------------------------ helpers
 
 def assert_state_ok(circuit: Any, target: Any, *, allow_inconclusive: bool = False, timeout: Any = _UNSET,
-                    **kw: Any):
+                    engine: str | None = None, **kw: Any):
     """Assert ``circuit`` prepares ``target`` (see qassert.core.states.assert_state).
 
     ``circuit`` / ``target`` may be anything qassert.io accepts (QuantumCircuit,
@@ -131,11 +143,13 @@ def assert_state_ok(circuit: Any, target: Any, *, allow_inconclusive: bool = Fal
     CheckResult on pass; raises AssertionError with the diagnosis otherwise
     ("inconclusive" counts as failure unless ``allow_inconclusive=True``).
     ``timeout`` (seconds, None = no limit) defaults to ``DEFAULT_TIMEOUT``; a check
-    that exceeds it is inconclusive (QA903).
+    that exceeds it is inconclusive (QA903). ``engine`` (default: the check's
+    own default, "auto") chooses the engine.
     """
     __tracebackhide__ = True
     from qassert.io import QAssertInputError
 
+    _with_engine(kw, engine)
     try:
         circ = _load_circuit(circuit)
         tgt = _target(target, circ, kw)
@@ -144,15 +158,17 @@ def assert_state_ok(circuit: Any, target: Any, *, allow_inconclusive: bool = Fal
     return _check(_run("assert_state", timeout, circ, tgt, **kw), allow_inconclusive)
 
 
-def assert_equiv_ok(a: Any, b: Any, *, allow_inconclusive: bool = False, timeout: Any = _UNSET, **kw: Any):
+def assert_equiv_ok(a: Any, b: Any, *, allow_inconclusive: bool = False, timeout: Any = _UNSET,
+                    engine: str | None = None, **kw: Any):
     """Assert circuits ``a`` and ``b`` are equivalent (see qassert.core.equiv.equiv).
 
     ``timeout`` is the wall-clock limit (QCEC gets slightly less); pass
-    ``qcec_timeout=`` to set QCEC's own limit separately.
+    ``qcec_timeout=`` to set QCEC's own limit separately. ``engine`` chooses the engine.
     """
     __tracebackhide__ = True
     from qassert.io import QAssertInputError
 
+    _with_engine(kw, engine)
     try:
         ca, cb = _load_circuit(a), _load_circuit(b)
     except QAssertInputError as exc:
@@ -180,19 +196,22 @@ class QAssertHelpers:
     assert_cost_ok = staticmethod(assert_cost_ok)
 
     @staticmethod
-    def state(circuit: Any, target: Any, *, timeout: Any = _UNSET, **kw: Any):
+    def state(circuit: Any, target: Any, *, timeout: Any = _UNSET, engine: str | None = None, **kw: Any):
         """Run assert_state without asserting; returns the CheckResult."""
+        _with_engine(kw, engine)
         circ = _load_circuit(circuit)
         return _run("assert_state", timeout, circ, _target(target, circ, kw), **kw)
 
     @staticmethod
-    def equiv(a: Any, b: Any, *, timeout: Any = _UNSET, **kw: Any):
+    def equiv(a: Any, b: Any, *, timeout: Any = _UNSET, engine: str | None = None, **kw: Any):
         """Run equiv without asserting; returns the CheckResult."""
+        _with_engine(kw, engine)
         return _run("equiv", timeout, _load_circuit(a), _load_circuit(b), **kw)
 
     @staticmethod
-    def trace(circuit: Any, *, timeout: Any = _UNSET, **kw: Any):
+    def trace(circuit: Any, *, timeout: Any = _UNSET, engine: str | None = None, **kw: Any):
         """Run trace; returns the CheckResult."""
+        _with_engine(kw, engine)
         return _run("trace", timeout, _load_circuit(circuit), **kw)
 
     @staticmethod

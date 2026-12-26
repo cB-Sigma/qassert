@@ -39,6 +39,38 @@ jobs:
       - name: Test
         run: python -m pytest -q -ra
 
+  engines:
+    # The base matrix above runs without optional extras (so the no-extras path stays tested: the
+    # `aer` adapter is then unavailable and the adapter tests that need it are skipped). This job
+    # installs the extras and runs the engine tests with every adapter available.
+    name: engine adapters (extras, ${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install with extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,aer]"
+      - name: Show versions
+        run: python -m pip list | grep -i -E "qiskit|qcec|numpy|mcp|pytest"
+      - name: Engines available
+        run: qassert engines --format text
+      - name: Engine tests
+        run: python -m pytest -q -ra tests/test_engine_adapters.py tests/test_engines.py
+      - name: Whole suite with the extras installed
+        run: python -m pytest -q -ra --ignore=benchmarks
+
   build:
     name: build and twine check
     runs-on: ubuntu-latest

@@ -24,6 +24,8 @@ from qiskit.quantum_info import Operator
 
 #: Largest width simulated as a dense statevector.
 MAX_STATEVECTOR_QUBITS = 24
+#: Largest width for which a full dense unitary matrix is built.
+MAX_UNITARY_QUBITS = 12
 #: Gates wider than this are never turned into a dense matrix (only expanded via their definition).
 MAX_DENSE_GATE_QUBITS = 12
 #: Gates up to this width get their matrix from ``Operator`` directly.
@@ -202,14 +204,16 @@ def hides_nonunitary(prepared: Prepared) -> bool:
     classical bits or control flow (e.g. a custom instruction wrapping a reset)."""
     from qiskit.circuit import Gate
 
-    seen: dict[int, bool] = {}
+    # keyed by id(); the entry keeps the operation alive so that its id is not reused by another
+    # (the operations of a definition are temporaries)
+    seen: dict[int, tuple[Any, bool]] = {}
 
     def check(operation: Any, depth: int) -> bool:
         if isinstance(operation, Gate) or depth > 64:
             return False
         key = id(operation)
         if key in seen:
-            return seen[key]
+            return seen[key][1]
         definition = getattr(operation, "definition", None)
         found = False
         if isinstance(definition, QuantumCircuit):
@@ -218,10 +222,89 @@ def hides_nonunitary(prepared: Prepared) -> bool:
                 if sub.clbits or op.name in ("measure", "reset") or isinstance(op, ControlFlowOp) or check(op, depth + 1):
                     found = True
                     break
-        seen[key] = found
+        seen[key] = (operation, found)
         return found
 
     return any(check(op.operation, 0) for op in prepared.ops)
+
+
+#: Gate names that tools which dispatch on the *name* of an operation (qiskit's Clifford and
+#: StabilizerState, the MQT circuit importer) know without being Qiskit standard-gate names, and
+#: the library class that legitimately carries each (None: no current Qiskit class does).
+_NAME_ALIASES: dict[str, str | None] = {
+    "i": None, "iden": None, "sinv": None, "v": None, "w": None, "cnot": None, "prx": None,
+    "mcrx": None, "mcry": None, "mcrz": None,
+    "mcx": "MCXGate", "mcx_gray": "MCXGrayCode", "mcx_recursive": "MCXRecursive", "mcx_vchain": "MCXVChain",
+    "mcphase": "MCPhaseGate",
+}
+_standard_classes: dict[str, Any] | None = None
+
+
+def _known_gate_names() -> dict[str, Any]:
+    """``{name: class}`` of every gate name that is taken at its word somewhere (class None: by nobody)."""
+    global _standard_classes
+    if _standard_classes is None:
+        import qiskit.circuit.library as library
+        from qiskit.circuit.library import get_standard_gate_name_mapping
+
+        table: dict[str, Any] = {name: gate.base_class for name, gate in get_standard_gate_name_mapping().items()}
+        for name, cls in _NAME_ALIASES.items():
+            table.setdefault(name, None if cls is None else getattr(library, cls, None))
+        _standard_classes = table
+    return _standard_classes
+
+
+def is_standard_gate(operation: Any) -> bool:
+    """True when ``operation`` is the Qiskit standard gate its name says it is (same class).
+
+    A user-defined gate that is merely *called* ``s`` or ``cx`` is not: anything that identifies
+    gates by name (qiskit's Clifford, the MQT importer) would silently replace it by the standard
+    gate of that name.
+    """
+    expected = _known_gate_names().get(getattr(operation, "name", None))
+    return expected is not None and getattr(operation, "base_class", type(operation)) is expected
+
+
+def impersonated_gate(prepared: Prepared) -> str | None:
+    """Name of an operation that carries the name of a standard gate without being that gate, or None.
+
+    Looks inside the definitions of user-defined operations too (tools that go by the name expand
+    those). A circuit for which this is not None must not be given to such a tool.
+    """
+    from qiskit.circuit import AnnotatedOperation, ControlledGate, Gate, Instruction
+
+    generic = (Gate, Instruction, ControlledGate, AnnotatedOperation)
+    known = _known_gate_names()
+    seen: dict[int, tuple[Any, str | None]] = {}  # the entry keeps the operation alive (see hides_nonunitary)
+
+    def check(operation: Any, depth: int) -> str | None:
+        name = getattr(operation, "name", None)
+        if name in known:
+            return None if is_standard_gate(operation) else str(name)
+        cls = type(operation)
+        if (cls not in generic and str(getattr(cls, "__module__", "")).startswith("qiskit.")) or depth > 64:
+            return None  # a library operation under its own name: its definition is the library's
+        key = id(operation)
+        if key in seen:
+            return seen[key][1]
+        found: str | None = None
+        try:
+            definition = getattr(operation, "definition", None)
+        except Exception:  # noqa: BLE001 - no definition: nothing to expand
+            definition = None
+        if isinstance(definition, QuantumCircuit):
+            for sub in definition.data:
+                found = check(sub.operation, depth + 1)
+                if found is not None:
+                    break
+        seen[key] = (operation, found)
+        return found
+
+    for op in prepared.ops:
+        found = check(op.operation, 0)
+        if found is not None:
+            return found
+    return None
 
 
 def op_matrix(operation: Any) -> np.ndarray | None:

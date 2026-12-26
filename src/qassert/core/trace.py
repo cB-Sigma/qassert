@@ -26,6 +26,9 @@ from qiskit import QuantumCircuit
 from qassert.core import _dynamic as _dyn
 from qassert.core import _sim
 from qassert.core._sim import BIT_ORDER_NOTE, CircuitInputError
+from qassert.engines import base as _engines
+from qassert.engines import session as _session
+from qassert.engines.select import Strategy
 from qassert.result import CheckResult, Finding, input_error
 
 TOOL = "trace"
@@ -118,6 +121,7 @@ def trace(
     top_k: int = 4,
     apply_layout: bool = True,
     max_branches: int = 8,
+    engine: str = "auto",
 ) -> CheckResult:
     """Record the exact state after each instruction of ``circuit``.
 
@@ -140,7 +144,31 @@ def trace(
     ``top_states`` (probabilities only) and ``qubit_marginals``. One step is one
     top-level instruction; a control-flow block is a single step. The trace
     stops early (QA301) only at a construct the simulator does not support.
+
+    ``engine`` is ``"auto"`` (default), an engine name (``"statevector"`` for
+    unitary circuits, ``"branch"`` for dynamic ones; "error" with QA906 when it
+    cannot handle the circuit) or ``"cross-check"``. See :mod:`qassert.engines`.
     """
+    return _session.run(
+        TOOL,
+        engine,
+        lambda session: _trace(
+            circuit, max_qubits=max_qubits, top_k=top_k, apply_layout=apply_layout, max_branches=max_branches,
+            session=session,
+        ),
+    )
+
+
+def _trace(
+    circuit: QuantumCircuit,
+    *,
+    max_qubits: int,
+    top_k: int,
+    apply_layout: bool,
+    max_branches: int,
+    session: _session.Session,
+) -> CheckResult:
+    """The check behind :func:`trace`; ``session`` selects the engine."""
     if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1:
         return input_error(TOOL, f"top_k must be a positive integer, got {top_k!r}")
     if isinstance(max_qubits, bool) or not isinstance(max_qubits, int) or max_qubits < 1:
@@ -152,7 +180,7 @@ def trace(
         if prepared.num_qubits == 0:
             return input_error(TOOL, "circuit has no qubits")
         if prepared.unsupported is not None:
-            return _dynamic_trace(circuit, max_qubits, top_k, apply_layout, max_branches)
+            return _dynamic_trace(circuit, max_qubits, top_k, apply_layout, max_branches, session)
         has_layout = getattr(circuit, "layout", None) is not None
         undo = has_layout and bool(apply_layout)
         if undo:
@@ -180,6 +208,9 @@ def trace(
         n = len(active)
     if n > limit:
         return _too_many(n, limit)
+    choice = session.select([Strategy(_engines.TRAJECTORY, (prepared,))])
+    if choice is None:
+        return _too_many(n, limit)
 
     with_pairs = n <= MAX_PAIR_QUBITS
     notes = _notes(n, total, with_pairs, circuit, undo, logical)
@@ -188,12 +219,16 @@ def trace(
     state[0] = 1.0
     steps: list[dict[str, Any]] = []
     pending_layout: list[int] = []
-    for op in prepared.ops:
-        result = _sim.apply_operation(state, op.operation, op.qubits, n)
-        if result is None:
+    trajectory = iter(choice.engine.trajectory(prepared))
+    while True:
+        try:
+            op, state = next(trajectory)
+        except StopIteration:
+            break
+        except _engines.EngineUnsupported:
             # e.g. a composite instruction that resets or measures inside
-            return _dynamic_trace(circuit, max_qubits, top_k, apply_layout, max_branches)
-        state = result
+            return _dynamic_trace(circuit, max_qubits, top_k, apply_layout, max_branches, session)
+        state, _bound = _engines.unwrap(state)
         if op.index < 0:  # SWAPs appended by to_virtual_order: reported as one step below
             pending_layout.extend(q for q in op.qubits if q not in pending_layout)
             continue
@@ -319,7 +354,7 @@ def _mixed_snapshot(states: list[np.ndarray], n: int, top_k: int, density: bool)
 
 
 def _dynamic_trace(
-    circuit: QuantumCircuit, max_qubits: int, top_k: int, apply_layout: bool, max_branches: int
+    circuit: QuantumCircuit, max_qubits: int, top_k: int, apply_layout: bool, max_branches: int, session: Any
 ) -> CheckResult:
     try:
         plan = _dyn.plan_wires(circuit, apply_layout)
@@ -339,6 +374,9 @@ def _dynamic_trace(
             keep = sorted(plan.busy) or [0]
     n = len(keep)
     if n > limit:
+        return _too_many(n, limit)
+    choice = session.select([Strategy(_engines.DYNAMIC, (circuit,), num_qubits=n)])
+    if choice is None:
         return _too_many(n, limit)
     qubit_map, perm = plan.compress(keep)
     finals = _dyn.trailing_measurements(circuit)
@@ -407,7 +445,7 @@ def _dynamic_trace(
     problem: str | None = None
     ensemble = None
     try:
-        ensemble = _dyn.simulate(
+        ensemble = choice.engine.simulate_dynamic(
             circuit,
             qubit_map=qubit_map,
             num_wires=n,

@@ -27,23 +27,36 @@ BIT_ORDER = (
     "So for 2 qubits the amplitude order is |00>, |01>, |10>, |11> where '01' means qubit 0 = 1."
 )
 
-VERDICTS = (
-    "Verdicts: 'pass' = the property holds (confidence 'exact' = exact simulation, 'formal' = "
-    "formal verification); 'fail' = it does not hold, read `findings` for the diagnosis and the "
-    "`hint` fields for the likely fix; 'inconclusive' = the checker could not decide (too large, QA902; "
-    "timed out, QA903; a loop that does not terminate, QA905): do not treat as pass, shrink the circuit, raise `timeout` or try another "
-    "method; 'error' = your input was invalid (finding QA904/QA901): fix the input, not the circuit."
+CONFIDENCE = (
+    "`confidence` says what backs a pass or fail: 'proven' = exact arithmetic; 'formal' = a decision "
+    "procedure (MQT QCEC); 'exact' = exact simulation in floating point; 'bounded' = approximate simulation "
+    "(e.g. matrix-product states) with a rigorous error bound that was taken into account (a pass needs "
+    "distance + bound <= atol, a fail distance - bound > atol; details.engine.error_bound); 'heuristic' = "
+    "no guarantee (never a pass or fail); 'none' = nothing was decided. details.engine names the engine "
+    "that ran."
 )
 
-INSTRUCTIONS = f"""qassert: deterministic checks for quantum circuits. No AI calls: results are exact
-simulation or formal verification, and the same input gives the same output.
+VERDICTS = (
+    "Verdicts: 'pass' = the property holds (see `confidence` for how it was established); "
+    "'fail' = it does not hold, read `findings` for the diagnosis and the "
+    "`hint` fields for the likely fix; 'inconclusive' = the checker could not decide (too large, QA902; "
+    "timed out, QA903; a loop that does not terminate, QA905): do not treat as pass, shrink the circuit, raise `timeout` or try another "
+    "method; 'error' = your input was invalid (finding QA904/QA901): fix the input, not the circuit. "
+    + CONFIDENCE
+)
+
+INSTRUCTIONS = f"""qassert: deterministic checks for quantum circuits. No AI calls: results come from exact
+simulation, formal verification or approximate simulation with a rigorous error bound, and the same
+input gives the same output.
 
 Use it to verify quantum code you write before claiming it works:
 - assert_state: does this circuit prepare the state I intended?
 - check_equivalence: does my rewritten/optimised/transpiled circuit still do the same thing?
 - trace_circuit: show the state after every gate, to find where a circuit goes wrong.
 - circuit_cost: gate counts and depth after transpiling to a hardware-like target.
-- qassert_info: finding codes and conventions.
+- qassert_info: finding codes, conventions and the available engines.
+Check tools take an optional `engine`: 'auto' (default), 'cross-check' (two independent engines must
+agree) or an engine name listed by qassert_info.
 
 Circuits are passed as OpenQASM 2 or 3 program text. From Qiskit: `qiskit.qasm3.dumps(qc)` or
 `qiskit.qasm2.dumps(qc)`. Only "qelib1.inc" (OpenQASM 2) and "stdgates.inc" (OpenQASM 3) may be included.
@@ -78,6 +91,13 @@ Timeout = Annotated[float | None, Field(description=(
     "Wall-clock limit in seconds for this call (default 60, or the server's QASSERT_MCP_TIMEOUT). If the "
     "check takes longer it is stopped and the verdict is 'inconclusive' with finding QA903: not a pass. "
     "Raise it for large circuits (exact checks cost ~2x per extra qubit, about a minute at 22 qubits)."))]
+
+EngineSpec = Annotated[str | None, Field(description=(
+    "Engine that does the simulation or verification. Omit (or 'auto') to let qassert choose the strongest "
+    "guarantee that supports the input; 'cross-check' runs two independent engines and fails with QA907 if "
+    "they disagree; or an engine name from qassert_info's `engines` (e.g. 'statevector', 'stabilizer', 'qcec', "
+    "'branch', and when installed on the server 'aer', 'mps'). An engine that cannot handle the input gives "
+    "verdict 'error' with QA906, an unknown name QA904."))]
 
 TargetSpec = Annotated[Union[str, list[Any], dict[str, float]], Field(description=(
     "Target state. One of: (1) a named state: 'bell' (|00>+|11>)/sqrt2, 'ghz', 'w', 'plus' (|+>^n), "
@@ -164,6 +184,7 @@ def assert_state(
         "the end of the circuit (final measurements included, like counts). clbits[0] is the rightmost "
         "character of a key. For a dynamic circuit a dict target without `qubits` already means all "
         "classical bits."))] = None,
+    engine: EngineSpec = None,
     timeout: Timeout = None,
 ) -> dict[str, Any]:
     def run():
@@ -176,6 +197,7 @@ def assert_state(
         _optional("assert_state", "apply_layout", apply_layout, kw)
         _optional("assert_state", "per_outcome", per_outcome, kw)
         _optional("assert_state", "clbits", clbits, kw)
+        _optional("assert_state", "engine", engine, kw)
         return _run("assert_state", timeout, circ, tgt, atol=atol, up_to_global_phase=up_to_global_phase,
                     qubits=qubits, **kw)
     return _guard("assert_state", run)
@@ -192,12 +214,14 @@ def trace_circuit(
     max_branches: Annotated[int | None, Field(description=(
         "Dynamic circuits: how many measurement branches to list per step (default 8, most probable "
         "first)."))] = None,
+    engine: EngineSpec = None,
     timeout: Timeout = None,
 ) -> dict[str, Any]:
     def run():
         kw: dict[str, Any] = {}
         _optional("trace", "apply_layout", apply_layout, kw)
         _optional("trace", "max_branches", max_branches, kw)
+        _optional("trace", "engine", engine, kw)
         return _run("trace", timeout, _circ(circuit), max_qubits=max_qubits, top_k=top_k, **kw)
     return _guard("trace", run)
 
@@ -222,6 +246,7 @@ def check_equivalence(
     output_clbits: Annotated[list[int] | None, Field(description=(
         "Instrument comparison: the classical bits whose final value is compared; the others are ignored. "
         "Default: all. [] compares the quantum channel only (e.g. teleportation vs. a swap)."))] = None,
+    engine: EngineSpec = None,
     timeout: Annotated[float | None, Field(description=(
         "Wall-clock limit in seconds (default 60, or the server's QASSERT_MCP_TIMEOUT); QCEC gets "
         "slightly less. Past it the verdict is 'inconclusive' (QA903): not a pass."))] = None,
@@ -237,6 +262,7 @@ def check_equivalence(
         _optional("equiv", "input_qubits", input_qubits, kw)
         _optional("equiv", "output_qubits", output_qubits, kw)
         _optional("equiv", "output_clbits", output_clbits, kw)
+        _optional("equiv", "engine", engine, kw)
         return _run("equiv", timeout, _circ(circuit_a, "circuit_a"), _circ(circuit_b, "circuit_b"),
                     up_to_global_phase=up_to_global_phase, method=method, **kw)
     return _guard("equiv", run)
@@ -268,6 +294,15 @@ def circuit_cost(
     return _guard("cost", run)
 
 
+def _engines() -> list[dict[str, Any]]:
+    try:
+        from qassert.engines import registry
+
+        return registry.available(details=True)
+    except Exception as exc:  # pragma: no cover - never break qassert_info
+        return [{"name": None, "status": "error", "error": f"{type(exc).__name__}: {exc}"}]
+
+
 def qassert_info() -> dict[str, Any]:
     backends: list[str] = []
     try:
@@ -283,10 +318,25 @@ def qassert_info() -> dict[str, Any]:
         "uses_ai": False,
         "bit_ordering": BIT_ORDER,
         "verdicts": {
-            "pass": "Property holds. confidence 'exact' (simulation) or 'formal' (QCEC proof).",
+            "pass": "Property holds. `confidence` says how: 'proven', 'formal' (QCEC proof), 'exact' (exact "
+                    "simulation) or 'bounded' (approximate simulation whose error bound was accounted for).",
             "fail": "Property does not hold. Read findings (code, message, hint, data) and fix the circuit.",
             "inconclusive": "Checker could not decide (too large / timeout). Not a pass. Shrink or retry.",
             "error": "Input invalid or unsupported (QA904/QA901). Fix the input.",
+        },
+        "confidence": {
+            "proven": "exact arithmetic, no floating point",
+            "formal": "a decision procedure (MQT QCEC equivalent / not equivalent)",
+            "exact": "an exact algorithm in floating point (dense or stabilizer simulation, Qiskit Aer)",
+            "bounded": "an approximation with a rigorous error bound (matrix-product states): a pass needs "
+                       "distance + error_bound <= atol, a fail distance - error_bound > atol, else inconclusive",
+            "heuristic": "no guarantee: never a pass or fail",
+            "none": "nothing was decided (inconclusive, error)",
+        },
+        "engines": _engines(),
+        "engine_modes": {
+            "auto": "default: the first strategy some engine supports, strongest guarantee first",
+            "cross-check": "two independent engines; disagreement is verdict 'error' with QA907",
         },
         "finding_codes": dict(CODES),
         "result_shape": ["tool", "qassert_version", "verdict", "confidence", "summary", "metrics",
@@ -302,7 +352,9 @@ def qassert_info() -> dict[str, Any]:
 _DESCRIPTIONS = {
     "assert_state": (
         "Check that an OpenQASM circuit prepares a target quantum state, by exact statevector "
-        "simulation. Final measurements and barriers are stripped first (QA103 info). Dynamic circuits "
+        "simulation (above 24 qubits: stabilizer simulation for Clifford circuits, Qiskit Aer when installed, "
+        "or a matrix-product-state engine whose rigorous error bound must leave the verdict unchanged, "
+        "confidence 'bounded'). Final measurements and barriers are stripped first (QA103 info). Dynamic circuits "
         "(mid-circuit measurement, reset, if/else, switch, while/for loops) are simulated exactly over "
         "every measurement outcome: a state target must then hold for each outcome (QA109 lists the "
         "outcomes that fail and a one-gate fix when there is one), and a bitstring->probability target is "

@@ -213,7 +213,20 @@ def cost(circuit, *, backend: str | None = None, optimization_level: int = 2, se
     Verdict is "pass" unless the input is invalid ("error", QA904) or a
     ``budget`` (keys: two_qubit_gates, depth, size; compared against the
     transpiled circuit) is exceeded ("fail", QA401).
+
+    No simulation engine is involved (the numbers are gate counts), so there is
+    no ``engine`` argument; ``details.engine`` says so.
     """
+    from qassert.engines.session import no_engine
+
+    return no_engine(
+        _cost(circuit, backend=backend, optimization_level=optimization_level, seed=seed, budget=budget),
+        "cost counts the gates of the transpiled circuit; no simulation engine is involved",
+    )
+
+
+def _cost(circuit, *, backend: str | None, optimization_level: int, seed: int,
+          budget: dict[str, int] | None) -> CheckResult:
     from qiskit import QuantumCircuit, transpile
 
     if not isinstance(circuit, QuantumCircuit):

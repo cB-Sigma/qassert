@@ -134,6 +134,7 @@ def timeout_result(tool: str, timeout: float, source: str | None = None, elapsed
     details: dict[str, Any] = {"timeout_seconds": timeout, "timeout_source": source}
     if elapsed is not None:
         details["elapsed_seconds"] = round(elapsed, 3)
+    details["engine"] = _no_engine("the check was stopped at its time limit before it returned a result")
     return CheckResult(
         tool, "inconclusive", f"timed out after {_fmt_seconds(timeout)}; not decided",
         confidence="none",
@@ -141,6 +142,12 @@ def timeout_result(tool: str, timeout: float, source: str | None = None, elapsed
                           data={"timeout_seconds": timeout, "limit": source})],
         details=details,
     )
+
+
+def _no_engine(reason: str) -> dict[str, Any]:
+    """``details.engine`` for a result that no check produced (timeout, worker failure)."""
+    return {"name": None, "version": None, "guarantee": None, "operation": None,
+            "selection": {"mode": "none", "reason": reason}}
 
 
 def _result_from_dict(d: dict[str, Any]):
@@ -247,6 +254,11 @@ def _worker_main() -> int:  # pragma: no cover - exercised through subprocesses
 
     try:
         sys.path[:0] = [p for p in job.get("sys_path", []) if p not in sys.path]
+        if job.get("engines"):
+            from qassert.engines import registry
+
+            for engine in pickle.loads(job["engines"]):
+                registry.register(engine, replace=True)
         args = pickle.loads(job["args"])
         kwargs = pickle.loads(job["kwargs"])
         args = tuple(_qasm_decode(a) for a in args)
@@ -313,11 +325,35 @@ def _kill(proc: subprocess.Popen) -> None:
         pass
 
 
-def _run_worker(name: str, payload: tuple[bytes, bytes], timeout: float) -> tuple[str, Any, float]:
+def _runtime_engines() -> bytes | None:
+    """Engines added with ``qassert.engines.register`` in this process, pickled for the worker.
+
+    The worker is a fresh interpreter: it knows the built-in engines and the
+    installed plugins, but not objects registered at run time. Returns None
+    when there are none. Raises ``_Unsendable`` when one cannot be pickled
+    (the check then runs in this process, where the engine exists).
+    """
+    registry = sys.modules.get("qassert.engines.registry")
+    if registry is None:
+        return None
+    engines = registry.runtime_engines()
+    if not engines:
+        return None
+    try:
+        return pickle.dumps(engines, protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception as exc:
+        names = ", ".join(e.name for e in engines)
+        raise _Unsendable(f"engine(s) registered at run time cannot be pickled ({names}): "
+                          f"{type(exc).__name__}: {exc}") from exc
+
+
+def _run_worker(name: str, payload: tuple[bytes, bytes], timeout: float,
+                engines: bytes | None = None) -> tuple[str, Any, float]:
     job = {
         "name": name,
         "args": payload[0],
         "kwargs": payload[1],
+        "engines": engines,
         "sys_path": [p for p in sys.path if isinstance(p, str)],
         "parent_pid": os.getpid(),
         "hard_limit": timeout + 30.0,
@@ -391,6 +427,11 @@ def run_check(name: str, *args: Any, timeout: float | None = None, timeout_sourc
     (e.g. ``"--timeout"``). Inputs no larger than ``inline_max_qubits`` qubits
     and ``inline_max_ops`` instructions run inline regardless of ``timeout``.
 
+    ``engine="..."`` (for ``assert_state``, ``equiv`` and ``trace``) is passed on
+    like every other keyword and reaches the worker process; engines registered
+    at run time with ``qassert.engines.register`` are sent along (a check whose
+    run-time engines cannot be pickled runs inline, see ``details.timeout_enforced``).
+
     For ``"equiv"`` with a ``timeout`` and no explicit ``qcec_timeout``, the
     core's own QCEC ``timeout`` is set to slightly less than the wall-clock
     limit (see ``inner_timeout``); pass ``qcec_timeout=`` to choose it yourself.
@@ -408,8 +449,10 @@ def run_check(name: str, *args: Any, timeout: float | None = None, timeout_sourc
                 or timeout != timeout or timeout == float("inf"):
             from qassert.result import input_error
 
-            return input_error(tool, f"timeout must be a positive number of seconds, got {timeout!r}",
-                               hint="Pass e.g. timeout=60, or None for no limit.")
+            rejected = input_error(tool, f"timeout must be a positive number of seconds, got {timeout!r}",
+                                   hint="Pass e.g. timeout=60, or None for no limit.")
+            rejected.details["engine"] = _no_engine("the timeout argument was rejected before the check ran")
+            return rejected
         timeout = float(timeout)
     if timeout is None or not sys.executable or is_small(args, kwargs, max_qubits=inline_max_qubits,
                                                          max_ops=inline_max_ops):
@@ -419,10 +462,11 @@ def run_check(name: str, *args: Any, timeout: float | None = None, timeout_sourc
     for qasm in (False, True):
         try:
             payload = _encode(args, kwargs, qasm)
+            engines = _runtime_engines()
         except _Unsendable as exc:
             reason = str(exc)
             continue
-        status, value, elapsed = _run_worker(name, payload, timeout)
+        status, value, elapsed = _run_worker(name, payload, timeout, engines)
         if status == "decode_error":
             reason = value
             continue
@@ -438,7 +482,8 @@ def run_check(name: str, *args: Any, timeout: float | None = None, timeout_sourc
         from qassert.result import CheckResult
 
         return CheckResult(tool, "error", f"check worker failed: {value}", confidence="none",
-                           details={"worker_error": value})
+                           details={"worker_error": value,
+                                    "engine": _no_engine("the worker process failed before it returned a result")})
     # Inputs cannot be sent to a worker process: run here, without the limit, and say so.
     result = _call_inline(name, args, kwargs)
     result.details["timeout_enforced"] = False
