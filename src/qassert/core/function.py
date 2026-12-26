@@ -744,7 +744,11 @@ def assert_function(
     equivalence to a reference circuit written from the truth table).
     """
     from qassert import certificate as _certificate
+    from qassert.convert import convert_args
 
+    (circuit,), rejected = convert_args(TOOL, circuit)  # Cirq / PennyLane inputs
+    if rejected is not None:
+        return _session.no_engine(rejected, "a Cirq / PennyLane input could not be converted to a Qiskit circuit")
     try:
         request = _certificate.parse_request(certificate)
     except ValueError as exc:

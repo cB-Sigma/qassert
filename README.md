@@ -77,7 +77,7 @@ When file access is disabled (always, in the MCP server), only `qelib1.inc` and
 ### Cirq and PennyLane input
 
 With the `cirq` / `pennylane` extras installed, every check (`assert_state`,
-`equiv`, `trace`, `cost`, a circuit `target`, `run_check`, the pytest helpers,
+`equiv`, `trace`, `cost`, `assert_function`, a circuit `target`, `run_check`, the pytest helpers,
 `qassert.io.load_circuit`) accepts a `cirq.Circuit`, a PennyLane
 `QuantumScript` / tape, or a QNode that takes no arguments, and converts it with
 `qassert.convert`. Call the converters yourself to choose the qubit order or to

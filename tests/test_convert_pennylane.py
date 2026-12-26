@@ -347,3 +347,8 @@ def test_python_file_with_pennylane(tmp_path):
     h = tmp_path / "qiskit_build.py"
     h.write_text("from qiskit import QuantumCircuit\ndef build():\n    qc = QuantumCircuit(1)\n    qc.x(0)\n    return qc\n")
     assert load_circuit(str(h)).count_ops() == {"x": 1}
+
+
+def test_assert_function_accepts_pennylane_tape():
+    tape = qml.tape.QuantumScript([qml.Toffoli(wires=[0, 1, 2])])
+    assert qassert.assert_function(tape, "x[0] & x[1]", inputs=[0, 1], outputs=[2]).verdict == "pass"

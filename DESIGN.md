@@ -72,7 +72,7 @@ then run the core check through `run_check`.
 `to_qiskit(obj)` converts a `cirq.AbstractCircuit`, a PennyLane `QuantumScript`
 or a `QNode` (called without arguments) and returns anything else unchanged.
 It is called on the circuit arguments of `assert_state` (circuit and target),
-`equiv`, `trace` and `cost` before anything else, on every argument of
+`equiv`, `trace`, `cost` and `assert_function` before anything else, on every argument of
 `run_check` (so the size estimate and the worker see Qiskit), and by
 `io.load_circuit_source` / `io.load_target` and the `.py` loader. Neither
 library is imported unless an object of it is passed (detection is by the

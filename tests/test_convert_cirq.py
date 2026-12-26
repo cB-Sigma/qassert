@@ -469,3 +469,18 @@ def test_unresolved_sympy_with_bindings_is_a_conversion_error(check):
     assert result.verdict == "error"
     assert [f.code for f in result.findings] == ["QA901"]
     assert "unresolved parameters: t" in result.findings[0].message
+
+
+def test_assert_function_accepts_cirq():
+    """assert_function converts its circuit like the other checks, also when called directly."""
+    q = cirq.LineQubit.range(3)
+    toffoli = cirq.Circuit(cirq.CCX(q[0], q[1], q[2]))
+    assert qassert.assert_function(toffoli, "x[0] & x[1]", inputs=[0, 1], outputs=[2]).verdict == "pass"
+    r = qassert.assert_function(toffoli, "x[0] | x[1]", inputs=[0, 1], outputs=[2])
+    assert r.verdict == "fail" and r.findings[0].code == "QA501"
+    via_worker = qassert.run_check("assert_function", toffoli, "x[0] & x[1]", inputs=[0, 1], outputs=[2],
+                                   timeout=30, inline_max_qubits=0)
+    assert via_worker.verdict == "pass"
+    bad = cirq.Circuit(cirq.rx(sympy.Symbol("t"))(q[0]))
+    r = qassert.assert_function(bad, "x", inputs=[0], outputs=[1])
+    assert r.verdict == "error" and [f.code for f in r.findings] == ["QA901"]
