@@ -60,6 +60,10 @@ STABILIZER_STATE = "stabilizer_state"
 EQUIVALENCE = "equivalence"
 #: Classical-quantum output state (the instrument) of a dynamic circuit: ``simulate_dynamic(circuit, ...)``.
 DYNAMIC = "dynamic"
+#: Final state of a unitary circuit as an object that answers queries (overlaps, norms, outcome
+#: probabilities) without a dense statevector, for widths no dense simulation reaches:
+#: ``query_state(prepared)``. See :class:`QueryState`.
+QUERY_STATE = "query_state"
 
 OPERATIONS: tuple[str, ...] = (
     STATEVECTOR,
@@ -70,6 +74,7 @@ OPERATIONS: tuple[str, ...] = (
     STABILIZER_STATE,
     EQUIVALENCE,
     DYNAMIC,
+    QUERY_STATE,
 )
 
 #: Gate sets an engine can declare. The vocabulary is open (any string is accepted); these are the
@@ -105,6 +110,11 @@ class Capability:
     :class:`EquivalenceOutcome`). ``gate_set`` is ``"any"``, ``"clifford"``,
     ``"clifford+t"`` or another documented name. ``max_qubits`` is a hard
     limit on the simulated width (None: no fixed limit; ``estimate`` decides).
+    ``auto_min_qubits`` keeps ``engine="auto"`` from considering the engine for
+    this operation below that width (it is then neither a candidate nor listed
+    as rejected); a forced engine and ``engine="cross-check"`` ignore it. It is
+    for engines that are only worth using where another engine stops, so that
+    installing them changes nothing below that width.
     """
 
     operation: str
@@ -112,11 +122,15 @@ class Capability:
     gate_set: str = "any"
     max_qubits: int | None = None
     notes: str = ""
+    auto_min_qubits: int | None = None
 
     def __post_init__(self) -> None:
         guarantee_rank(self.guarantee)
         if not isinstance(self.operation, str) or not self.operation:
             raise ValueError("capability operation must be a non-empty string")
+        low = self.auto_min_qubits
+        if low is not None and (isinstance(low, bool) or not isinstance(low, int) or low < 0):
+            raise ValueError(f"auto_min_qubits must be an integer >= 0 or None, got {low!r}")
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -127,6 +141,8 @@ class Capability:
         }
         if self.notes:
             out["notes"] = self.notes
+        if self.auto_min_qubits is not None:
+            out["auto_min_qubits"] = self.auto_min_qubits
         return out
 
 
@@ -293,6 +309,50 @@ class Engine(ABC):
         """
         raise EngineUnsupported(f"engine '{self.name}' does not implement '{DYNAMIC}'")
 
+    def query_state(self, prepared: Any) -> Any:
+        """Final state from |0...0> as a :class:`QueryState` (wrapped in ``Bounded`` when approximate)."""
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{QUERY_STATE}'")
+
+
+class QueryState(ABC):
+    """What ``Engine.query_state`` returns: a state on ``num_qubits`` qubits that answers queries.
+
+    The state need not be normalised: an approximate engine may return one
+    whose norm is below 1 (truncation removes weight). Its ``error_bound``
+    (``Bounded``) bounds the 2-norm distance to the exact, normalised state.
+    Every query is computed on this state as it is, in floating point, and the
+    global phase is included. ``other`` is always a state from the same
+    engine. Qubit 0 is the least-significant bit of an outcome index.
+    """
+
+    num_qubits: int
+
+    @abstractmethod
+    def norm_squared(self) -> float:
+        """<self|self>."""
+
+    @abstractmethod
+    def overlap(self, other: "QueryState") -> complex:
+        """<self|other>."""
+
+    @abstractmethod
+    def difference_norm(self, other: "QueryState", coefficient: complex = 1.0) -> float:
+        """``|| self - coefficient * other ||``, computed without cancellation (accurate when it is small)."""
+
+    @abstractmethod
+    def probabilities(self, outcomes: Sequence[int], qubits: Sequence[int]) -> list[float]:
+        """``<self| P_x |self>`` for each outcome index ``x`` of ``qubits`` (bit ``j`` is ``qubits[j]``),
+        the other qubits traced out."""
+
+    @abstractmethod
+    def project_zero(self, qubits: Sequence[int], *, drop: bool) -> "QueryState":
+        """The state with ``qubits`` projected onto |0> (not renormalised).
+
+        With ``drop=True`` those qubits are removed and the remaining ones keep their
+        order (they must then be the highest-numbered qubits); with ``drop=False``
+        the result is a state on all ``num_qubits`` qubits.
+        """
+
 
 _METHOD_OF = {
     STATEVECTOR: "statevector",
@@ -303,6 +363,7 @@ _METHOD_OF = {
     STABILIZER_STATE: "stabilizer_state",
     EQUIVALENCE: "equivalence",
     DYNAMIC: "simulate_dynamic",
+    QUERY_STATE: "query_state",
 }
 
 

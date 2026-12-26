@@ -137,7 +137,7 @@ class Session:
         self.forced = requested not in (AUTO, CROSS_CHECK)
         self.mode = mode or ("forced" if self.forced else "auto")
         self.collect_all = collect_all
-        self.budget = select.AUTO_BUDGET if budget is None else budget
+        self.budget = select.auto_budget() if budget is None else budget
         self.choice: Choice | None = None
         self.evaluation: select.Evaluation | None = None
         #: with ``collect_all``: every candidate of every strategy, `auto`-only width limits ignored

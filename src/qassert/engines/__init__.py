@@ -4,7 +4,7 @@ Quick reference::
 
     import qassert.engines as engines
 
-    engines.available()               # ['statevector', 'stabilizer', 'qcec', 'branch', ...]
+    engines.available()               # ['statevector', 'stabilizer', 'qcec', 'branch', 'mps', ...]
     engines.available(details=True)   # capabilities, sources, and plugins that failed to load
     engines.get("statevector")        # the engine object
     engines.register(MyEngine())      # add an engine for this process
@@ -30,6 +30,7 @@ from qassert.engines.base import (
     GUARANTEES,
     OPERATIONS,
     PROBABILITIES,
+    QUERY_STATE,
     REDUCED_DENSITY,
     STABILIZER_STATE,
     STATEVECTOR,
@@ -40,6 +41,7 @@ from qassert.engines.base import (
     Engine,
     EngineUnsupported,
     EquivalenceOutcome,
+    QueryState,
     guarantee_rank,
     unwrap,
     validate,
@@ -53,6 +55,7 @@ __all__ = [
     "Capability",
     "Bounded",
     "EquivalenceOutcome",
+    "QueryState",
     "EngineUnsupported",
     "EngineNotFound",
     "GUARANTEES",
@@ -65,6 +68,7 @@ __all__ = [
     "STABILIZER_STATE",
     "EQUIVALENCE",
     "DYNAMIC",
+    "QUERY_STATE",
     "ENTRY_POINT_GROUP",
     "guarantee_rank",
     "unwrap",

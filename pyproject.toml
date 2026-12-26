@@ -39,6 +39,9 @@ dependencies = [
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.0"]
+# Qiskit Aer as an engine: dense simulation above qassert's own 24-qubit limit, and an independent
+# implementation for engine="cross-check" (see docs/engines.md).
+aer = ["qiskit-aer>=0.17"]
 dev = ["pytest>=8", "mcp>=2.0", "build>=1.2", "twine>=5"]
 
 [project.urls]
@@ -59,12 +62,16 @@ qassert = "qassert.pytest_plugin"
 #   [project.entry-points."qassert.engines"]
 #   myengine = "my_package.engine:MyEngine"
 # The built-in engines are listed for discoverability; qassert loads them directly (they work
-# without installed metadata) and a plugin can never replace them.
+# without installed metadata) and a plugin can never replace them. `aer` and `mps` are qassert's
+# own adapters, loaded as plugins through this group: `aer` needs the `aer` extra (without it, it
+# is reported as a plugin that failed to load), `mps` needs nothing beyond numpy.
 [project.entry-points."qassert.engines"]
 statevector = "qassert.engines.statevector:StatevectorEngine"
 stabilizer = "qassert.engines.stabilizer:StabilizerEngine"
 qcec = "qassert.engines.qcec:QcecEngine"
 branch = "qassert.engines.branch:BranchEngine"
+aer = "qassert.engines.aer:AerEngine"
+mps = "qassert.engines.mps:MpsEngine"
 
 [tool.hatch.version]
 path = "src/qassert/_version.py"

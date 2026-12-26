@@ -1481,15 +1481,26 @@ def _qcec_check(
     engine: Any = None,
     session: Any = None,
 ) -> CheckResult:
-    """Equivalence by an equivalence engine (QCEC), with exact post-checks by simulation.
+    """Equivalence by an equivalence engine (QCEC by default), with exact post-checks by simulation.
 
     The post-checks (probe inputs, the dense decision for small widths) always
     use qassert's built-in dense kernel, whichever engine was selected.
+
+    With the QCEC engine the result carries ``details.qcec_outcome`` (and
+    ``qcec_tolerance``, ``qcec_outcome_measured``, ``qcec_outcome_loose_tolerance``)
+    and its summaries say "(QCEC)", as before engines could be chosen. With any
+    other equivalence engine the same records are ``details.equivalence_outcome``
+    etc. and the summaries name that engine.
     """
     n = frame.n
     started = time.monotonic()
     options = _qcec_options(atol)
-    details["qcec_tolerance"] = options
+    engine_name = "qcec" if engine is None else str(getattr(engine, "name", "qcec"))
+    is_qcec = engine_name == "qcec"
+    label = "QCEC" if is_qcec else f"engine '{engine_name}'"
+    key = "qcec_" if is_qcec else "equivalence_"
+    if is_qcec:
+        details["qcec_tolerance"] = options
     circuit_a, circuit_b = _sim.build_circuit(pa), _sim.build_circuit(pb)
 
     def back(guarantee: str, by: str | None = None) -> None:
@@ -1502,7 +1513,7 @@ def _qcec_check(
     back(_backing(raw, engine))
     # "equivalent" and "equivalent_up_to_global_phase" are reported inconsistently with respect to
     # circuit.global_phase (and depend on which checker finishes first): the phase is measured below.
-    details["qcec_outcome"] = "equivalent_up_to_global_phase" if outcome == "equivalent" else raw
+    details[key + "outcome"] = "equivalent_up_to_global_phase" if outcome == "equivalent" else raw
 
     def result(verdict: str, summary: str, findings: list[Finding], confidence: str = "formal") -> CheckResult:
         return CheckResult(
@@ -1532,14 +1543,14 @@ def _qcec_check(
     tail = " as measured circuits" if measured else ""
 
     def witness_failure() -> CheckResult:
-        # Decided by exact simulation alone, so the result does not depend on what QCEC reported
+        # Decided by exact simulation alone, so the result does not depend on what the engine reported
         # (its checkers race each other, and near its tolerance the reported outcome can vary).
         assert probes is not None
         bound = probes.measured_bound if measured else probes.entry_bound
         metrics["operator_distance_lower_bound"] = bound
         details["decided_by"] = "simulation"
         back("exact", by="exact simulation of probe inputs (built-in dense kernel)")
-        del details["qcec_outcome"]
+        del details[key + "outcome"]
         what = "outcome-amplitude magnitudes" if measured else "output states"
         note = (
             f"Exact simulation of {probes.count} input(s) shows {what} differing by at least "
@@ -1560,31 +1571,31 @@ def _qcec_check(
         if raw == "timeout":
             return inconclusive("QA903", f"{message}; equivalence is undecided.", "none", smaller)
         if raw == "error":
-            return inconclusive("QA903", f"QCEC could not check the circuits: {message}", "none")
+            return inconclusive("QA903", f"{label} could not check the circuits: {message}", "none")
         if raw == "probably_equivalent":
-            return inconclusive(
-                "QA903",
-                "QCEC found no difference in random simulations but could not prove equivalence (probably equivalent).",
-                "heuristic",
-                smaller,
+            text = (
+                "QCEC found no difference in random simulations but could not prove equivalence (probably equivalent)."
+                if is_qcec
+                else f"{label} could not prove equivalence (it reports: probably equivalent)."
             )
+            return inconclusive("QA903", text, "heuristic", smaller)
         if raw == "probably_not_equivalent":
-            return inconclusive(
-                "QA903",
+            text = (
                 "QCEC could not reduce the circuits to the identity but found no proof of a difference "
-                "(probably not equivalent).",
-                "heuristic",
-                smaller,
+                "(probably not equivalent)."
+                if is_qcec
+                else f"{label} found no proof of a difference (it reports: probably not equivalent)."
             )
+            return inconclusive("QA903", text, "heuristic", smaller)
         if raw == "equivalent_up_to_phase":
             return inconclusive(
                 "QA903",
-                "QCEC only established equivalence up to a phase that may be relative (input-dependent), "
+                f"{label} only established equivalence up to a phase that may be relative (input-dependent), "
                 "which is not equivalence.",
                 "heuristic",
                 smaller,
             )
-        return inconclusive("QA903", f"QCEC returned no information ({raw}).", "none", smaller)
+        return inconclusive("QA903", f"{label} returned no information ({raw}).", "none", smaller)
 
     def decide_exactly() -> CheckResult:
         details["decided_by"] = "operator"
@@ -1593,18 +1604,18 @@ def _qcec_check(
             # the dense comparison overrules the engine's "not equivalent" (a difference within atol)
             back("exact", by="dense operator comparison (built-in dense kernel)")
         if exact.verdict == "fail":
-            exact.confidence = "formal"  # QCEC and the dense comparison agree
+            exact.confidence = "formal"  # the engine and the dense comparison agree
         return exact
 
     def remaining() -> float:
         return timeout - (time.monotonic() - started)
 
-    # ---- the unitaries are equivalent according to QCEC
+    # ---- the unitaries are equivalent according to the engine
     if outcome == "equivalent":
         if probes is not None and 1.0 - probes.min_fidelity > DISAGREEMENT:
             return inconclusive(
                 "QA903",
-                "QCEC reported equivalence, but simulating a probe input gives different outputs "
+                f"{label} reported equivalence, but simulating a probe input gives different outputs "
                 f"(fidelity {fmt(probes.min_fidelity)}); the checkers disagree.",
                 "none",
                 "Re-run with method='operator' on a smaller instance and report this circuit pair.",
@@ -1614,28 +1625,29 @@ def _qcec_check(
         theta = probes.global_phase if probes is not None else None
         details["global_phase_radians"] = theta
         if measured:
-            return result("pass", "The circuits are equivalent (QCEC).", [])
+            return result("pass", f"The circuits are equivalent ({label}).", [])
         if theta is None:
             if up_to_global_phase:
                 return result(
                     "pass",
-                    "The circuits are equivalent up to a global phase (QCEC; the phase was not measured at this size).",
+                    f"The circuits are equivalent up to a global phase ({label}; the phase was not measured at this "
+                    "size).",
                     [],
                 )
             return inconclusive(
                 "QA902",
-                "QCEC proved equivalence up to a global phase, but the exact global phase cannot be measured "
+                f"{label} proved equivalence up to a global phase, but the exact global phase cannot be measured "
                 f"above {MAX_PROBE_QUBITS} qubits.",
                 "formal",
                 "Use up_to_global_phase=True; a global phase is not observable.",
             )
         assert probes is not None
         if abs(np.exp(1j * theta) - 1.0) <= max(atol, 1e-9) and not probes.proven_strict:
-            return result("pass", "The circuits are equivalent (QCEC).", [])
+            return result("pass", f"The circuits are equivalent ({label}).", [])
         finding = _phase_only_finding(theta, up_to_global_phase)
         if up_to_global_phase:
             return result(
-                "pass", f"The circuits are equivalent up to a global phase ({fmt(theta)} rad) (QCEC).", [finding]
+                "pass", f"The circuits are equivalent up to a global phase ({fmt(theta)} rad) ({label}).", [finding]
             )
         return result(
             "fail",
@@ -1660,7 +1672,7 @@ def _qcec_check(
                 return undecided()
             return inconclusive(
                 "QA903",
-                "The unitaries differ (QCEC), and the measured comparison could not be run "
+                f"The unitaries differ ({label}), and the measured comparison could not be run "
                 + ("in the remaining time." if left <= 0.5 else "because a gate has no inverse."),
                 "none",
                 smaller,
@@ -1668,19 +1680,19 @@ def _qcec_check(
         raw2, message2 = _run_qcec(fan_a, fan_b, left, engine=engine, atol=atol, **_qcec_options(atol))
         outcome2 = QCEC_OUTCOMES.get(raw2, "inconclusive")
         back(_backing(raw2, engine))  # the measured comparison rests on this second answer
-        details["qcec_outcome_measured"] = "equivalent" if outcome2 == "equivalent" else raw2
+        details[key + "outcome_measured"] = "equivalent" if outcome2 == "equivalent" else raw2
         if outcome2 == "equivalent":
             findings = [_measured_only_finding(False)] if outcome == "not_equivalent" else []
             return result(
                 "pass",
-                "The circuits are equivalent as measured circuits (QCEC)"
+                f"The circuits are equivalent as measured circuits ({label})"
                 + (": they differ only by phases before measurement." if findings else "."),
                 findings,
             )
         if outcome2 == "not_equivalent":
             return result(
                 "fail",
-                "The circuits are not equivalent as measured circuits (QCEC).",
+                f"The circuits are not equivalent as measured circuits ({label}).",
                 [_not_equivalent_finding(cex, None, True)],
             )
         raw, message = raw2, message2
@@ -1688,18 +1700,18 @@ def _qcec_check(
     if outcome == "inconclusive":
         return undecided()
 
-    # QCEC says "not equivalent" and no simulated input shows a difference above atol. Either the
+    # The engine says "not equivalent" and no simulated input shows a difference above atol. Either the
     # difference is confined to inputs that were not tried, or it is comparable to atol: re-check
     # with a looser tolerance to tell the two apart.
     left = remaining()
     if left > 0.5:
         loose = _qcec_options(atol, QCEC_LOOSE_FACTOR)
         raw2, _ = _run_qcec(circuit_a, circuit_b, left, engine=engine, atol=atol, factor=QCEC_LOOSE_FACTOR, **loose)
-        details["qcec_outcome_loose_tolerance"] = raw2
+        details[key + "outcome_loose_tolerance"] = raw2
         if QCEC_OUTCOMES.get(raw2, "inconclusive") == "equivalent":
             return inconclusive(
                 "QA903",
-                f"The circuits differ by an amount comparable to atol = {atol:g}: QCEC reports a difference at "
+                f"The circuits differ by an amount comparable to atol = {atol:g}: {label} reports a difference at "
                 f"tolerance {atol:g} but none at {QCEC_LOOSE_FACTOR * atol:g}, and "
                 + (f"none of the {probes.count} simulated inputs" if probes is not None else "no simulation")
                 + " shows a difference above atol.",
@@ -1707,4 +1719,4 @@ def _qcec_check(
                 f"Pass a clearly smaller or larger atol, or check a smaller instance (<= {MAX_OPERATOR_QUBITS} "
                 "qubits), where the tolerance is applied exactly.",
             )
-    return result("fail", "The circuits are not equivalent (QCEC).", [_not_equivalent_finding(cex, None, False)])
+    return result("fail", f"The circuits are not equivalent ({label}).", [_not_equivalent_finding(cex, None, False)])

@@ -10,7 +10,16 @@
   a zero-argument callable returning an instance. A plugin that fails to load,
   does not conform to the interface or reuses a taken name is skipped and
   reported by ``available(details=True)``; it never makes a check fail.
-  Set ``QASSERT_ENGINE_PLUGINS=0`` to disable discovery.
+  Set ``QASSERT_ENGINE_PLUGINS=0`` to disable discovery, or
+  ``QASSERT_DISABLE_ENGINES=name,name`` to skip particular plugins (built-ins
+  cannot be disabled).
+
+qassert's own adapters for optional back ends (``aer`` for Qiskit Aer, ``mps``
+for matrix-product states) are declared in qassert's own entry-point group and
+are plugins in every respect: they take part in ``auto`` and lose an exact tie
+to a built-in engine. ``aer`` is only usable when ``qiskit-aer`` is installed
+(``pip install qassert[aer]``); without it, it is listed as a plugin that
+failed to load.
 
 Importing this module is cheap: nothing heavy is imported until an engine is
 requested.
@@ -60,6 +69,12 @@ def _plugins_enabled() -> bool:
     return os.environ.get("QASSERT_ENGINE_PLUGINS", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
+def _disabled() -> frozenset[str]:
+    """Plugin names listed in ``QASSERT_DISABLE_ENGINES`` (comma- or space-separated)."""
+    raw = os.environ.get("QASSERT_DISABLE_ENGINES", "")
+    return frozenset(part.strip() for part in raw.replace(",", " ").split() if part.strip())
+
+
 def _load_builtin(name: str) -> Engine | None:
     if name in _instances:
         return _instances[name]
@@ -105,11 +120,14 @@ def _discover() -> None:
                  "error": f"could not read entry points: {type(exc).__name__}: {exc}"}
             )
             return
+        disabled = _disabled()
         for ep in sorted(entry_points, key=lambda e: (str(getattr(e, "name", "")), str(getattr(e, "value", "")))):
             ep_name = str(getattr(ep, "name", "?"))
             source = f"entry-point:{getattr(ep, 'value', ep_name)}"
             if ep_name in _BUILTINS and str(getattr(ep, "value", "")) == ":".join(_BUILTINS[ep_name]):
                 continue  # qassert's own declaration of a built-in engine (already known)
+            if ep_name in disabled:
+                continue  # switched off with QASSERT_DISABLE_ENGINES (not loaded, not reported)
 
             def failed(error: str, name: str = ep_name, source: str = source) -> None:
                 _plugin_failures.append({"name": name, "source": source, "status": "error", "error": error})
@@ -127,6 +145,8 @@ def _discover() -> None:
                 failed("does not conform to the engine interface: " + "; ".join(problems))
                 continue
             name = engine.name
+            if name in disabled and name not in _BUILTINS:
+                continue
             if name in _BUILTINS:
                 failed(f"engine name {name!r} is taken by a built-in engine", name)
                 continue

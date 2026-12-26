@@ -34,6 +34,7 @@ followed exactly; nothing is sampled. See [Dynamic circuits](#dynamic-circuits).
 ```bash
 pip install qassert            # library, CLI, pytest plugin
 pip install "qassert[mcp]"     # plus the MCP server
+pip install "qassert[aer]"     # plus Qiskit Aer as an engine (see Engines)
 ```
 
 Requires Python >= 3.11.5 (tested on 3.11–3.13, Linux and macOS), Qiskit 2.x,
@@ -356,14 +357,15 @@ option listed under [Checks](#checks) works here. The plain functions
   - `proven`: exact arithmetic, no floating point (reserved; no built-in engine gives it)
   - `formal`: from a decision procedure (QCEC)
   - `exact`: from exact simulation in floating point
-  - `bounded`: from an approximate engine with a rigorous error bound (third-party engines)
+  - `bounded`: from an approximate engine with a rigorous error bound (the `mps` engine; see
+    [Engines](#engines))
   - `heuristic`
   - `none`
 - **`details.engine`**: which engine did the work (`name`, `version`,
   `guarantee`, `operation`) and why it was selected (`selection`). Every check
   takes `engine="auto"` (default), an engine name (`statevector`,
-  `stabilizer`, `qcec`, `branch`, or a plugin) or `engine="cross-check"`; see
-  [docs/engines.md](docs/engines.md).
+  `stabilizer`, `qcec`, `branch`, `aer`, `mps`, or a plugin) or
+  `engine="cross-check"`; see [Engines](#engines).
 - **Numbers**: complex numbers are `[re, im]`, and floats are rounded to 10
   decimal places.
 
@@ -646,6 +648,74 @@ How the counts work:
 - Budgets are checked against the transpiled circuit: `two_qubit_gates`, `depth`
   and `size`.
 
+## Engines
+
+Every check (`assert_state`, `equiv`, `trace`) hands the simulation or the
+formal reasoning to an *engine* and decides from what comes back. You normally
+do not choose one: `engine="auto"` takes the first strategy that some engine
+supports (dense statevector, then stabilizer, then matrix-product state for
+`assert_state`; dense operators, then QCEC for `equiv`) and within it the
+strongest guarantee.
+
+| engine | what it does | guarantee | limit | needs |
+|---|---|---|---|---|
+| `statevector` | dense statevectors and operators (qassert's own kernel) | exact | 24 qubits (12 for operators) | - |
+| `stabilizer` | Clifford circuits (Qiskit's stabilizer simulator) | exact | none | - |
+| `qcec` | equivalence by MQT QCEC | formal (decisive answers) | none | - |
+| `branch` | dynamic circuits, every measurement outcome | exact | 24 qubits | - |
+| `aer` | dense statevectors and operators by Qiskit Aer | exact | 28 qubits, lowered to what memory holds; `QASSERT_AER_MAX_QUBITS` | `qassert[aer]` |
+| `mps` | matrix-product states with a rigorous error bound | bounded | none (bond dimension 256: `QASSERT_MPS_MAX_BOND`) | - |
+
+```bash
+qassert engines                       # what is installed, with operations, guarantees and limits
+qassert state c.qasm -t ghz --engine stabilizer
+qassert equiv a.qasm b.qasm --engine cross-check
+```
+
+```python
+qassert.assert_state(qc, "ghz", engine="mps")       # this engine, or verdict "error" (QA906)
+qassert.engines.available(details=True)             # the same list as `qassert engines`
+```
+
+MCP tools take the same `engine` argument, `qassert_info` lists the engines,
+and the pytest helpers accept `engine=`.
+
+**How to choose.** Leave it on `auto`. Up to 24 qubits it always uses the exact
+built-in engines, whether or not the adapters are installed (their results are
+byte-for-byte the same). Above that:
+
+- Clifford circuits go to `stabilizer` (any width), unless Aer can take them
+  densely (25 to 28 qubits, memory permitting), which gives the full dense
+  diagnoses. Pass `engine="stabilizer"` if speed matters more.
+- Other unitary circuits go to `aer` up to its limit, then to `mps`. The MPS
+  path compares whole-register state targets (named states, target circuits)
+  and `{bitstring: probability}` targets on any qubits; it lists no
+  amplitude-level diagnoses, and reduced states of a qubit subset are
+  `inconclusive` there.
+
+**Guarantees.** `exact` and `formal` results stand as computed. A `bounded`
+engine reports a bound `e` on its own error, and the check states its distance
+`d` in the same terms: the verdict is `pass` only if `d + e <= atol`, `fail`
+only if `d - e > atol`, and `inconclusive` (QA908) in between. The bound is in
+`details.engine.error_bound` and `details.distance_error_bound`. For `mps` it is
+the sum, over every SVD it truncates, of the square root of the discarded
+weight, which bounds the 2-norm error of the final state; an untruncated run
+has bound 0. A highly entangled circuit with a small bond dimension is
+therefore `inconclusive`, never a `pass`. The derivations are in
+`qassert/core/_mps.py` and `qassert/core/states.py`.
+
+**Cross-check.** `engine="cross-check"` runs the two strongest *independent*
+engines (different implementations) that support the input and compares their
+verdicts; a pass against a fail is verdict `error` with QA907. With the
+adapters installed, statevector checks pair `statevector` with `aer` (or with
+`mps` without Aer), and `trace` pairs `statevector` with `aer`.
+
+**Extras and switches.** Without `qiskit-aer`, `aer` is listed as unavailable
+and nothing else changes. `QASSERT_DISABLE_ENGINES=aer,mps` hides plugins,
+`QASSERT_ENGINE_PLUGINS=0` hides all of them, and `QASSERT_AUTO_BUDGET=<cost>`
+makes `auto` refuse engines whose estimated cost (in amplitude updates) is
+higher. Writing your own engine: [docs/engines.md](docs/engines.md).
+
 ## Determinism and limits
 
 - **No sampling and no AI.** Checks use exact statevector and operator
@@ -655,7 +725,8 @@ How the counts work:
   tolerance the informational `details.qcec_outcome` can vary between runs.
 - **Size limits** (details under [Checks](#checks)).
   - Exact state checks run up to 24 qubits (Clifford circuits with stabilizer
-    targets beyond that).
+    targets beyond that; up to 28 with `qassert[aer]`). Wider non-Clifford
+    circuits go to the `mps` engine, whose verdicts are `bounded`.
   - Exact operator equivalence runs up to 10 qubits by default (12 with
     `method="operator"`). Larger circuits go to QCEC.
   - Dynamic circuits: 24 qubits, 4096 measurement branches; instrument

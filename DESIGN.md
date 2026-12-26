@@ -20,6 +20,7 @@ src/qassert/
     _dynamic.py      exact simulation of dynamic circuits (used by the branch engine)
     _dynstate.py     assert_state for dynamic circuits and classical distributions
     _dynequiv.py     equiv for dynamic circuits (quantum instruments)
+    _mps.py          matrix-product-state simulation with a rigorous error bound (used by the mps engine)
     cost.py          cost()
   engines/           pluggable simulation / verification engines (see "Engines")
     base.py          Engine, Capability, guarantee scale, operations
@@ -31,6 +32,8 @@ src/qassert/
     stabilizer.py    built-in: Clifford circuits of any width
     qcec.py          built-in: MQT QCEC equivalence checking
     branch.py        built-in: dynamic circuits (branch enumeration, density fallback)
+    aer.py           bundled adapter (plugin): Qiskit Aer statevector / unitary, needs qassert[aer]
+    mps.py           bundled adapter (plugin): matrix-product states, guarantee "bounded"
   _deadline.py       run_check(): any core check under a wall-clock limit
   io.py              load_circuit(), load_target(), load_target_for()
   cli.py             `qassert` command
@@ -446,6 +449,7 @@ class Engine(ABC):
     def stabilizer_state(self, prepared) -> StabilizerState
     def equivalence(self, a, b, *, atol, timeout, tolerance_factor=1.0) -> EquivalenceOutcome
     def simulate_dynamic(self, circuit, **options) -> Ensemble
+    def query_state(self, prepared) -> QueryState
 
 @dataclass(frozen=True)
 class Capability:
@@ -454,6 +458,7 @@ class Capability:
     gate_set: str = "any"     # "any" | "clifford" | "clifford+t" | other documented name
     max_qubits: int | None = None
     notes: str = ""
+    auto_min_qubits: int | None = None   # `auto` ignores the engine below this width
 ```
 
 - **Operations** (`OPERATIONS`): `statevector` (final state of a unitary
@@ -461,7 +466,15 @@ class Capability:
   `reduced_density`, `probabilities` (marginals), `unitary` (operator),
   `stabilizer_state`, `equivalence` (decision for two unitary circuits),
   `dynamic` (classical-quantum output state, i.e. the instrument, of a dynamic
-  circuit).
+  circuit), `query_state` (final state of a unitary circuit as an object that
+  answers `norm_squared`, `overlap`, `difference_norm` (no cancellation),
+  `probabilities` of chosen outcomes and `project_zero`, for widths no dense
+  simulation reaches; `qassert.engines.QueryState`).
+- **`auto_min_qubits`** on a capability: `engine="auto"` does not consider the
+  engine for that operation below that width (it is neither a candidate nor
+  listed as rejected); forced engines and cross-check ignore it. It lets an
+  engine that is only worth using where another one stops be installed without
+  changing any result below that width.
 - **Inputs.** Static operations receive a `core._sim.Prepared`: the circuit
   with final measurements stripped, layout undone and idle qubits removed, as a
   flat list `ops` of `Op(index, operation, qubits)` on `num_qubits` wires plus
@@ -502,6 +515,26 @@ Built-in engines:
 
 `statevector` and `branch` share the dense kernel (`core._sim`), so they are
 not independent of each other.
+
+Bundled adapters, loaded as plugins through qassert's own entry points (not
+built-ins: they lose exact ties to built-ins and can be switched off with
+`QASSERT_DISABLE_ENGINES`):
+
+| name | implementation | operations | gate set | limit | guarantee | auto |
+|---|---|---|---|---|---|---|
+| `aer` | `qiskit-aer` | statevector | any | 28 qubits, capped by physical memory (8 dense copies), or `QASSERT_AER_MAX_QUBITS` | exact | from 25 qubits |
+| | | trajectory | any | 24 qubits | exact | never (trace stops at 24) |
+| | | unitary | any | 12 qubits | exact | never (auto's operator limit is 10) |
+| `mps` | `qassert-mps` | query_state | any | none (bond dimension `QASSERT_MPS_MAX_BOND`, 256) | bounded | from 25 qubits |
+| | | statevector | any | 24 qubits | bounded | never |
+
+`aer` needs `qiskit-aer` (`qassert[aer]`); without it the registry lists it as
+a plugin that failed to load. `mps` is numpy only (`core._mps`); its error
+bound is `sum_t sqrt(delta_t)` over every SVD split, `delta_t` the discarded
+weight, which bounds the 2-norm error of the final state (derivation in
+`core/_mps.py`: each split is an orthogonal projection in canonical form with
+error exactly `sqrt(delta_t)`, and the triangle inequality accumulates them
+through unitary gates). A run whose bound exceeds 1 stops and is inconclusive.
 
 ### Guarantee scale and confidence
 
@@ -560,8 +593,16 @@ cannot bypass it.
 `assert_state` (dense path) reports evidence: every criterion it uses (trace
 distance, strict 2-norm distance, total variation, reduced-state trace
 distance, ancilla leakage) is 1-Lipschitz in the 2-norm of the state, so a
-statevector bound carries over unchanged. The other paths report none; a
-bounded engine used there yields inconclusive until evidence is added.
+statevector bound carries over unchanged. The `query_state` path reports
+evidence with derived bounds, `eps` the circuit's and `eps_t` the target
+circuit's bound: ancilla leakage `eps`; whole-register state target up to a
+global phase `eps + max(1, ||phi||) eps_t / (1 - eps_t)`; with the phase
+`eps + 2 eps_t`; probability target `eps (1 + ||phi||) / 2` (Cauchy-Schwarz
+and Minkowski over the outcome projectors). The derivations are in
+`core/states.py`. Named targets are prepared by nearest-neighbour circuits that
+an MPS never truncates (`eps_t = 0`). Reduced states of a strict subset and
+statevector targets wider than 24 qubits are inconclusive there. `equiv` and
+`trace` report none; a bounded engine used there yields inconclusive.
 
 ### Selection (`qassert.engines.select`, `Session.select`)
 
@@ -570,7 +611,7 @@ informative first; a strategy is one operation on one or more circuits:
 
 | check | strategies, in order |
 |---|---|
-| `assert_state`, unitary circuit | `statevector`; `stabilizer_state` |
+| `assert_state`, unitary circuit | `statevector`; `stabilizer_state`; `query_state` |
 | `assert_state`, dynamic circuit or `clbits=` | `dynamic` |
 | `equiv`, unitary circuits | `unitary` (`auto`: only up to 10 qubits; `method="qcec"` omits it); `equivalence` (`method="operator"` omits it) |
 | `equiv`, instruments | `dynamic` |
@@ -580,7 +621,9 @@ Every registered engine that declares a strategy's operation is asked for
 `estimate` (summed over the strategy's circuits). A cost makes it a
 *candidate*; None, an exception, a non-number or a cost above the budget
 (`select.AUTO_BUDGET`, default None: no limit beyond the engines' own) is a
-*rejection* with a reason.
+*rejection* with a reason. The budget is `select.AUTO_BUDGET` or, when that is
+None, the environment variable `QASSERT_AUTO_BUDGET` (a positive number;
+anything else is ignored).
 
 - **`engine="auto"`**: the first strategy that has a candidate; within it the
   strongest guarantee; ties by lowest cost; then a built-in engine before any
@@ -644,11 +687,19 @@ verdict, confidence, summary}, ...], agree, status}` with `status` one of
 With the built-in engines the pairs are: `statevector` + `stabilizer`
 (`assert_state` on a Clifford circuit of at most 24 qubits with a stabilizer
 or probability target) and `statevector` + `qcec` (`equiv` up to 12 qubits).
-Dynamic circuits and `trace` have a single engine. Caveat: the QCEC method's
+Dynamic circuits and `trace` have a single engine. With the bundled adapters:
+`statevector` + `aer` for `assert_state` up to 24 qubits and for `trace`
+(`aer` is exact, so it precedes `stabilizer`), `statevector` + `mps`
+(bounded) without Aer for non-Clifford circuits, and still `qcec` +
+`statevector` for `equiv` (formal comes first). Caveat: the QCEC method's
 exact post-checks (probe inputs; the dense decision up to 12 qubits when QCEC
 says "not equivalent") use the built-in dense kernel whatever engine was
 selected, so in an `equiv` cross-check the QCEC side is independent for its
-"equivalent" answers and only partly for its fails.
+"equivalent" answers and only partly for its fails. The same holds for any
+other equivalence engine; its results carry `details.equivalence_outcome`
+(and `equivalence_outcome_measured`, `equivalence_outcome_loose_tolerance`)
+and summaries that name it ("(engine 'x')"), while the QCEC engine keeps
+`details.qcec_*` and "(QCEC)".
 
 ### Registry and plugins (`qassert.engines.registry`)
 
@@ -663,7 +714,11 @@ selected, so in an `equiv` cross-check the QCEC side is independent for its
   zero-argument factory. A plugin that fails to import, raises, exits, does
   not pass `base.validate`, or uses a name that is taken, is skipped and listed
   by `available(details=True)` as `{name, source, status: "error", error}`.
-  It never affects a check. `QASSERT_ENGINE_PLUGINS=0` disables discovery.
+  It never affects a check. `QASSERT_ENGINE_PLUGINS=0` disables discovery;
+  `QASSERT_DISABLE_ENGINES=a,b` skips the named plugins (not loaded, not
+  reported; built-ins cannot be disabled). The test suite runs with
+  `aer,mps` disabled except in the adapters' own tests, so it pins the
+  behaviour of the built-in engines.
 - Built-in names and `auto` / `cross-check` cannot be registered or replaced.
 - Third-party engines run behind a proxy: an exception in an operation (other
   than `EngineUnsupported`), or a statevector / unitary of the wrong shape or

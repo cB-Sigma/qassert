@@ -1092,12 +1092,19 @@ def test_pyproject_declares_the_entry_point_group(plugins):
 
     project = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())["project"]
     declared = project["entry-points"]["qassert.engines"]
-    assert list(declared) == BUILTINS
+    assert list(declared)[: len(BUILTINS)] == BUILTINS
+    # qassert's bundled adapters are ordinary plugins of the same group (tests/test_engine_adapters.py)
+    assert {name: value for name, value in declared.items() if name not in BUILTINS} == {
+        "aer": "qassert.engines.aer:AerEngine",
+        "mps": "qassert.engines.mps:MpsEngine",
+    }
+    builtin_entries = {name: value for name, value in declared.items() if name in BUILTINS}
     # qassert's own entries are recognised (not loaded twice, not reported as clashes)
-    for name, value in declared.items():
+    for name, value in builtin_entries.items():
         module, cls = value.split(":")
         assert registry._BUILTINS[name] == (module, cls)
-    plugins(*[FakeEntryPoint(name, RuntimeError("must not be loaded"), value=value) for name, value in declared.items()])
+    plugins(*[FakeEntryPoint(name, RuntimeError("must not be loaded"), value=value)
+              for name, value in builtin_entries.items()])
     assert engines.available() == BUILTINS
     assert all(d["status"] == "ok" for d in engines.available(details=True))
 

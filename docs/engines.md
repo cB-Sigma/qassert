@@ -2,8 +2,10 @@
 
 qassert's checks (`assert_state`, `equiv`, `trace`) do the comparing and the
 diagnosing; an *engine* does the simulation or the formal reasoning underneath.
-Four engines are built in (`statevector`, `stabilizer`, `qcec`, `branch`). This
-page is for people who want to add another one: a GPU simulator, a tensor
+Four engines are built in (`statevector`, `stabilizer`, `qcec`, `branch`), and
+qassert ships two adapters that are loaded like plugins (`aer` for Qiskit Aer,
+`mps` for matrix-product states; see [The bundled adapters](#the-bundled-adapters)).
+This page is for people who want to add another one: a GPU simulator, a tensor
 network, another equivalence checker.
 
 The normative description is the "Engines" section of `DESIGN.md`. This page
@@ -15,7 +17,7 @@ is the short version, with a working example.
 import qassert
 import qassert.engines as engines
 
-engines.available()                    # ['statevector', 'stabilizer', 'qcec', 'branch']
+engines.available()                    # ['statevector', 'stabilizer', 'qcec', 'branch', 'aer', 'mps']
 engines.available(details=True)        # capabilities, where each engine comes from, load failures
 
 qassert.assert_state(qc, "ghz")                          # engine="auto"
@@ -26,7 +28,9 @@ result.details["engine"]               # name, version, guarantee, operation, se
 ```
 
 `run_check(name, ..., engine=...)` passes the keyword on, also into its worker
-process.
+process. On the command line: `qassert engines` lists them, and `qassert
+state|equiv|trace --engine NAME` chooses one; the MCP tools take `engine` and
+`qassert_info` lists the engines.
 
 ## A minimal engine
 
@@ -97,8 +101,10 @@ skipped: no check fails because of it, and the reason shows up in
 ```
 
 Built-in names (`statevector`, `stabilizer`, `qcec`, `branch`) and the words
-`auto` and `cross-check` cannot be used. `QASSERT_ENGINE_PLUGINS=0` in the
-environment turns plugin discovery off.
+`auto` and `cross-check` cannot be used; `aer` and `mps` are taken by qassert's
+own adapters. `QASSERT_ENGINE_PLUGINS=0` in the environment turns plugin
+discovery off, and `QASSERT_DISABLE_ENGINES=name,name` skips particular plugins
+(built-ins cannot be disabled).
 
 ## What you declare
 
@@ -107,7 +113,13 @@ environment turns plugin discovery off.
 | `name` | lower-case identifier, `[a-z0-9][a-z0-9_-]*` |
 | `version` | version of the code that does the work |
 | `implementation` | name of the underlying implementation |
-| `capabilities` | `{operation: Capability(operation, guarantee, gate_set="any", max_qubits=None, notes="")}` |
+| `capabilities` | `{operation: Capability(operation, guarantee, gate_set="any", max_qubits=None, notes="", auto_min_qubits=None)}` |
+
+`auto_min_qubits` keeps `engine="auto"` from considering the engine for that
+operation below that width (it is then neither a candidate nor listed as
+rejected); a forced engine and `engine="cross-check"` ignore it. Use it for an
+engine that is only worth running where another one stops: the `aer` adapter
+sets it to 25 so that installing it changes no result up to 24 qubits.
 
 ### Operations
 
@@ -121,6 +133,16 @@ environment turns plugin discovery off.
 | `stabilizer_state` | `stabilizer_state(prepared)` | `Prepared` | `qiskit.quantum_info.StabilizerState` or an object with its `expectation_value`, `evolve`, `probabilities_dict`, `probabilities_dict_from_bitstring` |
 | `equivalence` | `equivalence(a, b, *, atol, timeout, tolerance_factor=1.0)` | two `QuantumCircuit` | `EquivalenceOutcome(criterion, message=None)` |
 | `dynamic` | `simulate_dynamic(circuit, **options)` | `QuantumCircuit`, options of `qassert.core._dynamic.simulate` | `qassert.core._dynamic.Ensemble` |
+| `query_state` | `query_state(prepared)` | `Prepared` | a `qassert.engines.QueryState` (see below) |
+
+A `QueryState` is the final state of a unitary circuit that answers queries
+without a dense vector: `num_qubits`, `norm_squared()`, `overlap(other)`
+(`<self|other>`), `difference_norm(other, coefficient=1)` (`||self - c other||`,
+computed without cancellation, so that a small difference is accurate),
+`probabilities(outcomes, qubits)` (one probability per outcome index, other
+qubits traced out) and `project_zero(qubits, drop=...)`. `other` is always a
+state from the same engine. The state need not be normalised; a `bounded`
+engine's `error_bound` bounds its 2-norm distance from the exact state.
 
 `Prepared` (`qassert.core._sim`) is the circuit after qassert has stripped
 final measurements, undone a transpiler layout and dropped idle qubits:
@@ -138,6 +160,7 @@ Which checks use which operation today:
 |---|---|
 | `statevector` | `assert_state` on unitary circuits (any target, all diagnoses) |
 | `stabilizer_state` | `assert_state` when no engine offers `statevector` for the circuit, or on request |
+| `query_state` | `assert_state` when neither of the above can run the circuit (wide, non-Clifford) |
 | `unitary` | `equiv` (`auto` up to 10 qubits, forced up to the engine's limit) |
 | `equivalence` | `equiv` above that, or `method="qcec"` |
 | `trajectory` | `trace` |
@@ -178,9 +201,11 @@ Declare the weakest guarantee that is true. A wrong "pass" is the worst thing
 qassert can produce, and with `engine="auto"` an installed engine that claims a
 stronger guarantee than the built-in ones is preferred over them.
 
-Today only `assert_state`'s dense path passes the error bound of a `bounded`
-engine to the verdict rule. Used anywhere else, a `bounded` engine gives
-"inconclusive".
+`assert_state` passes the error bound of a `bounded` engine to the verdict rule
+on its dense path (`statevector`) and on its `query_state` path, where every
+distance comes with a derived bound (the derivations are at the top of the
+query-state section of `qassert/core/states.py`). Used anywhere else (`equiv`,
+`trace`), a `bounded` engine gives "inconclusive".
 
 ### estimate
 
@@ -222,8 +247,59 @@ Two engines are independent when their `implementation` strings differ. Use
 the same string as another engine when you share its simulation code (the
 built-in `statevector` and `branch` both say `qassert-dense`), and a new one
 when you really are a separate implementation. A wrapper around Qiskit Aer
-would say something like `qiskit-aer`. Cross-checks are only worth something
-if this is honest.
+says `qiskit-aer` (and the `mps` adapter `qassert-mps`). Cross-checks are only
+worth something if this is honest.
+
+## The bundled adapters
+
+Two engines ship with qassert in the same form as a third-party plugin: they
+are declared in qassert's own `qassert.engines` entry-point group, are not
+built-ins (a built-in wins an exact tie against them), and their code is a
+good template.
+
+### `aer`: wrapping an external exact simulator
+
+`qassert/engines/aer.py` runs Qiskit Aer's statevector and unitary methods
+(`pip install "qassert[aer]"`).
+
+- *Optional dependency.* `qiskit_aer` is imported in `__init__`; without it the
+  constructor raises `ImportError` with an install hint, the registry lists the
+  engine as `{"status": "error"}`, and everything else works as before.
+- *Guarantee.* `exact`: double precision, a fixed seed, nothing sampled. Tested
+  against the dense kernel to 1e-12 on 220 random circuits.
+- *Gates.* Standard gates are passed by name only when they are the standard
+  class (a custom gate called `cx` is not a CNOT); anything else becomes a
+  `UnitaryGate` of the matrix `Operator` gives it, or is expanded through its
+  definition with the definition's phase kept. The circuit's global phase is
+  applied to the result, not given to Aer.
+- *Limits and selection.* `max_qubits` is 28, lowered to what physical memory
+  holds for eight copies of the state, or exactly `QASSERT_AER_MAX_QUBITS`.
+  `auto_min_qubits=25` keeps `auto` on the built-in engine up to 24 qubits; above
+  that the dense strategy comes first, so Aer runs 25-28-qubit circuits with
+  the full dense diagnoses.
+
+### `mps`: a `bounded` engine
+
+`qassert/engines/mps.py` (kernel: `qassert/core/_mps.py`, numpy only) keeps the
+state as a matrix-product state in canonical form and truncates every SVD to
+at most `max_bond` singular values (`QASSERT_MPS_MAX_BOND`, 256).
+
+- *Guarantee.* `bounded`. Every result is `Bounded(value, error_bound)`.
+- *The bound.* With the canonical center on the updated pair, a truncation is
+  an orthogonal projection whose error is exactly `sqrt(delta_t)`, `delta_t`
+  being the discarded weight; the triangle inequality and unitarity of the
+  gates give `||psi - phi||_2 <= sum_t sqrt(delta_t)`. No truncation means a bound
+  of exactly 0, and a pass then needs only `distance <= atol`.
+- *Operations.* `query_state` at any width (the wide path of `assert_state`;
+  `auto_min_qubits=25`, so `auto` uses it only above the dense limit), and
+  `statevector` up to 24 qubits (`auto_min_qubits=25`: never chosen by `auto`,
+  but available forced and as a cross-check partner).
+- *Giving up.* Once the bound exceeds 1 nothing could be decided, so the run
+  raises `EngineUnsupported` and the check is inconclusive.
+- *Why its own kernel.* The bound needs the weight discarded by each SVD made
+  with the rest of the MPS in canonical form; quimb's `CircuitMPS` (which
+  reports a norm-based error *estimate*) and Aer's `matrix_product_state`
+  method do not document per-truncation errors with that property.
 
 ## Checklist
 

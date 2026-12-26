@@ -25,6 +25,7 @@ This module imports nothing heavy.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
@@ -32,8 +33,28 @@ from qassert.engines import registry
 from qassert.engines.base import Engine, guarantee_rank
 
 #: Largest cost ``auto`` accepts (None: no limit beyond the engines' own). Costs are in
-#: "complex amplitude updates", see ``Engine.estimate``.
+#: "complex amplitude updates", see ``Engine.estimate``. When None, the environment variable
+#: ``QASSERT_AUTO_BUDGET`` (a positive number) is used if it is set.
 AUTO_BUDGET: float | None = None
+
+BUDGET_ENV = "QASSERT_AUTO_BUDGET"
+
+
+def auto_budget() -> float | None:
+    """The budget ``auto`` applies: ``AUTO_BUDGET``, else ``QASSERT_AUTO_BUDGET``, else None.
+
+    An unparsable, non-positive or non-finite value of the variable is ignored (no budget).
+    """
+    if AUTO_BUDGET is not None:
+        return AUTO_BUDGET
+    raw = os.environ.get(BUDGET_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value > 0 and math.isfinite(value) else None
 
 
 @dataclass(frozen=True)
@@ -123,6 +144,8 @@ def evaluate_strategy(
             continue
         name = engine.name
         width = strategy.width()
+        if respect_auto_limit and cap.auto_min_qubits is not None and width < cap.auto_min_qubits:
+            continue  # the engine asks `auto` to leave this width to the others (not listed)
         if respect_auto_limit and strategy.auto_max_qubits is not None and width > strategy.auto_max_qubits:
             out.rejections.append(
                 Rejection(
