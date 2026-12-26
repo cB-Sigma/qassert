@@ -1,0 +1,52 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "circuit": {
+      "num_qubits": 2,
+      "gates": [
+        { "g": "h", "q": [0] },
+        { "g": "x", "q": [1], "c": [[0, 1]] }
+      ],
+      "sha256": "ce7d211a038df8515d24de7c1e1140c3e3f9d42b6d622e90bcce43a3029a7c6d"
+    }
+  },
+  "claim": {
+    "type": "state",
+    "verdict": "pass",
+    "scope": "interpreted",
+    "atol": [4722366482869645, "4722366482869645213696"],
+    "circuit": "circuit",
+    "logical_qubits": 2,
+    "qubits": [0, 1],
+    "up_to_global_phase": true,
+    "target": {
+      "kind": "probabilities",
+      "entries": [
+        [
+          0,
+          [1, 2]
+        ],
+        [
+          3,
+          [1, 2]
+        ]
+      ]
+    }
+  },
+  "evidence": {
+    "type": "recompute"
+  },
+  "context": {
+    "description": "Outcome probabilities of the Bell circuit are exactly {00: 1/2, 11: 1/2}; total variation 0."
+  },
+  "sha256": "7e73949c0f3f67a4f6ed6a29550194a801f0a31f096e694f92dbac7826aa059d"
+}

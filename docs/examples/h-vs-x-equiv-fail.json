@@ -1,0 +1,48 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        { "g": "h", "q": [0] }
+      ],
+      "sha256": "e7063d63774a07b923b0afaf33dce35e6829a42257f4b2d91af7bf54828394af"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        { "g": "x", "q": [0] }
+      ],
+      "sha256": "d182fdfe87b786b7d8a1f50209b921fa21b297cd502ec148690890af18570ba3"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "fail",
+    "scope": "interpreted",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "witness",
+    "x": 0,
+    "y": 0,
+    "s": 0
+  },
+  "context": {
+    "description": "Witness |0>: <0|H^dagger X|0> = 1/sqrt(2), so the phase-free operator distance is at least sqrt(2 - sqrt(2)) = 0.765 > atol."
+  },
+  "sha256": "2be816acb67717b428ff10e3b330cd86bfa1a62fca5f8d4ecfb15c2af7af366a"
+}

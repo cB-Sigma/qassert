@@ -1,0 +1,50 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        { "g": "t", "q": [0] },
+        { "g": "t", "q": [0] },
+        { "g": "t", "q": [0] },
+        { "g": "t", "q": [0] },
+        { "g": "t", "q": [0] },
+        { "g": "t", "q": [0] },
+        { "g": "t", "q": [0] }
+      ],
+      "sha256": "8faa18a31872ccebc34e0286ead1c7b3bad6f9bf7d3f0dcf31e2d49f537e3017"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [],
+      "sha256": "4b0f7f0dfc04e1ecf47aae140312a28e8d5812c09f3c59f21cbc6b98e478cad5"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": false
+  },
+  "evidence": {
+    "type": "phase",
+    "power": 0
+  },
+  "context": {
+    "description": "INVALID on purpose: one T gate was removed without updating the hashes. Expected: invalid, hash_mismatch."
+  },
+  "sha256": "ffd88d33bd90f1f4a0085d7ce18b4a1b24a2d212a8a27137ec9b708c8a60ce4c"
+}

@@ -1,0 +1,46 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 16,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        { "g": "rz", "q": [0], "a": [[1, 2, "3fe921fb54442d60"]] }
+      ],
+      "sha256": "96dd40d5be2e66efa26bbc1f42b85fd3e3b70664f5054fa74abb4a34192a8786"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        { "g": "t", "q": [0] }
+      ],
+      "sha256": "47383c3e62978e599b53978a14882f924c7bbc0c489cae783be9d0af4302ab24"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "phase",
+    "power": 1
+  },
+  "context": {
+    "description": "INVALID on purpose: the float 0.7853981633974563 is 72 units in the last place from pi/4. Expected: invalid, angle_rule."
+  },
+  "sha256": "837cc0b3803128ad8850ded818f174ae5c3aaf38980e5a6094178a85092b21f0"
+}
