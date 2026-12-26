@@ -462,7 +462,9 @@ circuit must leave unchanged).
 - **Limits.** With `atol < 5e-8`, QCEC's ZX checker can accept a phase
   difference below 5e-8 that none of the simulated inputs exposes. QCEC results
   near its tolerance, timeouts and "no information" are `inconclusive`
-  (QA902/QA903), never a pass.
+  (QA902/QA903), never a pass. Circuits with a user-defined gate that is named
+  like a standard gate (`s`, `cx`, ...) are not given to QCEC, which identifies
+  gates by name: above the operator limit they are `inconclusive` (QA902).
 
 ### trace
 

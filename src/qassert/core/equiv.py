@@ -1205,6 +1205,16 @@ def _equiv(
         else:
             message = f"No engine can compare these {n}-qubit circuits."
             hint = "See details.engine.selection for the reason each engine gave."
+            fake = _sim.impersonated_gate(pa) or _sim.impersonated_gate(pb)
+            if fake is not None:
+                message += (
+                    f" A user-defined gate is named '{fake}' like a standard gate; equivalence checkers that "
+                    "identify gates by name would check the standard gate instead, so they are not used."
+                )
+                hint = (
+                    f"Give the gate a name of its own, or compare with method='operator' (up to "
+                    f"{MAX_OPERATOR_QUBITS} qubits)."
+                )
         result = CheckResult(
             TOOL,
             "inconclusive",

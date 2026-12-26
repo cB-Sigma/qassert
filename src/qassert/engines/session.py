@@ -44,16 +44,33 @@ class EngineFailure(Exception):
         self.error = error
 
 
+#: A dense result of an engine that reports no error bound must be normalised (a statevector) or
+#: have normalised columns (a unitary) to within this; with a bound, to within the bound plus this.
+NORM_TOLERANCE = 1e-9
+
+
 class _Guarded:
     """Proxy for a third-party engine.
 
     Any exception of an operation other than :class:`EngineUnsupported`, and a
-    result of the wrong shape, is reported as an :class:`EngineFailure`
-    (verdict "error", QA906) instead of escaping the check as a traceback.
+    result that is not what the operation must return (wrong type or shape,
+    non-finite entries, a statevector that is not normalised, trajectory items
+    that are not the circuit's operations in order), is reported as an
+    :class:`EngineFailure` (verdict "error", QA906) instead of escaping the
+    check as a traceback or deciding it. ``weaker`` is called when a result
+    carries a non-zero error bound (``Bounded``): that result is ``bounded``
+    whatever the engine declares.
     """
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, weaker: Callable[[], None] | None = None) -> None:
         object.__setattr__(self, "_engine", engine)
+        object.__setattr__(self, "_weaker", weaker)
+
+    def _note(self, result: Any) -> None:
+        from qassert.engines.base import Bounded
+
+        if isinstance(result, Bounded) and not result.error_bound == 0 and self._weaker is not None:
+            self._weaker()
 
     def __getattr__(self, attr: str) -> Any:
         value = getattr(self._engine, attr)
@@ -71,32 +88,47 @@ class _Guarded:
 
         def call(*args: Any, **kwargs: Any) -> Any:
             result = guarded(lambda: value(*args, **kwargs))
+            prepared = args[0] if args else None
+            width = getattr(prepared, "num_qubits", None)
             if attr == "trajectory":
                 iterator = guarded(lambda: iter(result))
+                expected = list(getattr(prepared, "ops", []) or [])
 
                 def steps() -> Any:
+                    count = 0
                     while True:
                         try:
                             item = guarded(lambda: next(iterator))
                         except StopIteration:
+                            guarded(lambda: _check_trajectory_end(count, len(expected)))
                             return
+                        guarded(lambda: _check_trajectory_item(item, count, expected, width))
+                        self._note(item[1])
+                        count += 1
                         yield item
 
                 return steps()
             if attr in ("statevector", "unitary") and args:
-                guarded(lambda: _check_shape(result, attr, getattr(args[0], "num_qubits", None)))
+                from_zero = attr == "unitary" or (len(args) < 2 and kwargs.get("initial") is None) or (
+                    len(args) >= 2 and args[1] is None
+                )
+                guarded(lambda: _check_shape(result, attr, width, normalised=from_zero))
+            elif attr == "equivalence":
+                guarded(lambda: _check_outcome(result))
+            self._note(result)
             return result
 
         return call
 
 
-def _check_shape(result: Any, operation: str, num_qubits: int | None) -> None:
-    """Raise when a dense result is not an array of the right shape with finite entries."""
+def _check_shape(result: Any, operation: str, num_qubits: int | None, *, normalised: bool = True) -> None:
+    """Raise when a dense result is not an array of the right shape with finite entries and unit norm
+    (``normalised``: a statevector from |0...0>, or the columns of a unitary)."""
     import numpy as np
 
     from qassert.engines.base import unwrap
 
-    value, _bound = unwrap(result)
+    value, bound = unwrap(result)
     if num_qubits is None:
         return
     dim = 2 ** int(num_qubits)
@@ -106,10 +138,44 @@ def _check_shape(result: Any, operation: str, num_qubits: int | None) -> None:
         raise ValueError(f"{operation}() returned shape {array.shape}, expected {expected}")
     if not np.all(np.isfinite(array)):
         raise ValueError(f"{operation}() returned NaN or infinite entries")
+    if not normalised:
+        return
+    norms = np.linalg.norm(array, axis=0)
+    worst = float(np.max(np.abs(norms - 1.0)))
+    if not worst <= bound + NORM_TOLERANCE:
+        what = "a statevector of norm" if operation == "statevector" else "a matrix with a column of norm"
+        raise ValueError(
+            f"{operation}() returned {what} {float(norms.flat[int(np.argmax(np.abs(norms - 1.0)))]):.12g}, "
+            f"not 1 (reported error bound: {bound:g})"
+        )
+
+
+def _check_trajectory_item(item: Any, position: int, expected: list[Any], num_qubits: int | None) -> None:
+    if not isinstance(item, tuple) or len(item) != 2:
+        raise ValueError(f"trajectory() yielded {type(item).__name__}, expected a pair (op, statevector)")
+    if position >= len(expected) or item[0] is not expected[position]:
+        raise ValueError(f"trajectory() item {position} is not operation {position} of the circuit")
+    _check_shape(item[1], "statevector", num_qubits)
+
+
+def _check_trajectory_end(count: int, expected: int) -> None:
+    if count != expected:
+        raise ValueError(f"trajectory() yielded {count} states for {expected} operations")
+
+
+def _check_outcome(result: Any) -> None:
+    from qassert.engines.base import EquivalenceOutcome
+
+    if not isinstance(result, EquivalenceOutcome) or not isinstance(result.criterion, str):
+        raise ValueError(f"equivalence() returned {result!r}, expected an EquivalenceOutcome")
 
 
 class Choice:
-    """The engine selected for a check: ``engine`` runs ``operation`` at ``guarantee``."""
+    """The engine selected for a check: ``engine`` runs ``operation`` at ``guarantee``.
+
+    ``guarantee`` is the declared one. ``weakened`` becomes True when the engine returns a result
+    with a non-zero error bound: a single result can be weaker than the declaration, never stronger.
+    """
 
     def __init__(self, candidate: Candidate) -> None:
         self.candidate = candidate
@@ -117,7 +183,18 @@ class Choice:
         self.name: str = engine.name
         self.operation: str = candidate.operation
         self.guarantee: str = candidate.guarantee
-        self.engine: Any = engine if registry.source(engine.name) == "builtin" else _Guarded(engine)
+        self.weakened = False
+        self.engine: Any = engine if registry.source(engine.name) == "builtin" else _Guarded(engine, self._weaker)
+
+    def _weaker(self) -> None:
+        self.weakened = True
+
+    def effective_guarantee(self) -> str:
+        """The declared guarantee, or ``bounded`` when a result came with an error bound and the
+        declaration is stronger."""
+        if self.weakened and guarantee_rank(self.guarantee) < guarantee_rank("bounded"):
+            return "bounded"
+        return self.guarantee
 
 
 class Session:
@@ -203,7 +280,7 @@ class Session:
         """Guarantee of the engine result that backs the verdict (None: no engine ran)."""
         if self._backing is not None:
             return self._backing[0]
-        return None if self.choice is None else self.choice.guarantee
+        return None if self.choice is None else self.choice.effective_guarantee()
 
     def describe(self) -> dict[str, Any]:
         """The ``details.engine`` record."""

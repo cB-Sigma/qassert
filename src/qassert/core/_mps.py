@@ -403,13 +403,16 @@ class Simulator:
         state.phase = complex(np.exp(1j * float(prepared.global_phase)))
         record = Run(state, 0.0)
         bound = 0.0
-        matrices: dict[int, np.ndarray | None] = {}
+        # Keyed by id(), so the entry keeps the operation alive: the operations of a definition
+        # are temporaries (qiskit builds a new object on every access), and the id of a collected
+        # one is reused by the next, which would hand a gate the matrix of a different gate.
+        matrices: dict[int, tuple[Any, np.ndarray | None]] = {}
 
         def matrix_of(operation: Any) -> np.ndarray | None:
             key = id(operation)
             if key not in matrices:
-                matrices[key] = _sim.op_matrix(operation)
-            return matrices[key]
+                matrices[key] = (operation, _sim.op_matrix(operation))
+            return matrices[key][1]
 
         def apply(operation: Any, qubits: Sequence[int], index: int, depth: int = 0) -> None:
             nonlocal bound

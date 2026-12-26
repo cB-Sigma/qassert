@@ -189,7 +189,9 @@ What qassert does with it is fixed in one place
   natural norm of the operation: 2-norm for a statevector, trace norm for a
   density matrix, total variation for probabilities, operator norm for a
   unitary. A bare value from a `bounded` operation has no bound, so the result
-  is "inconclusive".
+  is "inconclusive". An engine that declares `exact` may still return
+  `Bounded(value, error_bound)` for a single result; a non-zero bound makes that
+  result `bounded`.
 - `heuristic`: the result is always "inconclusive".
 - For `equivalence`, only the criteria `equivalent`,
   `equivalent_up_to_global_phase` and `not_equivalent` carry your declared
@@ -224,9 +226,23 @@ query-state section of `qassert/core/states.py`). Used anywhere else (`equiv`,
   `details.engine.selection.rejected`).
 
 If something only turns out to be impossible while running, raise
-`EngineUnsupported(reason)`. Any other exception from an operation, and a
-statevector or unitary of the wrong shape, becomes verdict "error" with QA906
-naming your engine; it never crashes the caller.
+`EngineUnsupported(reason)` (from a `bounded` engine the check is then
+inconclusive; from the others `assert_state` and `trace` try the circuit as a
+dynamic one). Any other exception from an operation becomes verdict "error"
+with QA906 naming your engine; it never crashes the caller. So does a result
+that cannot be right: a statevector or unitary of the wrong shape or with
+non-finite entries, a statevector from |0...0> that is not normalised (a
+unitary whose columns are not) to within its error bound plus 1e-9, trajectory
+items that are not `(prepared.ops[i], statevector)` in order and one per
+operation, or an `equivalence` result that is not an `EquivalenceOutcome`.
+
+Do not identify gates by name. `operation.name == "cx"` does not make an
+operation a CNOT: users can call their own gates anything. Use the operation's
+matrix (`qassert.core._sim.op_matrix`), or check
+`qassert.core._sim.is_standard_gate(operation)` before trusting the name. If
+your back end goes by names internally, return None from `estimate` when
+`qassert.core._sim.impersonated_gate(prepared)` is not None, as the built-in
+`stabilizer` and `qcec` engines do.
 
 ## How an engine gets selected
 

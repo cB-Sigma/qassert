@@ -36,21 +36,46 @@ def qcec_options(atol: float, factor: float = 1.0) -> dict[str, Any]:
 
 
 def run_qcec(a: Any, b: Any, timeout: float, **options: Any) -> tuple[str, str | None]:
-    """Run QCEC in a killable worker. Returns (EquivalenceCriterion name | 'timeout' | 'error', message)."""
+    """Run QCEC in a killable worker. Returns (EquivalenceCriterion name | 'timeout' | 'error', message).
+
+    QCEC runs its checkers in parallel and stops at the first conclusion. Two of them are
+    incomplete: the ZX checker cannot prove a difference and random simulation cannot prove
+    equivalence. When both finish before the complete (alternating decision-diagram) checker,
+    which happens for small circuits on a busy machine, and the ZX checker did not reduce the
+    circuit to the identity, QCEC returns ``no_information`` without waiting for the complete
+    checker. That answer depends on thread timing, so it is not taken as final: the check is
+    run once more in the remaining time without the ZX checker, where a conclusion can only come
+    from a decision-diagram checker. The second answer replaces the first unless it is a timeout
+    or an error.
+    """
+    import time
+
     try:
         from mqt.qcec import verify_with_hard_timeout
     except ImportError as exc:
         return "error", f"mqt.qcec is not available: {exc}"
-    try:
-        result = verify_with_hard_timeout(
-            a, b, timeout + QCEC_GRACE_SECONDS, timeout=float(timeout), seed=QCEC_SEED, **options
-        )
-    except TimeoutError:
-        return "timeout", f"QCEC did not finish within {timeout:g} s"
-    except Exception as exc:  # noqa: BLE001 - worker failures must not crash the check
-        lines = [line for line in str(exc).strip().splitlines() if line.strip()]
-        return "error", lines[-1] if lines else type(exc).__name__
-    return str(result.get("equivalence", "no_information")), None
+
+    def attempt(seconds: float, **settings: Any) -> tuple[str, str | None]:
+        try:
+            result = verify_with_hard_timeout(
+                a, b, seconds + QCEC_GRACE_SECONDS, timeout=float(seconds), seed=QCEC_SEED, **settings
+            )
+        except TimeoutError:
+            return "timeout", f"QCEC did not finish within {timeout:g} s"
+        except Exception as exc:  # noqa: BLE001 - worker failures must not crash the check
+            lines = [line for line in str(exc).strip().splitlines() if line.strip()]
+            return "error", lines[-1] if lines else type(exc).__name__
+        return str(result.get("equivalence", "no_information")), None
+
+    started = time.monotonic()
+    outcome = attempt(timeout, **options)
+    if outcome[0] == "no_information" and options.get("run_zx_checker", True):
+        left = timeout - (time.monotonic() - started)
+        if left > 0:
+            again = attempt(left, **{**options, "run_zx_checker": False})
+            if again[0] not in ("timeout", "error"):
+                return again
+    return outcome
 
 
 def _qcec_version() -> str:
@@ -80,6 +105,10 @@ class QcecEngine(Engine):
         if operation != EQUIVALENCE or not isinstance(circuit, Prepared) or circuit.unsupported is not None:
             return None
         if _sim.hides_nonunitary(circuit):
+            return None
+        if _sim.impersonated_gate(circuit) is not None:
+            # QCEC's circuit importer identifies gates by name: a user-defined gate called "s" or
+            # "cx" would be checked as the standard gate of that name
             return None
         n = circuit.num_qubits if num_qubits is None else int(num_qubits)
         # Decision-diagram sizes are not predictable from the circuit; this is a nominal figure

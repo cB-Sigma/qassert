@@ -44,16 +44,25 @@ class StabilizerEngine(Engine):
         from qiskit import QuantumCircuit
         from qiskit.quantum_info import Clifford
 
+        if _sim.impersonated_gate(circuit) is not None:
+            # qiskit's Clifford identifies gates by name: a user-defined gate called "s" would be
+            # simulated as S whatever it does
+            return None
         seen: dict[Any, bool] = {}
         for op in circuit.ops:
             operation_ = op.operation
             params = list(getattr(operation_, "params", []) or [])
-            if operation_.name in EXACT_CLIFFORD_GATES and not params:
+            # the name says what a gate is only for a Qiskit standard gate (a user-defined gate may be
+            # called "s"); `assert_state` compares every other gate with the Clifford qiskit simulates
+            standard = _sim.is_standard_gate(operation_)
+            if standard and operation_.name in EXACT_CLIFFORD_GATES and not params:
                 continue
-            try:
-                key: Any = (operation_.name, operation_.num_qubits, tuple(float(p) for p in params))
-            except (TypeError, ValueError):
-                key = None
+            key: Any = None
+            if standard:
+                try:
+                    key = (operation_.name, operation_.num_qubits, tuple(float(p) for p in params))
+                except (TypeError, ValueError):
+                    key = None
             if key is not None and key in seen:
                 ok = seen[key]
             else:

@@ -894,14 +894,38 @@ def _assert_state(
         state, error_bound = _engines.unwrap(raw)
         if choice.guarantee == "bounded" and not isinstance(raw, _engines.Bounded):
             error_bound = None  # an approximate engine that reports no bound cannot back a verdict
-    except _engines.EngineUnsupported:
+    except _engines.EngineUnsupported as exc:
+        if choice.guarantee == "bounded" and not isinstance(exc.detail, _sim.Unsupported):
+            # an approximate engine gave up (e.g. its error bound grew too large): nothing is decided,
+            # and the circuit is not a dynamic one
+            message = f"Engine '{choice.name}' could not simulate the circuit: {exc}."
+            return CheckResult(
+                TOOL,
+                "inconclusive",
+                message,
+                confidence="none",
+                metrics={"num_qubits": n, "num_qubits_compared": k},
+                findings=[
+                    Finding(
+                        "QA902",
+                        message,
+                        severity="warning",
+                        hint="Use engine='auto' (an exact engine at this width), or raise the engine's accuracy "
+                        "(for 'mps': QASSERT_MPS_MAX_BOND).",
+                    )
+                ]
+                + info,
+                details=details,
+            )
         return dynamic()  # e.g. a composite instruction that resets or measures inside
 
+    leak_norm = 0.0
     if total > n:
         # Ancillas are the high bits: the part of the state with every ancilla in |0> is state[:2**n].
         leak = float(np.sum(np.abs(state[2**n :]) ** 2))
-        if math.sqrt(leak) > atol:
-            session.evidence(atol=atol, distance=math.sqrt(leak), error_bound=error_bound)
+        leak_norm = math.sqrt(leak)
+        if leak_norm > atol:
+            session.evidence(atol=atol, distance=leak_norm, error_bound=error_bound)
             return _ancilla_failure(state, n, total, leak, atol, k, details, info)
 
     def reduce(full: np.ndarray) -> np.ndarray:
@@ -923,8 +947,12 @@ def _assert_state(
 
     actual = reduce(state)
     cmp = compare(actual)
-    # every criterion above is 1-Lipschitz in the 2-norm of the state, so the engine's bound carries over
-    session.evidence(atol=atol, distance=cmp.distance, error_bound=error_bound)
+    # Every criterion above is 1-Lipschitz in the 2-norm of the state, so the engine's bound carries
+    # over. A pass asserts two things, that the ancillas end in |0> and that the state matches: both
+    # distances must clear atol by the bound, so the larger one is the evidence of a pass.
+    session.evidence(
+        atol=atol, distance=max(cmp.distance, leak_norm) if cmp.match else cmp.distance, error_bound=error_bound
+    )
     if tgt.kind == "probabilities":
         details["compared"] = "probabilities"
     elif is_subset:
@@ -1447,13 +1475,17 @@ def _clifford_deviation(operation: Any, cache: dict[Any, float | None]) -> float
     """
     name = operation.name
     params = list(getattr(operation, "params", []) or [])
-    if name in _EXACT_CLIFFORD_GATES and not params:
+    # Only a Qiskit standard gate is known by its name. A user-defined gate that is merely called
+    # "s" is simulated by qiskit as S; its own matrix is compared with that below, every time.
+    standard = _sim.is_standard_gate(operation)
+    if standard and name in _EXACT_CLIFFORD_GATES and not params:
         return 0.0
     key: Any = None
-    try:
-        key = (name, operation.num_qubits, tuple(float(p) for p in params))
-    except (TypeError, ValueError):
-        key = None
+    if standard:
+        try:
+            key = (name, operation.num_qubits, tuple(float(p) for p in params))
+        except (TypeError, ValueError):
+            key = None
     if key is not None and key in cache:
         return cache[key]
     result: float | None

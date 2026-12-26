@@ -497,6 +497,9 @@ class Capability:
   of a density matrix, total variation of probabilities, operator norm of a
   unitary). A bare value from an exact engine means bound 0; from a `bounded`
   engine it means "no bound", which the verdict rule answers with inconclusive.
+  A single result can be weaker than the declared guarantee, never stronger: a
+  `Bounded` with a non-zero bound from an engine that declares `exact` (or
+  stronger) is treated as `bounded` (`details.engine.guarantee` says so).
 - **Equivalence answers.** `EquivalenceOutcome(criterion, message)`, criterion
   in QCEC's vocabulary: `equivalent`, `equivalent_up_to_global_phase`,
   `not_equivalent` (decisive: they carry the engine's declared guarantee), and
@@ -515,6 +518,26 @@ Built-in engines:
 
 `statevector` and `branch` share the dense kernel (`core._sim`), so they are
 not independent of each other.
+
+Gate names. Qiskit's `Clifford` / `StabilizerState` and the MQT circuit
+importer identify gates by *name*: a user-defined gate that is called `s`,
+`cx`, ... (or contains one in its definition) would be replaced by the
+standard gate of that name. `_sim.is_standard_gate` is true only for an
+operation whose class is the Qiskit class that owns its name, and
+`_sim.impersonated_gate(prepared)` finds an operation that carries a known
+gate name without being that gate. `stabilizer` and `qcec` decline such a
+circuit in `estimate` (it then goes to an engine that uses the gate's own
+matrix, or the check is inconclusive), and the Clifford-rounding bound of the
+stabilizer path trusts and caches by name only for standard gates. The dense
+kernel, `aer` and `mps` never go by the name.
+
+`qcec` and thread timing. QCEC runs its checkers in parallel and returns
+`no_information` when the two incomplete ones (ZX: cannot prove a difference;
+random simulation: cannot prove equivalence) finish before the complete
+decision-diagram checker and the ZX checker did not reduce the circuit to the
+identity. That depends on the load of the machine, so the engine asks once
+more in the remaining time with `run_zx_checker=False` and reports the second
+answer unless it is a timeout or an error.
 
 Bundled adapters, loaded as plugins through qassert's own entry points (not
 built-ins: they lose exact ties to built-ins and can be switched off with
@@ -593,7 +616,12 @@ cannot bypass it.
 `assert_state` (dense path) reports evidence: every criterion it uses (trace
 distance, strict 2-norm distance, total variation, reduced-state trace
 distance, ancilla leakage) is 1-Lipschitz in the 2-norm of the state, so a
-statevector bound carries over unchanged. The `query_state` path reports
+statevector bound carries over unchanged. A pass asserts both that the
+ancillas end in |0> and that the state matches, so the distance reported for a
+pass is the larger of the leakage norm and the compared distance. An
+approximate engine that gives up while running (`EngineUnsupported` from a
+`bounded` engine, e.g. `mps` once its bound exceeds 1) makes the check
+inconclusive (QA902). The `query_state` path reports
 evidence with derived bounds, `eps` the circuit's and `eps_t` the target
 circuit's bound: ancilla leakage `eps`; whole-register state target up to a
 global phase `eps + max(1, ||phi||) eps_t / (1 - eps_t)`; with the phase
@@ -721,8 +749,14 @@ and summaries that name it ("(engine 'x')"), while the QCEC engine keeps
   behaviour of the built-in engines.
 - Built-in names and `auto` / `cross-check` cannot be registered or replaced.
 - Third-party engines run behind a proxy: an exception in an operation (other
-  than `EngineUnsupported`), or a statevector / unitary of the wrong shape or
-  with non-finite entries, becomes verdict "error" with QA906. Exceptions of
+  than `EngineUnsupported`), or a result that cannot be right, becomes verdict
+  "error" with QA906: a statevector / unitary of the wrong shape or with
+  non-finite entries; a statevector from |0...0> whose norm (a unitary whose
+  column norms) differs from 1 by more than its error bound plus 1e-9 (the
+  comparison up to a global phase measures the part of the state orthogonal to
+  the target, which is zero for the zero vector); trajectory items that are
+  not `(prepared.ops[i], statevector)` in order, one per operation; an
+  `equivalence` result that is not an `EquivalenceOutcome`. Exceptions of
   built-in engines propagate as before (programming errors).
 - An installed plugin takes part in `auto` like any engine: one that declares
   a stronger guarantee, or the same guarantee at lower cost, is selected. Its
