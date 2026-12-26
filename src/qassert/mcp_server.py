@@ -55,6 +55,8 @@ Use it to verify quantum code you write before claiming it works:
 - trace_circuit: show the state after every gate, to find where a circuit goes wrong.
 - circuit_cost: gate counts and depth after transpiling to a hardware-like target.
 - qassert_info: finding codes, conventions and the available engines.
+- qassert_lint: static check of Qiskit Python source (or a notebook) for APIs that were removed or changed
+  (execute, qiskit.Aer, qc.cnot, c_if, V1 primitives ...), with the version, the fix and a source for each.
 Check tools take an optional `engine`: 'auto' (default), 'cross-check' (two independent engines must
 agree) or an engine name listed by qassert_info.
 
@@ -333,6 +335,44 @@ def circuit_cost(
     return _guard("cost", run)
 
 
+def qassert_lint(
+    source: Annotated[str, Field(description=(
+        "The Python source text to lint (the code itself, not a path), or the JSON text of a Jupyter notebook "
+        "(.ipynb): then every code cell is linted and findings carry `cell` (1-based position among all cells) "
+        "and the line within the cell. The text is parsed, never executed or imported, and no file is read."))],
+    filename: Annotated[str | None, Field(description=(
+        "Name to show in the findings' `location.path` (it is not opened). A name ending in '.ipynb' makes "
+        "`source` a notebook; otherwise that is detected from the text."))] = None,
+    qiskit_version: Annotated[str | None, Field(description=(
+        "Qiskit version the code must run on, e.g. '2.1' or '1.4'. Default: the qiskit installed on the server "
+        "(see details.target). A rule is an error from the version that removed the API and a warning from the "
+        "version that deprecated it; below that it does not fire."))] = None,
+    package_versions: Annotated[dict[str, str] | None, Field(description=(
+        "Target versions of other packages with version-dependent rules, e.g. {'qiskit-ibm-runtime': '0.30'}. "
+        "Default: installed on the server, else latest."))] = None,
+    select: Annotated[list[str] | None, Field(description="Only these rules (ids like 'QL015' or names).")] = None,
+    ignore: Annotated[list[str] | None, Field(description="Skip these rules (ids or names).")] = None,
+    fail_on: Annotated[str, Field(description=(
+        "Lowest severity that makes the verdict 'fail': 'warning' (default), 'error', 'info' or 'never'."))] = "warning",
+    fix: Annotated[bool, Field(description=(
+        "true: also apply the rewrites that are provably equivalent (method renames such as cnot -> cx, "
+        "bind_parameters -> assign_parameters, imports that moved unchanged such as qiskit.providers.aer -> "
+        "qiskit_aer). The fixed text is returned in details.fixed_source (null if nothing changed) and the "
+        "findings are those that remain. Nothing is written anywhere."))] = False,
+    sarif: Annotated[bool, Field(description="true: also return the findings as a SARIF 2.1.0 log in details.sarif.")] = False,
+) -> dict[str, Any]:
+    def run():
+        from qassert import lint
+
+        result = lint.lint_source(source, filename=filename, qiskit_version=qiskit_version,
+                                  package_versions=package_versions, select=select, ignore=ignore,
+                                  fail_on=fail_on, fix=bool(fix))
+        if sarif:
+            result.details["sarif"] = lint.to_sarif(result)
+        return result
+    return _guard("lint", run)
+
+
 def _engines() -> list[dict[str, Any]]:
     try:
         from qassert.engines import registry
@@ -445,6 +485,26 @@ _DESCRIPTIONS = {
     ),
 }
 
+_DESCRIPTIONS["qassert_lint"] = (
+    "Statically check Qiskit Python source (or a Jupyter notebook) for API drift: functions, methods, modules "
+    "and arguments that Qiskit 1.0 / 2.0 or qiskit-ibm-runtime removed or deprecated (execute, qiskit.Aer, "
+    "BasicAer, IBMQ, qiskit.opflow, qiskit.algorithms, QuantumInstance, qc.cnot / toffoli / bind_parameters / "
+    "qasm(), c_if, V1 Sampler / Estimator, qiskit.pulse, assemble, backend.run on IBM hardware, "
+    "ibmq_qasm_simulator ...), and for code that still treats V2 primitives like V1 (result.quasi_dists, "
+    "run(circuits=...), a bare circuit instead of a list of pubs, result[0].data.<wrong register name>, "
+    "measure_all() on a circuit that already has classical bits). Use it on Qiskit code you wrote BEFORE "
+    "running it: such code fails at import or, worse, after a hardware job has finished. Each finding has code "
+    "(QL001...), severity ('error' = removed at the target version, 'warning' = deprecated or a likely silent "
+    "bug, 'info' = receiver type not proven), message, `hint` (the concrete replacement), `location` (path, "
+    "1-based line and column; `cell` for notebooks) and `data` (deprecated_in / removed_in, `source` = release "
+    "notes URL, `fixable`). Verdicts: 'pass' = no finding at or above `fail_on` (this says nothing else about "
+    "the program: `confidence` is always 'none'); 'fail' = findings; 'inconclusive' = some notebook cell could "
+    "not be parsed (QL900) and nothing failed; 'error' = the text is not valid Python (QA904) or an option is "
+    "invalid. The analysis is conservative: it reports only what it can prove from the text (imports are "
+    "resolved through aliases; method rules need a receiver that is certainly a QuantumCircuit), so a pass is "
+    "not a guarantee that no removed API is used. Pure static analysis: nothing is executed."
+)
+
 TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "assert_state": assert_state,
     "trace_circuit": trace_circuit,
@@ -452,6 +512,7 @@ TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "circuit_cost": circuit_cost,
     "qassert_info": qassert_info,
 }
+TOOLS["qassert_lint"] = qassert_lint
 
 
 def build_server():

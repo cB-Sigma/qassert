@@ -43,6 +43,12 @@ src/qassert/
   cli.py             `qassert` command
   mcp_server.py      MCP server `qassert-mcp`
   pytest_plugin.py   pytest helpers / fixtures
+  lint/              `qassert lint`: static analysis of Python source for Qiskit API drift (see "Lint")
+    rules.py         the rules: metadata (versions, sources, precision) and detection
+    _analysis.py     scopes, import resolution, value kinds of one module (ast only)
+    _engine.py       targets, severities, findings, autofix, CheckResult; lint_source / lint_paths
+    _notebook.py     .ipynb: code cells as one module, positions mapped back to cells
+    sarif.py         SARIF 2.1.0 output
 tests/
 ```
 
@@ -1027,6 +1033,158 @@ A third-party engine must:
 7. use a distinct `implementation` only if it shares no simulation code with
    another engine of a different `implementation`.
 
+## Lint
+
+`qassert lint` (CLI), `qassert_lint` (MCP), `qassert.lint.lint_source` /
+`lint_paths` and `assert_lint_ok` (pytest) find uses of Qiskit APIs that were
+removed or changed, in Python source and notebooks. Unlike every other check
+it does not take a circuit, and it is the only one that reads user *programs*
+without running them. Rules, versions and sources: `docs/lint-rules.md`
+(a test keeps it in step with `lint/rules.py`).
+
+**No execution, ever.** Source text is parsed with `compile(..., PyCF_ONLY_AST)`
+and analysed as a tree. Nothing is imported, no bytecode is produced, no
+`__pycache__` is written. `lint_source` (and so the MCP tool) touches no file:
+`filename` is a label. `lint_paths` reads the files it is given, and with
+`fix=True` writes back those that change. (Contrast: `qassert state file.py`
+runs the file, as documented.)
+
+**Why a rule table and not "import it and see".** Importing would run the
+code, would only find what the *installed* Qiskit lacks, and would stop at the
+first error. A table answers for any target version, reports everything at
+once, and can say what to write instead. The price is recall: the linter knows
+a list of drift, not Qiskit's API. That limit is stated in every front end.
+
+### Analysis (`lint/_analysis.py`)
+
+One `Module` per source: the scope tree (module, functions, classes,
+comprehensions) with every binding of every name, built in one pass. Three
+queries, all flow-insensitive and all answering "unknown" (None) unless the
+source settles the matter:
+
+- `resolve(expr)`: the dotted name an expression refers to *through imports*.
+  `qk.QuantumCircuit` after `import qiskit as qk` is `qiskit.QuantumCircuit`.
+  A name resolves only if **every** binding of it in its scope is an import of
+  the same dotted name, so a function called `execute`, or `Aer = None` in an
+  `except` branch, ends the resolution. With exactly one `from x import *` a
+  name that is bound nowhere in the file and is not a builtin resolves to
+  `x.name`.
+- `kind(expr)`: what a value certainly is, from a small closed set (`circuit`,
+  `sampler_v2`, `estimator_v2`, the jobs and results that follow from them,
+  `runtime_service`, `ibm_backend`, `pass_manager`). Constructors are recognised
+  by resolved name; a name has a kind iff all its bindings (assignments,
+  annotated parameters) have that same kind; `self.attr` is followed within its
+  class; methods known to return a circuit carry the kind on. A binding that
+  refers to itself (`qc = qc.compose(x)`) neither proves nor disproves.
+- `origin(expr)`: the expression a name was assigned from, when it has exactly
+  one plain assignment. Used to follow `result = job.result()` back to the
+  `run([...])` call and its pubs.
+
+Flow-insensitivity is deliberate: it cannot say "at this line `qc` is a
+circuit", only "`qc` is a circuit everywhere", which is the condition under
+which a report is certain.
+
+### Rules (`lint/rules.py`)
+
+A `Rule` is data: `id` (`QL001` ...), `name`, `package`, `deprecated_in`,
+`removed_in` (or `since` + fixed `severity` for semantic rules, `retired_on`
+for a retired service), `sources` (URLs of the release notes / migration guide
+it was verified against), `fix` (the concrete suggestion), `autofix` (what
+`--fix` rewrites, if anything), `precision` and `precision_note`, `detection`.
+Detection is a handful of checkers that yield `Match` objects:
+
+| checker | rules | fires on |
+|---|---|---|
+| names | QL001-QL013, QL019-QL021, QL032-QL035, QL037-QL039, QL050, QL056 | an import, or an attribute chain / star-imported name, that resolves to a removed module or object (longest dotted prefix in the `NAMES` table). `from removed.module import a, b` is one finding; an import that fired silences the uses of that name |
+| circuit methods | QL014-QL018, QL033 | a removed method called on a value of kind `circuit` (`info`, without fix, on an unproven receiver for the few names nothing else has, in a file that imports qiskit and no other circuit framework) |
+| conditions | QL030, QL031 | `.c_if(...)`; `.operation.condition` / `.condition_bits` |
+| keywords | QL036, QL053, QL054 | removed keyword arguments of a callee that resolves to `transpile`, `generate_preset_pass_manager`, `QiskitRuntimeService`, the runtime primitives |
+| runtime | QL051, QL052, QL055 | `.run` on a backend that came from a `QiskitRuntimeService`; `.get_backend` on the service; the literal name of a retired cloud simulator |
+| V2 primitives | QL070, QL071 | V1 attributes on a V2 result; V1-style `run(...)` on a V2 primitive |
+| registers | QL072, QL073 | `measure_all()` on a circuit whose constructor certainly created classical bits that nothing else uses; `result[i].data.<name>` when the classical registers of pub `i` are known and `<name>` is not one of them |
+| in-place | QL074, QL075 | a circuit-returning method called as a statement; the None of an in-place method used as a value |
+
+The register rules need the registers of a circuit *name*: one assignment from
+`QuantumCircuit(...)` with literal sizes or named `ClassicalRegister`s,
+followed through `transpile`, `pass_manager.run`, `copy`, `decompose`,
+`assign_parameters`; `measure_all()` adds `meas`. The facts are dropped
+("unknown", no report) as soon as the name is passed to a function defined in
+the file, aliased, or has `add_register` / `measure_active` /
+`remove_final_measurements` called on it.
+
+### Targets, severities, verdict (`lint/_engine.py`)
+
+Each package with version-dependent rules has a target version (`qiskit`:
+option, else installed, else `LATEST_QISKIT`; `qiskit-ibm-runtime`,
+`qiskit-ibm-provider`: option, else installed, else "latest"). For a match with
+versions (D deprecated, R removed) and target T: `T >= R` -> `error`;
+`D <= T < R` -> `warning`; else no finding. Semantic rules have a fixed
+severity and a first version. Versions are compared as `(major, minor, patch)`
+of the leading digits; pre-1.0 versions are the `qiskit` package's.
+
+Verdict of a run over several documents, in this order:
+
+1. `error` for a bad option (unknown rule, malformed version; QA904), or when
+   nothing could be linted (every input unreadable / not Python);
+2. `fail` when a rule finding has severity `>= fail_on` (default `warning`;
+   `never` disables this);
+3. `inconclusive` when some document or notebook cell could not be parsed
+   (QA904 for a file, QL900 for a cell) and nothing failed;
+4. `pass`.
+
+`confidence` is always `none`. The scale (see "Guarantee scale") describes
+what backs a statement about a circuit; a lint verdict is a statement about
+which rules fired. Reporting `exact` would invite reading a lint pass as
+"this program is correct".
+
+Findings are `LintFinding` objects with the JSON shape of `Finding` (`code`,
+`title`, `severity`, `message`, `hint`, `location`, `data`). They are a class
+of their own so that `result.CODES` (the QA codes of the circuit checks, also
+served as `qassert://codes`) stays what it is; the lint rules are listed by
+`qassert lint --list-rules`. Input problems use the existing QA904.
+
+### Autofix
+
+A fix is a list of text edits attached to a match. Only two kinds exist:
+renaming an attribute or keyword token in place, and replacing one import
+statement by one or two import statements. A rewrite is offered only when the
+change is documented as a drop-in replacement (table in `docs/lint-rules.md`)
+and the code is proven to refer to the thing (resolved import, proven
+receiver). Applying: edits of findings that do not overlap are applied in one
+round, the text is linted again, and so on until no fix is left; a round whose
+result does not parse at least as well as its input is discarded. Unchanged
+text is preserved byte for byte (edits are by position; line endings are kept).
+
+Considered and rejected: rewriting `x.c_if(c, v)` to a `with qc.if_test` block
+(the same behaviour, but a different instruction in the circuit, so not
+"equivalent" for code that inspects `qc.data`; the rewritten text is in the
+hint instead); `qc.qasm()` -> `qasm2.dumps(qc)` (needs an import and the old
+method had formatting arguments); `Sampler` -> `StatevectorSampler` (the result
+type changes).
+
+### Notebooks (`lint/_notebook.py`)
+
+A notebook is one program, so its code cells are concatenated in document
+order and analysed as one module; positions are mapped back to `(cell, line in
+cell)`. A cell that parses as Python is taken as is. Otherwise line magics and
+shell escapes are replaced by `pass` on the same line (line numbers stay), a
+cell magic that still runs Python (`%%time` ...) loses its first line, and a
+cell of another language (`%%bash`) is left out. A cell that still does not
+parse is reported as QL900 and left out, which makes the verdict at best
+`inconclusive`. Top-level `await` is allowed. Notebooks whose kernel language
+is not Python are skipped. Outputs are never read. For SARIF, which must point
+into the `.ipynb` file itself, a small JSON scanner records the file line of
+every element of `cells[i].source`.
+
+### Output
+
+Text, JSON (the CheckResult) and SARIF 2.1.0 (`lint/sarif.py`): one run, all
+rules in `tool.driver.rules` (stable `ruleIndex`), `level` error / warning /
+note, `columnKind: unicodeCodePoints`, `partialFingerprints` that do not depend
+on line numbers, QA904 input problems as `toolExecutionNotifications`. The
+tests validate the output against the OASIS schema
+(`tests/data/sarif-schema-2.1.0.json`).
+
 ## Determinism
 
 Simulation is exact (statevector, operator, branch enumeration over measurement
@@ -1078,3 +1236,5 @@ to 10 decimal places.
 | QA906 | Engine cannot handle this input: a forced engine does not support it (data lists the engines that can), or a third-party engine raised / returned nonsense |
 | QA907 | Engines disagree: a cross-check got "pass" from one engine and "fail" from the other (both results in data), or the exact-arithmetic decision and the floating-point comparison of the same exact result disagree away from `atol`; a bug in qassert or an engine |
 | QA908 | Engine result cannot decide the check: the verdict rule turned a pass/fail into "inconclusive" (heuristic result, insufficient error bound), or a cross-check could not be completed |
+
+The lint rules have their own codes, `QL001` ... (`docs/lint-rules.md`, `qassert lint --list-rules`).

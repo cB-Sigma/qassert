@@ -20,6 +20,11 @@ It answers four questions:
 | trace | What is the state after each gate, and where does it go wrong? | `qassert trace` | `trace_circuit` |
 | cost | How many gates and how much depth after transpiling to a hardware-like target? | `qassert cost` | `circuit_cost` |
 
+A fifth command works on Python source instead of a circuit: `qassert lint`
+(MCP tool `qassert_lint`) finds Qiskit APIs that were removed or changed
+(`execute`, `qiskit.Aer`, `qc.cnot`, `c_if`, V1 primitives ...) without running
+the code. See [Lint](#lint-qiskit-api-drift).
+
 On a failure, qassert tries to diagnose common bugs. These include qubit-order
 (endianness) mistakes, phase-only errors, a single missing or extra single-qubit
 gate, and permuted wires. Each diagnosis comes as a coded finding with a hint.
@@ -198,6 +203,7 @@ error (QA904). See [Checks](#checks) for the exact rule.
 - `check_equivalence`
 - `trace_circuit`
 - `circuit_cost`
+- `qassert_lint` (Python source or notebook text, not a circuit; see [Lint](#lint-qiskit-api-drift))
 - `qassert_info` (conventions, finding codes, backend names)
 
 It also has a resource, `qassert://codes`.
@@ -836,6 +842,101 @@ and nothing else changes. `QASSERT_DISABLE_ENGINES=aer,mps,exact` hides plugins,
 `QASSERT_ENGINE_PLUGINS=0` hides all of them, and `QASSERT_AUTO_BUDGET=<cost>`
 makes `auto` refuse engines whose estimated cost (in amplitude updates) is
 higher. Writing your own engine: [docs/engines.md](docs/engines.md).
+
+## Lint (Qiskit API drift)
+
+Qiskit 1.0 and 2.0 removed much of what older code, and most code written by a
+language model, relies on. `qassert lint` finds those uses in Python files and
+Jupyter notebooks **statically**: the files are parsed (`ast`), never imported
+or run.
+
+```console
+$ qassert lint legacy.py
+legacy.py:1:36: QL001 error: `qiskit.execute` was removed in Qiskit 1.0 (deprecated in 0.46).
+    fix: Transpile, then run: `backend.run(transpile(qc, backend), shots=...)`, or use a V2 primitive: `StatevectorSampler().run([qc], shots=...)`.
+    source: https://quantum.cloud.ibm.com/docs/api/qiskit/release-notes/1.0
+legacy.py:1:45: QL002 error: `qiskit.Aer` was removed in Qiskit 1.0 (deprecated in 0.46).
+    fix: Use `qiskit_aer.Aer`.
+    autofix (--fix): import `Aer` from `qiskit_aer`
+    source: https://quantum.cloud.ibm.com/docs/api/qiskit/release-notes/1.0
+legacy.py:5:4: QL015 error: `qc.cnot()` was removed in Qiskit 1.0 (deprecated in 0.45).
+    fix: Use `qc.cx(...)`.
+    autofix (--fix): rename `.cnot(` to `.cx(`
+    source: https://quantum.cloud.ibm.com/docs/api/qiskit/release-notes/1.0
+legacy.py:8:14: QL070 error: `.quasi_dists` on a V2 sampler result (PrimitiveResult).
+    fix: Use `result[0].data.<register>.get_counts()` (register `meas` after `measure_all()`, `c` for `QuantumCircuit(n, n)`), or `result[0].join_data().get_counts()`.
+    source: https://quantum.cloud.ibm.com/docs/guides/qiskit-1.0-features#migrate-to-v2
+[FAIL] lint: 4 findings in 1 file (4 errors; target Qiskit 2.6.3)
+```
+
+```bash
+qassert lint src/ notebooks/                 # .py and .ipynb, recursively
+qassert lint job.py --qiskit-version 1.4     # judge against another Qiskit version
+qassert lint job.py --fix                    # apply the rewrites that are provably equivalent
+qassert lint . --format sarif > lint.sarif   # SARIF 2.1.0, e.g. for GitHub code scanning
+qassert lint - < snippet.py                  # stdin
+qassert lint --list-rules
+```
+
+- **Rules.** 45 rules (`QL001` ... `QL075`, `QL900`), each with the version that
+  deprecated and removed the API, a source (release notes or migration guide),
+  a concrete replacement and a statement of its precision:
+  [docs/lint-rules.md](docs/lint-rules.md). They cover removals of Qiskit 1.0
+  (`execute`, `qiskit.Aer`, `BasicAer`, `IBMQ`, `qiskit.providers.aer`,
+  `qiskit.opflow`, `qiskit.algorithms`, `QuantumInstance`, `qiskit.extensions`,
+  `qiskit.tools`, `qc.cnot` / `toffoli` / `mct` / `i`, `bind_parameters`,
+  `qc.qasm()`, `u1` / `u2` / `u3`, fake backends ...), of Qiskit 2.0 (`c_if`,
+  `Instruction.condition`, V1 `Sampler` / `Estimator`, `qiskit.pulse`,
+  `assemble` / `qobj`, `BackendV1`, removed `transpile()` arguments and
+  passes), deprecations of 2.x (circuit-library classes), qiskit-ibm-runtime
+  (`backend.run` on IBM hardware, `channel="ibm_quantum"`, `session=` /
+  `backend=`, `get_backend`, `ibmq_qasm_simulator`, `qiskit_ibm_provider`), and
+  code that still treats V2 primitives like V1 or trips over a changed
+  behaviour (`result.quasi_dists`, `run(circuits=...)`, a bare circuit instead
+  of a list of pubs, `result[0].data.<wrong register>`, `measure_all()` on a
+  circuit that already has classical bits, a discarded `qc.compose(...)`,
+  `qc = qc.measure_all()`).
+- **Target version.** `--qiskit-version` (default: the installed Qiskit). An API
+  removed at or before the target is an `error`, one that is only deprecated
+  there a `warning`, and a rule about a later version does not fire.
+  `--package-version qiskit-ibm-runtime=0.30` does the same for the runtime.
+- **Precision before recall.** Names are resolved through the file's imports
+  (aliases, `from x import y as z`, attribute chains, one `import *`); method
+  rules fire only on a receiver that is provably a `QuantumCircuit`; a name
+  that is rebound, or an import inside `try/except ImportError`, is left alone.
+  On Qiskit's own 701 source files and 143 current IBM documentation notebooks
+  the only findings are 5 true deprecation warnings. A pass is therefore *not*
+  a proof that the code runs: the linter knows a list of drift, not all of
+  Qiskit.
+- **Autofix.** `--fix` rewrites only what the release notes call a drop-in
+  replacement (method renames such as `cnot` -> `cx` and `bind_parameters` ->
+  `assign_parameters`; imports that moved unchanged, such as
+  `qiskit.providers.aer` -> `qiskit_aer`). Everything else stays a suggestion.
+- **Output.** The usual result JSON with `tool: "lint"`; findings carry
+  `location` (`path`, 1-based `line` and `column`; `cell` for notebooks) and
+  `data` (`deprecated_in`, `removed_in`, `source`, `fixable`). `confidence` is
+  always `none`: a lint verdict says whether a rule fired, nothing about what
+  the program computes. `--format sarif` gives SARIF 2.1.0.
+- **Exit codes** as everywhere: 0 pass (no finding at or above `--fail-on`,
+  default `warning`), 1 fail, 2 inconclusive (a notebook cell or one of several
+  files could not be parsed), 3 error (bad option, or nothing could be linted).
+- **Notebooks.** Code cells are linted as one program (an import in the first
+  cell counts in the last); `%magics` and `!shell` lines are skipped, `%%bash`
+  and other non-Python cells left out, notebooks of another language skipped.
+- **MCP.** `qassert_lint` takes the source text (or notebook JSON) and the same
+  options (`qiskit_version`, `select`, `ignore`, `fail_on`, `fix`, `sarif`). It
+  reads no file and writes none; with `fix` the new text is returned in
+  `details.fixed_source`.
+- **Python / pytest.**
+
+  ```python
+  from qassert.lint import lint_source, lint_paths, to_sarif
+  result = lint_paths(["src"], qiskit_version="2.1")     # CheckResult
+
+  from qassert.pytest_plugin import assert_lint_ok
+  def test_no_qiskit_drift():
+      assert_lint_ok("src", "notebooks")
+  ```
 
 ## Determinism and limits
 
