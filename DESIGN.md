@@ -94,7 +94,12 @@ verdict). An operation with no direct mapping is converted through the
 library's decomposition (each part mapped and checked, the whole checked),
 else as a `UnitaryGate` of its matrix; above 10 qubits such an operation is
 refused, since the result could not be checked. Direct mappings (controlled X
-on 12 qubits, `MultiRZ`) are built exactly and need no matrix.
+on 12 qubits, `MultiRZ`) are built exactly and need no matrix. PennyLane
+operations are mapped by `op.name`, so a direct mapping that cannot be checked
+(no matrix, or more than 10 wires) is used only for PennyLane's own classes: a
+user-defined operation that carries a library name is refused there (below
+that size the matrix check catches it). Cirq gates are mapped by class and
+every direct mapping has at most 3 qubits, so each one is checked.
 
 **Angles.** Cirq `EigenGate`s are `exp(i pi t s) G**t` (exponent `t`, global
 shift `s`); `G**t` depends on `t` modulo the period (2; 4 for `ISWAP`), so `t`
@@ -207,6 +212,20 @@ pickled the check runs in-process (same `details.timeout_enforced` note).
 All return `CheckResult` (see `result.py`). None raise on a failed check; they
 raise only for programming errors. Bad user input becomes `verdict="error"` with a
 `QA9xx` finding.
+
+**Instructions recognised by name.** Barriers and delays are dropped, and
+measurements, resets and `initialize` are treated as such, by the name of the
+operation (as Qiskit and its transpiler do). A user-defined operation that
+merely carries one of these names (`QuantumCircuit(1, name="barrier")` holding
+gates, appended as a gate) would be dropped or misread, so every check refuses
+it: `_sim.prepare` (and `cost`) return QA904 when
+`_sim.misnamed_instruction(circuit)` finds an operation called `barrier`,
+`delay`, `measure`, `reset` or `initialize` that is not an instance of that
+Qiskit class. The search covers the circuit, control-flow blocks, and the
+definitions and base gates of operations that can hold user-defined content
+(`Gate` / `Instruction` / `ControlledGate` objects, annotated operations,
+classes outside Qiskit); definitions of Qiskit's own gate classes are the
+library's.
 
 ### assert_state(circuit, target, *, atol=1e-6, up_to_global_phase=True, qubits=None, apply_layout=True, per_outcome=None, clbits=None, engine="auto") -> CheckResult
 - `circuit`: QuantumCircuit. Final measurements and barriers are stripped before
@@ -761,10 +780,16 @@ Definitions (exact; nothing is optimised or resynthesised):
   ryy rzx` (each is `rz(angle)` up to Clifford gates); `u`/`u3(theta, phi,
   lam) = rz(phi) ry(theta) rz(lam)` and `u2(phi, lam) = u(pi/2, phi, lam)`
   as three rotations, or as the single rotation by `phi + lam` (`phi - lam`)
-  when `theta` is an even (odd) multiple of pi; `measure`/`reset` (no cost);
-  `barrier`, `delay`, `global_phase` (ignored). Every other operation is
+  when `theta` is an even (odd) multiple of pi; `Measure`/`Reset` (no cost);
+  `Barrier`, `Delay`, `global_phase` (ignored). These too are recognised by
+  class: a user-defined gate called `measure` or `barrier` is expanded like
+  any other gate (and `cost` refuses such a circuit, see "Instructions
+  recognised by name"). Every other operation is
   replaced by its `definition`, recursively (up to 64 levels). No definition,
-  or a control-flow operation: *unknown*.
+  or a control-flow operation: *unknown*. Expansions are cached only for the
+  gates of Qiskit's `StandardGate` enumeration, which class, parameters, width
+  and `ctrl_state` determine (they do not for e.g. `MCXVChain`, whose
+  `dirty_ancillas` option changes the definition).
 - **Angle classes** (`_cyclo.recognise_angle(angle, 2)`, i.e. the float is
   within 8 ulp of `pi*m/4`): `m` even: Clifford; `m` odd: one T; not on the
   grid: *rotation*; an unbound expression: *parameterised rotation*.
@@ -1659,7 +1684,10 @@ change is documented as a drop-in replacement (table in `docs/lint-rules.md`)
 and the code is proven to refer to the thing (resolved import, proven
 receiver). Applying: edits of findings that do not overlap are applied in one
 round, the text is linted again, and so on until no fix is left; a round whose
-result does not parse at least as well as its input is discarded. Unchanged
+result does not parse at least as well as its input is discarded. The parse is
+syntax only (no bytecode), so a rule must not offer edits that the compiler
+would reject later: a call with both `session=` and `backend=` gets no rename,
+since two `mode=` keywords parse but do not compile. Unchanged
 text is preserved byte for byte (edits are by position; line endings are kept).
 
 Considered and rejected: rewriting `x.c_if(c, v)` to a `with qc.if_test` block

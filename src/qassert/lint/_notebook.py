@@ -66,7 +66,11 @@ def parse_python(source: str, filename: str = "<source>", *, top_level_await: bo
     flags = PARSE_FLAGS if top_level_await else ast.PyCF_ONLY_AST
     with warnings.catch_warnings():  # e.g. SyntaxWarning for "\e" in the linted text: not ours to report
         warnings.simplefilter("ignore")
-        return compile(source, filename, "exec", flags=flags, dont_inherit=True)  # type: ignore[return-value]
+        try:
+            return compile(source, filename, "exec", flags=flags, dont_inherit=True)  # type: ignore[return-value]
+        except (MemoryError, RecursionError):
+            # CPython's parser gives up on very deep nesting with one of these ("Parser stack overflowed")
+            raise SyntaxError("too deeply nested to parse") from None
 
 
 def _neutralise(source: str) -> tuple[str, str | None]:
@@ -114,6 +118,8 @@ def load(text: str) -> tuple[dict[str, Any], list[Cell]]:
         nb = json.loads(text)
     except ValueError as exc:
         raise NotebookError(f"not valid notebook JSON: {exc}") from None
+    except RecursionError:
+        raise NotebookError("not valid notebook JSON: nested too deeply") from None
     if not isinstance(nb, dict) or not isinstance(nb.get("cells"), list):
         raise NotebookError("not a Jupyter notebook in nbformat 4 (no top-level `cells` list)")
     language = notebook_language(nb)

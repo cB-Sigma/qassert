@@ -225,6 +225,8 @@ def _verify(sub: _Sub, expected: Any, what: str) -> None:
 
     got = sub.matrix_big_endian()
     expected = np.asarray(expected, dtype=complex)
+    if expected.ndim == 0 and sub.k == 0:
+        expected = expected.reshape(1, 1)  # an operation on no wires: PennyLane may give a bare scalar
     if got.shape != expected.shape or not np.allclose(got, expected, rtol=0, atol=_VERIFY_ATOL):
         raise ConversionError(
             f"internal check failed: the Qiskit form of {what} does not reproduce its matrix "
@@ -1149,6 +1151,13 @@ class _PennyLaneConverter:
         if sub is not None:
             if k <= VERIFY_MAX_QUBITS and op.has_matrix:
                 _verify(sub, qml.matrix(local, wire_order=range(k)), what)
+            elif not str(getattr(type(op), "__module__", "")).startswith("pennylane"):
+                # the direct mappings go by the operation's name; unchecked, only PennyLane's own classes
+                raise ConversionError(
+                    f"{what} is a user-defined operation called {op.name!r} whose conversion could not be "
+                    "checked (it has no matrix, or acts on more than "
+                    f"{VERIFY_MAX_QUBITS} wires)",
+                    hint="Give the class another name, or decompose the operation first.")
         else:
             sub = self._fallback(local, what, depth)
         return sub
