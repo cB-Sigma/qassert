@@ -7,7 +7,7 @@ name = "qassert"
 dynamic = ["version"]
 description = "Deterministic checks for quantum circuits, built for AI coding agents and CI"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11.5"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 keywords = [
@@ -22,7 +22,6 @@ classifiers = [
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
@@ -34,7 +33,7 @@ classifiers = [
 dependencies = [
   "qiskit>=2.0,<3",
   "qiskit_qasm3_import>=0.5",
-  "mqt.qcec>=3.0",
+  "mqt.qcec>=3.12",
   "numpy>=1.26",
 ]
 
