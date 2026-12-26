@@ -165,6 +165,10 @@ qassert state teleport.qasm3 --target '{"0": 0.5, "1": 0.5}' --clbits 0  # distr
 qassert equiv protocol.qasm3 swap02.qasm3 --input-qubits 0 --output-qubits 2 --output-clbits none
 qassert trace teleport.qasm3 --max-branches 4
 qassert cost circuit.qasm --backend generic-heavyhex --opt-level 2 --seed 0 --max-2q 40 --max-depth 120
+qassert cost toffoli.qasm --max-t-count 7 --max-t-depth 4              # T budgets, on the circuit as given
+qassert equiv ansatz.qasm3 ansatz_opt.qasm3                              # unbound parameters: for ALL values
+qassert equiv ansatz.qasm3 ansatz_opt.qasm3 --bindings '{"theta": 0.3, "phi": "pi/4"}'
+qassert state ansatz.qasm3 --target bell --bindings '[{"theta": "pi/2"}, {"theta": "5*pi/2"}]'
 qassert backends      # backend names accepted by cost
 qassert codes         # finding codes
 ```
@@ -296,8 +300,11 @@ Tool arguments:
 | `assert_state` | **`circuit`**, **`target`**, `atol` (1e-6), `qubits`, `up_to_global_phase` (true), `apply_layout`, `per_outcome`, `clbits`, `timeout` |
 | `check_equivalence` | **`circuit_a`**, **`circuit_b`**, `up_to_global_phase` (true), `method` (`auto`\|`operator`\|`qcec`), `compare` (`auto`\|`unitary`\|`measured`), `input_qubits`, `output_qubits`, `output_clbits`, `timeout` |
 | `trace_circuit` | **`circuit`**, `top_k` (4), `max_qubits` (16), `apply_layout`, `max_branches`, `timeout` |
-| `circuit_cost` | **`circuit`**, `backend`, `optimization_level` (2), `seed` (0), `max_two_qubit_gates`, `max_depth`, `timeout` |
+| `circuit_cost` | **`circuit`**, `backend`, `optimization_level` (2), `seed` (0), `max_two_qubit_gates`, `max_depth`, `max_t_count`, `max_t_depth`, `synthesis_epsilon`, `timeout` |
 | `qassert_info` | none |
+
+Every check tool also takes `bindings` (parameter values, see
+[Parameterised circuits](#parameterised-circuits)).
 
 - **`timeout`** (seconds) is a wall-clock limit per call. The default is 60 s,
   or the value of the `QASSERT_MCP_TIMEOUT` environment variable of the server
@@ -585,9 +592,121 @@ out).
 
 ### cost
 
-`cost(circuit, *, backend=None, optimization_level=2, seed=0, budget=None)`:
-see [Cost backends](#cost-backends). Fails with QA401 when a budget is
-exceeded.
+`cost(circuit, *, backend=None, optimization_level=2, seed=0, budget=None,
+bindings=None, synthesis_epsilon=None)`: see [Cost backends](#cost-backends).
+Fails with QA401 when a budget is exceeded.
+
+#### T-count and T-depth
+
+`cost` also reports the non-Clifford cost of the circuit **as given**
+(`metrics.t_count`, `t_depth`, `rotation_count`,
+`parameterized_rotation_count`; everything in `details.t.before`) and of the
+transpiled circuit (`metrics.*_after`, `details.t.after`). Nothing is
+optimised or resynthesised: the numbers are exact counts of one documented
+expansion, and so upper bounds on the minimum T-count of the unitary.
+
+- **Expansion.** Every gate that is not a leaf is replaced by its Qiskit
+  definition, recursively (`ccx`, `ccz`, `cswap`: 7 T; `cs`, `csdg`, `csx`: 3 T;
+  `ch`: 2 T; a `to_gate()` gate: its body). Leaves are the Clifford gates
+  `id x y z h s sdg sx sxdg cx cy cz swap iswap ecr dcx`, `t`/`tdg`, the
+  rotations `p u1 rz rx ry rzz rxx ryy rzx`, and `u`/`u2`/`u3` read as
+  `rz(phi) ry(theta) rz(lam)`. A gate is recognised by its class, not its name.
+- **What is a T.** `t`, `tdg`, and any rotation by an odd multiple of pi/4 (it
+  is one T up to Clifford gates). A rotation by a multiple of pi/2 is Clifford.
+  Angles are read with the exact rule of the `exact` engine (a float within
+  8 units in the last place of `pi*m/4`); there is no other tolerance.
+- **Rotations.** A rotation by any other angle (`rz(0.3)`, also `rz(pi/8)`,
+  which has no exact Clifford+T implementation without ancillas) is counted
+  in `rotation_count` and never in `t_count`; a rotation by an unbound
+  parameter in `parameterized_rotation_count`. `clifford_plus_t` is true when
+  there are none of either and no unknown gate. `synthesis_epsilon=1e-10`
+  adds `details.t.before.synthesis_estimate`: `3*log2(1/epsilon)` T gates per
+  rotation, marked `"exact": false`. It is an estimate and never enters a
+  metric or a verdict.
+- **T-depth.** The largest number of T gates on a path of the circuit's DAG
+  (gates in the order given, no commutation). Clifford gates, measurements
+  and non-T rotations add no layer but still order the T gates on the qubits
+  they touch. `non_clifford_depth` counts rotations as layers too.
+- **Transpiled circuit.** `details.t.after` applies the same rules to the
+  transpiler's output. The transpiler merges rotations in floating point, so
+  an angle can end up a few ulps too far from `pi/4` to be read as it; it is
+  then reported as a rotation, not as a T.
+- **Unknown gates** (no definition, control flow): `t_count` and `t_depth` are
+  `null`; `t_count_lower_bound` / `t_depth_lower_bound` hold the count without
+  them.
+- **Budgets** `t_count` and `t_depth` (`--max-t-count`, `--max-t-depth`;
+  `max_t_count`, `max_t_depth` in MCP) are judged on the circuit as given, not
+  the transpiled one: `fail` (QA401) when the T gates that are there exceed the
+  budget; `pass` only when the circuit is Clifford+T and within it;
+  `inconclusive` (QA402) when it is within the budget but has other
+  rotations, unbound parameters or unknown gates.
+
+### Parameterised circuits
+
+Circuits with unbound parameters (Qiskit `Parameter`s; OpenQASM 3
+`input float theta;`) are checked in two ways.
+
+**At given values.** `assert_state`, `equiv`, `trace` and `cost` take
+`bindings=` (CLI `--bindings JSON-or-file`, MCP `bindings`):
+
+- one dict `{name: value}`: the ordinary check on the bound circuit(s);
+  `details.bindings` records the values.
+- a list of dicts: one check per dict and an aggregate verdict: `error` if any
+  binding errors, else `fail` if any fails, else `pass` only if all pass, else
+  `inconclusive`. The confidence of a pass is the weakest among the bindings.
+  `details.results` holds each result, `details.aggregate` the tally.
+
+The pytest helpers pass `bindings=` through (`assert_equiv_ok(a, b,
+bindings={...})`). A value is a number or a string such as `"pi/4"`, `"-3*pi/8"`. Every
+parameter must be given and every name must exist (QA904 otherwise). In
+`equiv`, parameters of the two circuits with the same name are the same
+parameter. Without `bindings`, `assert_state`, `trace` and a `cost` T budget
+do not guess values: QA904 (or QA402 for the budget).
+
+**For all values.** `equiv(a, b)` on circuits with unbound parameters and no
+`bindings` asks whether `equiv(a(theta), b(theta))` passes for every real
+value of the parameters:
+
+- `fail`: a concrete binding where the ordinary check fails. QA209 carries
+  it (`data.counterexample.bindings`, and `bindings_repr` with the exact
+  floats), followed by the ordinary diagnosis at that binding.
+- `pass`: only with a proof, confidence `proven`. `details.symbolic` records
+  the grid, the criterion and how constants were read.
+- `inconclusive` (QA210) otherwise, with the reason and the sampled bindings.
+  Agreement at sampled values is evidence, never a pass.
+
+The proof: when every parameter-dependent angle is an affine function of
+the parameters with rational coefficients (`a + b`, `2*a - b/3 + pi/2`),
+in the gates `rz rx ry rzz p u1 r u u2 u3`, their controlled versions, a
+global phase, or gates defined by those, every matrix entry of both circuits
+is a trigonometric polynomial in each parameter. "Equal", "equal up to a
+global phase" (all 2x2 minors of the pair vanish, so the phase may depend on
+the parameters) and "equal as measured circuits" are then polynomial
+identities of known degree, and such an identity holds everywhere iff it
+holds on a grid with enough points per parameter. qassert picks grid points
+at which every angle is a multiple of pi/2^k, evaluates both unitaries there
+in exact arithmetic (the `exact` engine's kernel) and decides exactly. The
+number of evaluations is the product over the parameters of (degree + 1):
+`rz(a) rz(b)` against `rz(a + b)` takes 9. Limits: 4096 grid points, 7 qubits,
+and constants must be multiples of pi/2^k. Non-affine angles (`a*b`,
+`sin(a)`), dynamic circuits and anything over the limits are `inconclusive`
+unless a sampled binding fails. The proof is about the circuits with their
+angles as exact expressions: integers and `a/3` are exact; a float is read
+as `pi*m/2^k` (the exact engine's rule), or as `p/q` / `pi*p/q` with
+`q <= 64` when it is the double for that number (Qiskit stores `(4*a)/3` as
+`1.3333333333333333*a`), else as the binary fraction it is.
+`details.symbolic.floats_read_as` lists every such reading. DESIGN.md has
+the statement and the degree bounds.
+
+```python
+from qiskit.circuit import Parameter
+a, b = Parameter("a"), Parameter("b")
+qc1 = QuantumCircuit(1); qc1.rz(a, 0); qc1.rz(b, 0)
+qc2 = QuantumCircuit(1); qc2.rz(a + b, 0)
+qassert.equiv(qc1, qc2)                               # pass, confidence "proven"
+qassert.equiv(qc1, qc2, bindings={"a": 0.3, "b": "pi/4"})   # pass at these values
+qassert.assert_state(qc1, "zero", bindings=[{"a": 0.1, "b": 0.2}, {"a": 1, "b": 2}])
+```
 
 ### Dynamic circuits
 
@@ -705,8 +824,11 @@ unsupported construct the trace stops there with QA301 (verdict `pass`,
 | QA206 | Differs only by a diagonal phase before measurement |
 | QA207 | Dynamic circuits implement different instruments |
 | QA208 | Same quantum channel; only the classical outcomes differ |
+| QA209 | Parameterised circuits differ at a concrete binding (the counterexample is in the finding) |
+| QA210 | Equivalence for all parameter values is not proven (inconclusive; the reason and the sampled bindings are in the finding) |
 | QA301 | Trace stopped early at an unsupported construct |
 | QA401 | Cost budget exceeded |
+| QA402 | A T-count / T-depth budget cannot be decided: the circuit is within it but is not a Clifford+T circuit (inconclusive) |
 | QA901 | Unsupported circuit feature |
 | QA902 | Too large for exact checking |
 | QA903 | Checker timed out or returned no information (including a `timeout` / `--timeout` wall-clock limit) |
@@ -746,7 +868,8 @@ How the counts work:
 - Barriers are excluded from size, depth and two-qubit counts.
 - Gates on three or more qubits are counted separately.
 - Budgets are checked against the transpiled circuit: `two_qubit_gates`, `depth`
-  and `size`.
+  and `size`. The budgets `t_count` and `t_depth` are checked against the
+  circuit as given (see [T-count and T-depth](#t-count-and-t-depth)).
 
 ## Engines
 

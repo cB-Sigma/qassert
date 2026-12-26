@@ -113,6 +113,13 @@ CertificateFlag = Annotated[bool | None, Field(description=(
     "the circuit with its float angles too, 'interpreted' only for the angles read as pi*m/2^k. Circuits given "
     "as text are bound to the certificate by the SHA-256 of that text (circuits.<name>.source). Omit for no "
     "certificate."))]
+Bindings = Annotated[Union[dict[str, Any], list[dict[str, Any]], None], Field(description=(
+    "Values for the parameters of a parameterised circuit (OpenQASM 3 `input float theta;`). One object "
+    "{name: value} runs the check at those values; a list of objects runs one check per object and returns "
+    "an aggregate verdict (error if any errors, else fail if any fails, else pass only if all pass, else "
+    "inconclusive; details.results has each one). A value is a number or a string like 'pi/4', '-3*pi/8'. "
+    "Every parameter must be given; unknown names are an error (QA904)."))]
+
 TargetSpec = Annotated[Union[str, list[Any], dict[str, float]], Field(description=(
     "Target state. One of: (1) a named state: 'bell' (|00>+|11>)/sqrt2, 'ghz', 'w', 'plus' (|+>^n), "
     "'zero', 'one', 'minus', 'phi+', 'phi-', 'psi+', 'psi-', sized to the circuit (or to `qubits`); "
@@ -222,6 +229,7 @@ def assert_state(
     engine: EngineSpec = None,
     timeout: Timeout = None,
     certificate: CertificateFlag = None,
+    bindings: Bindings = None,
 ) -> dict[str, Any]:
     def run():
         from qassert.io import load_target_for
@@ -235,6 +243,7 @@ def assert_state(
         _optional("assert_state", "per_outcome", per_outcome, kw)
         _optional("assert_state", "clbits", clbits, kw)
         _optional("assert_state", "engine", engine, kw)
+        _optional("assert_state", "bindings", bindings, kw)
         return _run("assert_state", timeout, circ, tgt, atol=atol, up_to_global_phase=up_to_global_phase,
                     qubits=qubits, **kw)
     return _guard("assert_state", run)
@@ -253,9 +262,11 @@ def trace_circuit(
         "first)."))] = None,
     engine: EngineSpec = None,
     timeout: Timeout = None,
+    bindings: Bindings = None,
 ) -> dict[str, Any]:
     def run():
         kw: dict[str, Any] = {}
+        _optional("trace", "bindings", bindings, kw)
         _optional("trace", "apply_layout", apply_layout, kw)
         _optional("trace", "max_branches", max_branches, kw)
         _optional("trace", "engine", engine, kw)
@@ -288,6 +299,7 @@ def check_equivalence(
         "Wall-clock limit in seconds (default 60, or the server's QASSERT_MCP_TIMEOUT); QCEC gets "
         "slightly less. Past it the verdict is 'inconclusive' (QA903): not a pass."))] = None,
     certificate: CertificateFlag = None,
+    bindings: Bindings = None,
 ) -> dict[str, Any]:
     def run():
         if method not in ("auto", "operator", "qcec"):
@@ -301,6 +313,7 @@ def check_equivalence(
         _optional("equiv", "output_qubits", output_qubits, kw)
         _optional("equiv", "output_clbits", output_clbits, kw)
         _optional("equiv", "engine", engine, kw)
+        _optional("equiv", "bindings", bindings, kw)
         sources: dict[str, Any] = {}
         a = _circ(circuit_a, "circuit_a", sources, "a")
         b = _circ(circuit_b, "circuit_b", sources, "b")
@@ -323,15 +336,36 @@ def circuit_cost(
     max_depth: Annotated[int | None, Field(description=(
         "Budget: verdict 'fail' (QA401) if the transpiled depth is larger."))] = None,
     timeout: Timeout = None,
+    max_t_count: Annotated[int | None, Field(description=(
+        "Budget on the T-count of the circuit AS GIVEN (not transpiled; gates expanded through their "
+        "definitions, ccx = 7 T; rotations by odd multiples of pi/4 count 1): 'fail' (QA401) if it has more T "
+        "gates; 'pass' only if it is a Clifford+T circuit within the budget; 'inconclusive' (QA402) if it is "
+        "within the budget but also has rotations by other angles, unbound parameters or gates without a "
+        "definition."))] = None,
+    max_t_depth: Annotated[int | None, Field(description=(
+        "Budget on the T-depth of the circuit as given (largest number of T gates on a path of the circuit; "
+        "Clifford gates add no layer). Same rules as max_t_count."))] = None,
+    synthesis_epsilon: Annotated[float | None, Field(description=(
+        "Also report an ESTIMATE (details.t.before.synthesis_estimate, never a count, never used for the "
+        "verdict) of the T-count when every rotation outside Clifford+T is approximated to this accuracy "
+        "(3*log2(1/epsilon) T gates per rotation)."))] = None,
+    bindings: Bindings = None,
 ) -> dict[str, Any]:
     def run():
         budget: dict[str, int] = {}
+        if max_t_count is not None:
+            budget["t_count"] = max_t_count
+        if max_t_depth is not None:
+            budget["t_depth"] = max_t_depth
+        kw: dict[str, Any] = {}
+        _optional("cost", "synthesis_epsilon", synthesis_epsilon, kw)
+        _optional("cost", "bindings", bindings, kw)
         if max_two_qubit_gates is not None:
             budget["two_qubit_gates"] = max_two_qubit_gates
         if max_depth is not None:
             budget["depth"] = max_depth
         return _run("cost", timeout, _circ(circuit), backend=backend, optimization_level=optimization_level,
-                    seed=seed, budget=budget or None)
+                    seed=seed, budget=budget or None, **kw)
     return _guard("cost", run)
 
 
@@ -426,6 +460,15 @@ def qassert_info() -> dict[str, Any]:
                         "confidence 'proven' (engine 'exact'); details.certificate says whether one was emitted "
                         "and why not. An independent checker (package `qcert`) verifies it without qassert.",
         "complex_numbers": "Serialised as [re, im]. Floats rounded to 10 decimal places.",
+        "parameterised_circuits": "Circuits with unbound parameters (OpenQASM 3 `input float theta;`): every "
+                                  "check tool takes `bindings` ({name: value} or a list of them). "
+                                  "check_equivalence without bindings compares them for ALL parameter values: "
+                                  "'pass' only with a proof (confidence 'proven', details.symbolic), 'fail' with a "
+                                  "concrete binding (QA209), otherwise 'inconclusive' (QA210): agreement at "
+                                  "sampled values is never a pass.",
+        "t_count": "circuit_cost reports metrics.t_count / t_depth / rotation_count for the circuit as given "
+                   "(details.t has the exact definition and the transpiled circuit's numbers); rotations by "
+                   "angles that are not multiples of pi/4 are never counted as T gates.",
         "cost_backends": backends,
         "circuit_formats": ["OpenQASM 2 text (include \"qelib1.inc\")",
                             "OpenQASM 3 text (include \"stdgates.inc\")"],
@@ -470,13 +513,19 @@ _DESCRIPTIONS = {
         "are compared as quantum instruments: same outcome probabilities and post-measurement states for "
         "every input (QA207 on mismatch; QA208 if only the classical outcomes differ); use input_qubits / "
         "output_qubits / output_clbits to compare e.g. teleportation with a swap. 'inconclusive' "
-        "(QA902/QA903/QA905) = could not be decided: not a pass. " + VERDICTS
+        "(QA902/QA903/QA905) = could not be decided: not a pass. Circuits with unbound parameters "
+        "(`input float theta;`) are compared for all parameter values unless `bindings` is given: 'pass' is "
+        "then a proof (confidence 'proven'), 'fail' names a binding where they differ (QA209), and "
+        "'inconclusive' (QA210) means neither. " + VERDICTS
     ),
     "circuit_cost": (
         "Transpile an OpenQASM circuit to a hardware-like target and report qubits, depth, size, "
         "two-qubit gate count and per-gate counts before and after (metrics *_before / *_after, details "
         "before/after/layout). Deterministic for a given seed. Verdict 'pass' unless a budget "
-        "(max_two_qubit_gates / max_depth) is exceeded ('fail', QA401) or input is invalid ('error')."
+        "(max_two_qubit_gates / max_depth) is exceeded ('fail', QA401) or input is invalid ('error'). Also "
+        "reports T-count, T-depth and the number of rotations outside Clifford+T of the circuit as given "
+        "(metrics.t_count, t_depth, rotation_count; details.t); max_t_count / max_t_depth are budgets on those "
+        "('inconclusive', QA402, when the circuit is within the budget but is not a Clifford+T circuit)."
     ),
     "qassert_info": (
         "Return qassert's conventions: finding codes and their meaning, verdict meanings, bit "

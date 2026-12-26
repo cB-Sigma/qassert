@@ -129,7 +129,8 @@ def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit
         names = sorted(p.name for p in circuit.parameters)
         raise CircuitInputError(
             f"{what} has unbound parameters: {', '.join(names)}",
-            hint="Bind them with circuit.assign_parameters({...}) before checking.",
+            hint="Pass bindings={name: value, ...} (or a list of such dicts), or bind them with "
+            "circuit.assign_parameters({...}) before checking.",
         )
 
     data = list(circuit.data)

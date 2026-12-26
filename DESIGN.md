@@ -25,6 +25,8 @@ src/qassert/
     _exactsim.py     exact simulation of Clifford+T+pi/2^k circuits (used by the exact engine)
     _exactcheck.py   assert_state / equiv decided in exact arithmetic (confidence "proven")
     cost.py          cost()
+    _tcount.py       T-count, T-depth and rotation counts of a circuit as written (used by cost)
+    _params.py       parameterised circuits: bindings, and equivalence for all parameter values
   engines/           pluggable simulation / verification engines (see "Engines")
     base.py          Engine, Capability, guarantee scale, operations
     verdict.py       decide(): the verdict rule
@@ -548,6 +550,196 @@ counts by name, number of qubits. `backend` is a fake backend name like
 generic target from `qiskit.providers.fake_provider.GenericBackendV2` with a stated
 basis and coupling map. Always verdict "pass" unless input error. Optional
 `budget={"two_qubit_gates": int, "depth": int}`: fail with QA401 if exceeded.
+
+#### T-count and T-depth (`_tcount.analyse`)
+
+`cost` adds `details.t = {semantics, before, after}` (the circuit as given and
+the transpiled one, analysed the same way) and the metrics `t_count`,
+`t_depth`, `rotation_count`, `parameterized_rotation_count`, `t_count_after`,
+`t_depth_after`, `rotation_count_after`. Existing fields are unchanged.
+
+Definitions (exact; nothing is optimised or resynthesised):
+
+- **Expansion.** Each instruction is expanded until only leaves are left. A
+  gate is identified by its class (`_sim.is_standard_gate`), as in the exact
+  engine. Leaves: the Clifford gates `id x y z h s sdg sx sxdg cx cy cz swap
+  iswap ecr dcx`; `t`, `tdg`; the one-angle rotations `p u1 rz rx ry rzz rxx
+  ryy rzx` (each is `rz(angle)` up to Clifford gates); `u`/`u3(theta, phi,
+  lam) = rz(phi) ry(theta) rz(lam)` and `u2(phi, lam) = u(pi/2, phi, lam)`
+  as three rotations, or as the single rotation by `phi + lam` (`phi - lam`)
+  when `theta` is an even (odd) multiple of pi; `measure`/`reset` (no cost);
+  `barrier`, `delay`, `global_phase` (ignored). Every other operation is
+  replaced by its `definition`, recursively (up to 64 levels). No definition,
+  or a control-flow operation: *unknown*.
+- **Angle classes** (`_cyclo.recognise_angle(angle, 2)`, i.e. the float is
+  within 8 ulp of `pi*m/4`): `m` even: Clifford; `m` odd: one T; not on the
+  grid: *rotation*; an unbound expression: *parameterised rotation*.
+- `t_count` = number of T components; `rotation_count`,
+  `parameterized_rotation_count` likewise; `clifford_gates` /
+  `non_clifford_gates` count leaves; `clifford_plus_t` iff no rotation, no
+  parameterised rotation and no unknown gate. `by_gate` gives the counts per
+  top-level gate name.
+- **`t_depth`**: every qubit has a level (0 at the start); a leaf with `w` T
+  components on qubits `Q` sets the level of all of `Q` to `max(levels of Q)
+  + w`; the T-depth is the largest level. This is the largest number of T
+  gates on a path of the circuit DAG, i.e. the number of T layers when the
+  gates keep their order. Clifford leaves, measurements and non-T rotations
+  have `w = 0`. `non_clifford_depth`: the same with `w` = T components +
+  rotations.
+- **Unknown gates** are skipped; `t_count`, `t_depth` and
+  `non_clifford_depth` are then `null` and `t_count_lower_bound`,
+  `t_depth_lower_bound` hold the values without them. They are lower bounds
+  for any replacement of the unknown gates: adding gates to a circuit cannot
+  remove T gates or shorten a DAG path.
+- **Estimate.** `synthesis_epsilon=eps` adds `synthesis_estimate` to both
+  records: `ceil(3 log2(1/eps))` T gates per rotation (leading term of
+  Ross-Selinger), `"exact": false`. It is never a metric and never decides a
+  budget.
+- **Budgets** `t_count`, `t_depth` are judged on the circuit as given (the
+  transpiler rewrites rotations numerically, which moves angles off the
+  grid): lower bound `>` budget: "fail", QA401 (sound: every count that
+  includes the rotations and unknown gates is at least the lower bound);
+  otherwise `clifford_plus_t`: "pass"; otherwise "inconclusive", QA402,
+  confidence "none".
+
+### Parameterised circuits (`_params`)
+
+`prepare` still rejects unbound parameters (QA904). Two ways around it:
+
+#### Bindings
+
+`assert_state`, `equiv`, `trace`, `cost` take `bindings=`: a dict
+`{Parameter or name: value}` or a list of dicts. Values: real finite numbers,
+or strings `[+-][c*]pi[/d]` / decimal numbers. Parameters are matched by
+name; all of every circuit's parameters must be bound and no other name may
+appear (QA904). A target circuit of `assert_state` is bound too. One dict:
+the result of the ordinary check on the bound circuit(s), plus
+`details.bindings` and `details.bindings_repr` (the floats as text that
+reads back exactly; JSON numbers are rounded to 10 decimals). A list: all
+dicts are validated first, then one check per dict;
+
+- verdict: "error" if any is "error"; else "fail" if any is "fail"; else
+  "pass" if all are "pass"; else "inconclusive";
+- confidence: pass: the weakest of the members; fail: the strongest of the
+  failing members; otherwise "none";
+- `details.results[i] = {index, bindings, bindings_repr, verdict,
+  confidence, summary, metrics, findings, details}`; the findings of the
+  first five members that decide the verdict are copied to the top level
+  with `location.binding_index`; `details.aggregate = {rule, counts,
+  verdicts}`; `details.engine.name` is null (each member has its own).
+
+`certificate=` cannot be combined with `bindings` or unbound parameters
+(QA904). `run_check` runs a call with more than 16 bindings, or an `equiv`
+for all parameter values, in a worker process whatever the circuit size.
+
+#### Equivalence for all parameter values (`_params.symbolic_equiv`)
+
+`equiv(a, b)` with unbound parameters and no `bindings`. The question: does
+`equiv(a(theta), b(theta))` pass for every real `theta`? Steps:
+
+1. `SAMPLES = 3` fixed pseudo-random bindings in (-pi, pi): the ordinary
+   check at each. A "fail" is the answer (QA209). An "error" is returned,
+   except QA906 from a forced engine that cannot simulate generic angles
+   (`engine="exact"`): the samples are then skipped.
+2. The proof (below). It also runs the ordinary check at the first grid
+   point (all parameters 0): a "fail" there is the answer (this is how
+   differing measurement mappings, QA205, fail), and its `details.compare`
+   selects the criterion.
+3. No proof and no failing binding: "inconclusive", QA210, confidence
+   "heuristic" when sampled bindings passed (else "none").
+
+A fail is therefore always the ordinary check's fail at a concrete binding,
+with that check's confidence and diagnosis. A pass is always the proof.
+
+**Setting.** After expanding the definitions of parameterised gates, every
+parameter-dependent operation must be one of the gates the exact engine has
+a matrix for: `rz rx ry rzz` (angle role *half*), `p u1 global_phase`
+(*full*), `r(theta: half, phi)`, `u/u3(theta: half, phi: full, lam: full)`,
+`u2(phi, lam: full)`, the standard controlled gates built on them
+(`cp cu1 cu3 crx cry crz mcphase mcu1`), `cu(theta, phi, lam, gamma: full)`,
+or the circuit's (a definition's) global phase. Every angle must be affine,
+`alpha = c0 + sum_j c_j theta_j`. The form is read exactly from the
+expression's operation list (`ParameterExpression._qpy_replay`: add, sub, mul,
+div by constants): integers and `a/3` are exact rationals. A float is, in
+this order: a binary fraction with denominator up to 2^20 (itself);
+`pi*m/2^k` when `recognise_angle` reads it so; `p/q` with `q <= 64` when it
+is exactly the double nearest to `p/q` (Qiskit folds `(4*a)/3` into
+`1.3333333333333333*a`); `pi*p/q` with `q <= 64` when within 8 ulp of it;
+else the binary fraction it is. Every reading of a float as a number it is
+not exactly is listed in `details.symbolic.floats_read_as`. The parsed form
+is compared with Qiskit's evaluation at three points as a guard. For each parameter all coefficients must be
+rational, or all rational multiples of pi (then `pi*theta_j` takes the place
+of `theta_j`). The constant `c0` must be `pi * dyadic`.
+
+**Theorem.** Let `q_j` be a common denominator of the coefficients of
+`theta_j`, `theta_j = 2 q_j phi_j`, `z_j = e^{i phi_j}`, so that
+`alpha/2 = c0/2 + sum_j n_j phi_j` with `n_j = c_j q_j` integers. The entries
+of a gate are Laurent polynomials in `z_j` with exponents in
+
+    half:  {-n_j, +n_j}        (e^{-+i alpha/2}, cos(alpha/2), sin(alpha/2))
+    full:  {0, 2 n_j}          (1, e^{i alpha})
+    r phi: {-2 n_j, 0, 2 n_j}
+
+(sums of these over the angles of one gate; a controlled gate adds 0). So
+the entries of `U_a` have exponents in the Minkowski sum `S_j(a)` of the
+gates' sets, likewise `S_j(b)`. Then:
+
+- `U_a = U_b` for all `theta` iff `U_a - U_b = 0` identically; exponents in
+  `E_j = S_j(a) | S_j(b)` (criterion "strict", `up_to_global_phase=False`);
+- for every `theta` there is a phase `c` with `U_b = c U_a` iff every 2x2
+  minor `U_a[i,j] U_b[k,l] - U_a[k,l] U_b[i,j]` is 0 identically (unitaries
+  are non-zero, and proportional unitaries differ by a phase); exponents in
+  `E_j = S_j(a) + S_j(b)` (criterion "phase"). The phase `c(theta)` may
+  depend on the parameters: `p(a)` and `rz(a)` are equivalent up to phase;
+- `U_b = D U_a` with `D(theta)` diagonal iff the minors within each row
+  vanish; same `E_j` (criterion "measured", used when the ordinary check
+  compares measured circuits).
+
+A Laurent polynomial `f` with exponents of `z_j` in `E_j`, where `E_j` lies
+in `min E_j + g_j {0, ..., K_j - 1}` (`g_j` = gcd of the differences,
+`K_j = (max - min)/g_j + 1`), equals `z_j^min P(z_j^{g_j})` with
+`deg P < K_j`, and vanishes identically iff it vanishes at `K_j` points
+with distinct `z_j^{g_j}`; with several parameters, iff it vanishes on the
+product grid (induction over the parameters, fixing the others at grid
+values). Grid: `phi_j = 2 pi t/(g_j N_j)`, `t = 0..K_j-1`, `N_j` the power
+of two `>= K_j`. Since `g_j` divides `2 n_j` for every gate, every angle at a
+grid point is `c0` plus a dyadic multiple of pi.
+
+**Evaluation.** At each grid point both circuits are rebuilt with every
+parameterised angle set to the float of its exact value `pi*m/2^k` (checked
+to be read back as `(m, k)`), brought to the frame `equiv` uses (layouts
+undone, padding, idle qubits dropped), and their unitaries are computed by
+the `exact` engine with `max_k` raised as needed (at most 24). "Equal",
+"proportional" and "rows proportional" are then decided on integer arrays.
+In the phase and measured criteria global phases are not simulated and do
+not enter the degrees. A tripwire compares every exact unitary with the
+dense unitary of the circuit bound by Qiskit at the same values (1e-8); a
+disagreement is "inconclusive", never a verdict. A grid point where the
+circuits are not exactly equal/proportional is given to the ordinary check:
+"fail" there is the answer; a difference within `atol` at every such point
+(at most 16 are tried) is "inconclusive".
+
+**Scope.** The proof is about the ideal circuits: angles as exact affine
+expressions, other float angles as the exact engine reads them. The float
+circuits differ from them by rounding of the angles (about 1e-16 per gate),
+which is not bounded here. Edge cases: `rz(a) rz(b)` vs `rz(a + b)` up to
+phase: `E = {-2, 0, 2}` per parameter, 3 x 3 points; strict: `{-1, 1}`, 2 x 2.
+`crz(a)`: `{-1, 0, 1}`, step 1. `rz(a/3)` three times vs `rz(a)`: `q = 3`,
+`{-3, -1, 1, 3}`, 4 points. `rz(a)` vs `rz(a) rz(k a)` agree on every grid
+of multiples of `2 pi/k`; the grid has `k + 3` points (tested without the
+sampled bindings).
+
+**Not proved** ("inconclusive" with the reason unless a binding fails):
+non-affine angles; mixed rational / pi-rational coefficients of one
+parameter; constants that are not `pi * dyadic`; other float angles the
+exact engine does not read; parameterised control flow; dynamic circuits
+and instrument comparisons; more than `MAX_GRID_POINTS = 4096` points or
+`MAX_WORK` estimated work; more than 7 qubits; the `exact` engine disabled.
+`details.symbolic`: `parameters`, `samples`, `criterion`, `grid` (per
+parameter: denominators, exponent range and step, points, values),
+`grid_points`, `max_k`, `floats_read_as`, `scope`, `estimated_work`,
+`identical_including_global_phase_on_grid`, `decided_by`
+("proof" / "counterexample" / null), `not_proven_because`.
 
 ## Engines
 
@@ -1346,8 +1538,11 @@ to 10 decimal places.
 | QA206 | Differs only by a diagonal phase before measurement (info on a measured pass, diagnosis on a unitary fail) |
 | QA207 | Dynamic circuits implement different instruments (with outcomes and a counterexample input) |
 | QA208 | Same quantum channel once the classical bits are ignored; only the classical outcomes differ |
+| QA209 | Parameterised circuits are not equivalent at a concrete binding (`data.counterexample`); the ordinary findings at that binding follow |
+| QA210 | Equivalence for all parameter values is not proven (inconclusive): `data.reason`, `data.samples` |
 | QA301 | Trace stopped early at an unsupported construct |
 | QA401 | Cost budget exceeded |
+| QA402 | A `t_count` / `t_depth` budget cannot be decided: within the budget, but the circuit is not Clifford+T (inconclusive) |
 | QA901 | Unsupported circuit feature (e.g. input variables, an operation without a unitary or a definition) |
 | QA902 | Too large for exact checking |
 | QA903 | Checker timed out or returned no information |
