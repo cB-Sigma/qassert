@@ -42,6 +42,7 @@ import os
 import struct
 from dataclasses import dataclass, field
 from fractions import Fraction
+from math import lcm
 from typing import Any, Sequence
 
 from qassert._version import __version__
@@ -52,7 +53,9 @@ __all__ = [
     "NoCertificate",
     "Request",
     "canonical",
+    "check_limits",
     "dumps",
+    "estimated_work",
     "ring_order",
     "sha256",
     "shift_bound",
@@ -79,6 +82,17 @@ _MAX_QUBITS = 64
 _MAX_SAFE = 2**53
 _MAX_INTEGER_CHARS = 5000
 _MAX_EXPONENT = 2**20
+
+#: The defaults of section 11: the limits a conformant checker enforces at least. qassert emits no certificate
+#: that exceeds one, so every certificate it issues is checkable with a checker's default limits.
+LIMIT_FILE_BYTES = 64 * 2**20
+LIMIT_DEPTH = 32
+LIMIT_GATES = 2**20
+LIMIT_STATE_QUBITS = 14
+LIMIT_UNITARY_QUBITS = 7
+LIMIT_COEFFICIENTS = 2**22
+LIMIT_RING_WORK = 2**26
+WORK_BUDGET = 2**32
 
 S3_NOTE = (
     "The gate lists are what qassert's exact engine simulated. How they were obtained from the user's circuit "
@@ -397,7 +411,107 @@ def _assemble(max_k: int, circuits: dict[str, Any], claim: dict[str, Any], evide
         "context": _plain(context),
     }
     certificate["sha256"] = sha256(certificate)
+    check_limits(certificate)
     return certificate
+
+
+# --------------------------------------------------------------------------- limits (section 11)
+
+
+def _simulation_work(circuit: dict[str, Any], d: int) -> int:
+    """``S = (g + 1) * 2^n * d * 4``: the charge of one exact simulation of ``circuit`` (section 11)."""
+    return (len(circuit["gates"]) + 1) * 2 ** int(circuit["num_qubits"]) * d * 4
+
+
+def _simulations(certificate: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(circuit name, "state" | "unitary")`` for each kind of simulation a checker runs (section 11)."""
+    claim = certificate["claim"]
+    if claim["type"] == "state":
+        runs = [(claim["circuit"], "state")]
+        if claim["target"]["kind"] == "circuit":
+            runs.append((claim["target"]["circuit"], "state"))
+        return runs
+    kind = "state" if certificate["evidence"]["type"] == "witness" else "unitary"
+    return [(claim["a"], kind), (claim["b"], kind)]
+
+
+def estimated_work(certificate: dict[str, Any]) -> int:
+    """The total work ``W`` of checking ``certificate``, in ring-coefficient operations (section 11).
+
+    ``S(c) = (g + 1) * 2^n * d * 4`` per simulation of a circuit with ``g`` gates on ``n`` wires, ``d =
+    ring_order / 2``; ``W`` is ``S(circuit)`` for a state claim (plus ``S(target)`` for a circuit target,
+    plus the long-integer work ``P`` for a probabilities target), ``2^n (S(a) + S(b))`` for an equivalence
+    with evidence ``phase`` or ``row_phases`` and ``S(a) + S(b)`` with a ``witness``.
+    """
+    d = int(certificate["ring_order"]) // 2
+    circuits, claim = certificate["circuits"], certificate["claim"]
+    if claim["type"] == "state":
+        work = _simulation_work(circuits[claim["circuit"]], d)
+        target = claim["target"]
+        if target["kind"] == "circuit":
+            work += _simulation_work(circuits[target["circuit"]], d)
+        elif target["kind"] == "probabilities":
+            common = 1
+            for _, (_, den) in target["entries"]:
+                den = int(den)
+                work += (common.bit_length() + den.bit_length()) // 64 + 1
+                common = lcm(common, den)
+            size = common.bit_length() // 64 + 1
+            work += len(target["entries"]) * size + 2 ** len(claim["qubits"]) * d * size
+        return work
+    a, b = circuits[claim["a"]], circuits[claim["b"]]
+    work = _simulation_work(a, d) + _simulation_work(b, d)
+    if certificate["evidence"]["type"] != "witness":
+        work *= 2 ** int(a["num_qubits"])  # one simulation of each circuit per column of the unitary
+    return work
+
+
+def _depth(value: Any) -> int:
+    """Nesting depth, counting containers: the certificate object itself is depth 1."""
+    if isinstance(value, dict):
+        return 1 + max((_depth(v) for v in value.values()), default=0)
+    if isinstance(value, list):
+        return 1 + max((_depth(v) for v in value), default=0)
+    return 0
+
+
+def check_limits(certificate: dict[str, Any]) -> None:
+    """Raise :class:`NoCertificate` if ``certificate`` exceeds a default limit of section 11.
+
+    The simulation limits use the certificate's ring order and the wire count of each simulated circuit;
+    the total work is :func:`estimated_work`, at most ``WORK_BUDGET``; the file size is that of
+    :func:`dumps`. (Sign precision is a property of the checker's procedure, not checked here.)
+    """
+    d = int(certificate["ring_order"]) // 2
+    circuits = certificate["circuits"]
+    for name, circuit in circuits.items():
+        if len(circuit["gates"]) > LIMIT_GATES:
+            raise NoCertificate(
+                f"circuit '{name}' has {len(circuit['gates'])} gates, above the limit of 2^20 per circuit that a "
+                "certificate checker enforces (docs/certificates.md section 11)"
+            )
+    for name, kind in _simulations(certificate):
+        n = int(circuits[name]["num_qubits"])
+        cap, entries = (LIMIT_STATE_QUBITS, 2**n) if kind == "state" else (LIMIT_UNITARY_QUBITS, 4**n)
+        if n > cap or entries * d > LIMIT_COEFFICIENTS or entries * d * d > LIMIT_RING_WORK:
+            raise NoCertificate(
+                f"the {kind} simulation of circuit '{name}' ({n} wires, d = {d} at ring order {2 * d}) is beyond "
+                f"the limits a certificate checker enforces (n <= {cap}, {'2' if kind == 'state' else '4'}^n d "
+                "<= 2^22, ... d^2 <= 2^26; docs/certificates.md section 11)"
+            )
+    work = estimated_work(certificate)
+    if work > WORK_BUDGET:
+        raise NoCertificate(
+            f"checking the certificate would take an estimated {work} ring-coefficient operations, above the "
+            "total-work budget of 2^32 that a certificate checker enforces (docs/certificates.md section 11)"
+        )
+    if _depth(certificate) > LIMIT_DEPTH:
+        raise NoCertificate("the certificate is nested deeper than the limit of 32 a certificate checker enforces")
+    size = len(dumps(certificate).encode("utf-8"))
+    if size > LIMIT_FILE_BYTES:
+        raise NoCertificate(
+            f"the certificate file would have {size} bytes, above the limit of 64 MiB a certificate checker enforces"
+        )
 
 
 def _context(tool: str, atol: float, engine: Any, arguments: dict[str, Any], lowering: dict[str, Any],

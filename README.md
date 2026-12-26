@@ -791,6 +791,12 @@ qassert state c.qasm -t '{"00": 0.5, "11": 0.5}' --certificate proof.json
   vectors and probability dicts, on all qubits or a subset, with ancillas of a
   transpiled circuit, with and without the global phase; `equiv` passes (the
   unitaries, or `compare="measured"`) and fails of `compare="unitary"`.
+- **Limits.** A certificate is emitted only within the default limits of a
+  checker (section 11 of the specification): at most 14 wires per state
+  simulation and 7 for a unitary, at the certificate's ring order, 2^20 gates
+  per circuit, and an estimated checking work of at most 2^32
+  ring-coefficient operations (`qassert.certificate.estimated_work`). Beyond
+  them a `proven` result has no certificate and the reason says which limit.
 - **Scope.** `proven` is a statement about the circuit with every angle read as
   `pi*m/2^k`. `details.exact.float_circuit` says whether the same verdict is
   also proven for the circuit with the floats themselves as angles:

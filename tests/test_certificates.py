@@ -916,3 +916,154 @@ def test_strict_fail_of_unitaries_that_are_not_proportional():
     c = equiv_cert(one_qubit(("h",)), one_qubit(("x",)), up_to_global_phase=False)
     assert c["claim"]["verdict"] == "fail" and c["claim"]["up_to_global_phase"] is False
     assert c["evidence"]["type"] == "witness"
+
+
+# --------------------------------------------------------------------------- limits (section 11)
+
+
+def spec_work(certificate: dict) -> int:
+    """``W`` of section 11, computed from the certificate as the specification states it."""
+    d = certificate["ring_order"] // 2
+    circuits, claim = certificate["circuits"], certificate["claim"]
+
+    def S(name: str) -> int:  # (g + 1) * 2^n * d * 4
+        c = circuits[name]
+        return (len(c["gates"]) + 1) * 2 ** c["num_qubits"] * d * 4
+
+    if claim["type"] == "equivalence":
+        both = S(claim["a"]) + S(claim["b"])
+        return both if certificate["evidence"]["type"] == "witness" else 2 ** circuits["a"]["num_qubits"] * both
+    work, target = S(claim["circuit"]), claim["target"]
+    if target["kind"] == "circuit":
+        work += S(target["circuit"])
+    elif target["kind"] == "probabilities":
+        D, m = 1, len(target["entries"])
+        for _, rational in target["entries"]:
+            b = _rational(rational).denominator
+            work += (D.bit_length() + b.bit_length()) // 64 + 1
+            D = math.lcm(D, b)
+        L = D.bit_length() // 64 + 1
+        work += m * L + 2 ** len(claim["qubits"]) * d * L
+    return work
+
+
+def test_limits_are_the_engines_and_the_specifications():
+    from qassert.engines import exact
+
+    assert (cert_mod.LIMIT_STATE_QUBITS, cert_mod.LIMIT_UNITARY_QUBITS) == (exact.MAX_STATE_QUBITS,
+                                                                            exact.MAX_UNITARY_QUBITS) == (14, 7)
+    assert (cert_mod.LIMIT_COEFFICIENTS, cert_mod.LIMIT_RING_WORK) == (exact.MAX_COEFFICIENTS, exact.MAX_WORK)
+    assert (cert_mod.LIMIT_COEFFICIENTS, cert_mod.LIMIT_RING_WORK) == (2**22, 2**26)
+    assert (cert_mod.LIMIT_FILE_BYTES, cert_mod.LIMIT_DEPTH, cert_mod.LIMIT_GATES) == (64 * 2**20, 32, 2**20)
+    assert cert_mod.WORK_BUDGET == 2**32
+
+
+def test_estimated_work_is_the_checkers():
+    """W by the formula of section 11; the numbers are what the qcert checker charges for these certificates."""
+    hh = QuantumCircuit(2)
+    hh.h([0, 1])
+    w = QuantumCircuit(3)
+    w.x(0)
+    g3 = ghz(3)
+    g3.t(2)
+    b = bell()
+    b.s(0)
+    b.cz(0, 1)
+    cases = [
+        (state_cert(bell(), "bell"), 384),  # circuit target: S(circuit) + S(target) = 3*4*16 + 3*4*16
+        (state_cert(hh, [0.5, 0.5, 0.5, 0.5]), 192),  # vector: S = (2 + 1) * 4 * 4 * 4
+        (state_cert(bell(), {"00": 0.5, "11": 0.5}), 212),  # probabilities: 192 + P = 192 + 2 + 2 + 16
+        (state_cert(bell(), {"00": 0.25, "01": 0.0, "11": 0.75}), 212),
+        (state_cert(w, "w"), 256),
+        (state_cert(g3, "ghz", qubits=[0]), 704),  # 4 gates on 3 wires; target 2 gates on 3 wires
+        (equiv_cert(one_qubit(("rz", math.pi / 4)), one_qubit(("t",))), 512),  # phase: 2 * (2*2*8*4 + 2*2*8*4)
+        (equiv_cert(bell(), b, compare="measured"), 2048),  # row_phases: 4 * (3*4*16 + 5*4*16)
+        (equiv_cert(one_qubit(("h",)), one_qubit(("x",))), 128),  # witness: 2*2*4*4 + 2*2*4*4
+    ]
+    for certificate, checker_work in cases:
+        assert cert_mod.estimated_work(certificate) == spec_work(certificate) == checker_work
+
+
+def _budget_case(gates: int) -> tuple[QuantumCircuit, QuantumCircuit]:
+    """10 wires at N = 512 (d = 256): S = (g + 1) * 2^20, so ``gates`` gates and an empty target circuit
+    make W = (gates + 2) * 2^20, which is 2^32 at 4094 gates."""
+    qc = QuantumCircuit(10)
+    qc.cp(math.pi / 256, 1, 0)  # under a control in |0>: no effect, but N = 2^9
+    for _ in range(gates - 1):
+        qc.cx(1, 0)
+    return qc, QuantumCircuit(10)
+
+
+def test_no_certificate_above_the_total_work_budget():
+    qc, target = _budget_case(4094)
+    c = state_cert(qc, target)
+    assert c["ring_order"] == 512 and len(c["circuits"]["circuit"]["gates"]) == 4094
+    assert cert_mod.estimated_work(c) == spec_work(c) == 2**32  # at the budget: emitted
+    qc, target = _budget_case(4095)
+    r = qassert.assert_state(qc, target, engine="exact", certificate=True)
+    assert r.verdict == "pass" and r.confidence == "proven" and r.certificate is None
+    info = r.details["certificate"]
+    assert info["emitted"] is False
+    assert f"estimated {2**32 + 2**20} ring-coefficient operations" in info["reason"] and "2^32" in info["reason"]
+    assert "certificate" not in r.details["exact"]
+
+
+def test_no_certificate_beyond_the_simulation_limits_at_the_certificates_ring_order():
+    # u(0, pi/128, -pi/128) is the identity: the engine simulates in R_8 (d = 4), but the certificate's
+    # N is 256 (d = 128) and 2^14 * 128^2 > 2^26, so a checker would refuse it
+    qc = QuantumCircuit(14)
+    qc.u(0.0, math.pi / 128, -math.pi / 128, 0)
+    qc.x(0)
+    target = QuantumCircuit(14)
+    target.x(0)
+    r = qassert.assert_state(qc, target, engine="exact", certificate=True)
+    assert r.confidence == "proven" and r.details["exact"]["order"] == 8 and r.certificate is None
+    assert "state simulation of circuit 'circuit' (14 wires, d = 128" in r.details["certificate"]["reason"]
+    # at N = 128 (d = 64) it is within the limits
+    qc = QuantumCircuit(14)
+    qc.u(0.0, math.pi / 64, -math.pi / 64, 0)
+    qc.x(0)
+    c = state_cert(qc, target)
+    assert c["ring_order"] == 128 and c["circuits"]["circuit"]["num_qubits"] == 14
+
+
+def test_check_limits_uses_wire_counts_and_every_simulation():
+    def fake(n_circuit, n_target=None, gates=0, ring=8):
+        circuits = {"circuit": {"num_qubits": n_circuit, "gates": [{"g": "x", "q": [0]}] * gates}}
+        target = {"kind": "vector"}
+        if n_target is not None:
+            circuits["target"] = {"num_qubits": n_target, "gates": []}
+            target = {"kind": "circuit", "circuit": "target", "logical_qubits": 1}
+        claim = {"type": "state", "circuit": "circuit", "logical_qubits": 1, "qubits": [0], "target": target}
+        return {"ring_order": ring, "circuits": circuits, "claim": claim, "evidence": {"type": "recompute"}}
+
+    def equivalence(n, evidence):
+        circuits = {"a": {"num_qubits": n, "gates": []}, "b": {"num_qubits": n, "gates": []}}
+        claim = {"type": "equivalence", "a": "a", "b": "b"}
+        return {"ring_order": 8, "circuits": circuits, "claim": claim, "evidence": evidence}
+
+    cert_mod.check_limits(fake(14))  # one logical qubit, 13 ancilla wires: the wires count
+    with pytest.raises(cert_mod.NoCertificate, match="15 wires"):
+        cert_mod.check_limits(fake(15))
+    cert_mod.check_limits(fake(1, 14))
+    with pytest.raises(cert_mod.NoCertificate, match="circuit 'target' \\(15 wires"):
+        cert_mod.check_limits(fake(1, 15))
+    with pytest.raises(cert_mod.NoCertificate, match="above the limit of 2\\^20"):
+        cert_mod.check_limits(fake(1, gates=2**20 + 1))
+    cert_mod.check_limits(equivalence(7, {"type": "phase", "power": 0}))
+    with pytest.raises(cert_mod.NoCertificate, match="unitary simulation"):
+        cert_mod.check_limits(equivalence(8, {"type": "phase", "power": 0}))
+    cert_mod.check_limits(equivalence(8, {"type": "witness", "x": 0, "y": 0, "s": 0}))  # two state simulations
+    with pytest.raises(cert_mod.NoCertificate, match="total-work budget"):
+        cert_mod.check_limits(fake(14, gates=2**14))  # W = (2^14 + 1) * 2^14 * 16 > 2^32
+    cert_mod.check_limits(fake(14, gates=2**14 - 1))  # W = 2^32
+
+
+def test_cli_exits_4_above_the_total_work_budget(tmp_path, capsys):
+    qasm = ('OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[10];\ncu1(pi/256) q[1],q[0];\n'
+            + "cx q[1],q[0];\n" * 4095)
+    out = tmp_path / "w.json"
+    code, d, err = _cli(capsys, "state", qasm, "--target", "zero", "--certificate", str(out))
+    assert code == EXIT_NO_CERTIFICATE and not out.exists(), (d["verdict"], err)
+    assert d["verdict"] == "pass" and d["confidence"] == "proven"
+    assert "total-work budget of 2^32" in d["details"]["certificate"]["reason"] and "total-work budget" in err

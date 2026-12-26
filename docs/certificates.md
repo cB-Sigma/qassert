@@ -655,16 +655,75 @@ it and MUST enforce at least these (the values are defaults; exceeding one is
 | Integer string length | 5000 characters (`malformed` beyond) |
 | gates per circuit | `2^20` |
 | `num_qubits` | 64 (`malformed` beyond) |
-| state simulation | `2^n d <= 2^22` and `2^n d^2 <= 2^26` |
-| unitary (equivalence pass) | `4^n d <= 2^22` and `4^n d^2 <= 2^26` |
+| state simulation | `n <= 14`, `2^n d <= 2^22` and `2^n d^2 <= 2^26` |
+| unitary (equivalence pass) | `n <= 7`, `4^n d <= 2^22` and `4^n d^2 <= 2^26` |
 | sign precision | `2^17` bits |
-| total work | a budget in ring-coefficient operations, estimated before each simulation as `gates * amplitudes * d * 4` |
+| total work | `W <= 2^32` ring-coefficient operations, `W` as below |
 
-The simulation limits are qassert's own (`MAX_COEFFICIENTS`, `MAX_WORK`; 14
-qubits for a state, 7 for a unitary at `d = 4`). A conformant checker MUST be
-able to check everything within them, so every certificate qassert can issue
-is checkable. A checker MAY offer options to raise limits; it MUST NOT have
-one that skips a check.
+In the two simulation rows `n` is the number of wires (`num_qubits`) of the
+circuit simulated, ancillas included, not a claim's `logical_qubits`, and
+`d = N/2` with `N` the certificate's `ring_order` (not the possibly smaller
+ring an engine worked in, section 13). The state row applies to every state
+simulation: the circuit of a `state` claim and its target circuit (each with
+its own `n`), and both circuits of an equivalence with evidence `witness`. The
+unitary row applies to the circuits of an equivalence with evidence `phase` or
+`row_phases`. The width bounds (`n <= 14`, `n <= 7`) are limits in their own
+right, in addition to the coefficient bounds.
+
+The simulation limits are qassert's own: the hard width caps of its exact
+engine (`MAX_STATE_QUBITS = 14`, `MAX_UNITARY_QUBITS = 7`, on the wires of the
+circuit it simulates) and its ring limits (`MAX_COEFFICIENTS = 2^22` on
+`entries * d`, `MAX_WORK = 2^26` on `entries * d^2`). Before emitting, qassert
+checks the certificate it built against every row of this table except sign
+precision (which is a property of a checker's sign procedure, section 7):
+file size (of the file it writes), nesting depth, Integer length, gates per
+circuit, `num_qubits`, both simulation rows with the certificate's `N`, and
+`W`. It emits no certificate that exceeds one (section 13). So the defaults of
+a checker are exactly the limits under which qassert issues.
+A conformant checker MUST be able to check everything within the defaults, so
+every certificate qassert can issue is checkable. A checker MAY offer options
+to raise limits; it MUST NOT have one that skips a check.
+
+**Total work.** `W` is the number of ring-coefficient operations the
+simulations of a check are charged, a function of the certificate alone. One
+exact simulation of a circuit with `g` gates on `n` wires is charged
+
+    S(circuit) = (g + 1) * 2^n * d * 4
+
+(every gate, and the final reduction, touches `2^n` amplitudes of `d`
+coefficients). By claim:
+
+| claim, evidence or target | `W` |
+|---|---|
+| `state`, target `vector` | `S(circuit)` |
+| `state`, target `circuit` | `S(circuit) + S(target circuit)` |
+| `state`, target `probabilities` | `S(circuit) + P` |
+| `equivalence`, `phase` or `row_phases` | `2^n * (S(a) + S(b))`: two state simulations per column of the unitary, `n` the width of `a` and `b` |
+| `equivalence`, `witness` | `S(a) + S(b)` |
+
+`P` is the long-integer work on a `probabilities` target: its denominators
+can be large, and nothing but the budget bounds the size of their common
+denominator. With the entries
+`q_1, ..., q_m` in the order listed, `b_i` the denominator of `q_i` (lowest
+terms), `D_0 = 1`, `D_i = lcm(D_{i-1}, b_i)`, `D = D_m`, `bits(z)` the bit
+length of an integer `z >= 1` (`bits(1) = 1`) and
+`L(z) = floor(bits(z) / 64) + 1`:
+
+    P = sum over i = 1..m of (floor((bits(D_{i-1}) + bits(b_i)) / 64) + 1)
+        + m * L(D)
+        + 2^k * d * L(D)
+
+(the common denominator, the numerators over it, and one comparison per
+outcome of the `k` compared qubits). `P` counts toward the budget like any
+other work, and qassert's certificates respect the budget with it included.
+
+A checker MUST NOT refuse a certificate for work when `W` is within its
+budget, and MUST NOT return `valid` for a certificate whose `W` exceeds it:
+that is `unsupported`, `resource_limit`, unless the check has found the
+certificate `invalid` first. A checker may charge the terms of `W` as it goes,
+each `S` before its simulation (a check that ends early has done less). The
+default budget is `2^32`; qassert does not emit a certificate with
+`W > 2^32`.
 
 Further points:
 
@@ -725,6 +784,16 @@ choice. Nothing here binds a checker.
   `details.certificate = {"emitted": false, "reason": "..."}`. The CLI exits
   with code 4 when `--certificate` was given, the verdict is pass or fail and
   no file was written.
+- **Limits.** The exact engine runs a state simulation on at most 14 wires
+  and a unitary on at most 7, within `MAX_COEFFICIENTS` and `MAX_WORK` at the
+  order of its own ring. The certificate's `N` can be larger (see *Ring
+  order*), a target circuit or a column-by-column check adds work, and a long
+  gate list can exceed the total-work budget, so `qassert.certificate` checks
+  the finished certificate against the defaults of section 11 (`W <= 2^32`
+  computed by the formula there, `certificate.estimated_work`). A proven
+  result whose certificate would exceed one gets none:
+  `details.certificate = {"emitted": false, "reason": "..."}` naming the
+  limit, and exit code 4 from the CLI as above.
 - **Lowering.** `_exactsim.compile_circuit` records, next to every matrix it
   builds, the gate in this vocabulary: the native name, the controls with
   their values and the `(m, k, float)` of each angle (`Program.lowered`). The
