@@ -135,7 +135,10 @@ original qubits.
   usual. A pass or fail that is not `proven` (another engine, a rounded float
   target, a criterion the exact engine could not decide) writes nothing, prints
   the reason on stderr and in `details.certificate`, and exits `4`. An existing
-  file at `PATH` is left as it was. `inconclusive` and `error` keep `2` and `3`.
+  file at `PATH` is left as it was, with a warning on stderr that it is not a
+  certificate of this run. A certificate is written to a temporary file and
+  moved into place, so `PATH` never holds half of one. `inconclusive` and
+  `error` keep `2` and `3`.
 - **`--timeout SECONDS`** (`state`, `equiv`, `trace`, `cost`): wall-clock limit.
   A check that runs longer is stopped; the verdict is `inconclusive` with QA903
   (exit code 2). Default: no limit. For `equiv`, QCEC gets slightly less than the

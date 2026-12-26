@@ -853,6 +853,10 @@ def _assert_state(
                 ))
             except _certificate.NoCertificate as exc:
                 certificate.offer(result, str(exc))
+            except Exception as exc:  # noqa: BLE001 - the verdict is proven without its certificate
+                certificate.offer(
+                    result, f"internal error while building the certificate ({type(exc).__name__}: {exc})"[:500]
+                )
     except (_session.EngineFailure, _engines.EngineUnsupported):
         raise
     except Exception as exc:  # noqa: BLE001 - a fault here must not escape as a traceback

@@ -944,6 +944,10 @@ def spec_work(certificate: dict) -> int:
             D = math.lcm(D, b)
         L = D.bit_length() // 64 + 1
         work += m * L + 2 ** len(claim["qubits"]) * d * L
+    elif target["kind"] == "vector":  # V = 2^n d^2 (L(c)^2 - 1), c the largest |coefficient|
+        c = max(abs(cert_mod.integer_value(v)) for element in target["amplitudes"]["elements"] for _, v in element)
+        L = c.bit_length() // 64 + 1
+        work += 2 ** claim["logical_qubits"] * d * d * (L * L - 1)
     return work
 
 
@@ -1067,3 +1071,157 @@ def test_cli_exits_4_above_the_total_work_budget(tmp_path, capsys):
     assert code == EXIT_NO_CERTIFICATE and not out.exists(), (d["verdict"], err)
     assert d["verdict"] == "pass" and d["confidence"] == "proven"
     assert "total-work budget of 2^32" in d["details"]["certificate"]["reason"] and "total-work budget" in err
+
+
+# --------------------------------------------------------------------------- review regressions
+
+
+def test_integers_longer_than_pythons_conversion_limit():
+    """Python refuses str()/int() beyond 4300 digits; the format allows 5000. A proven verdict must
+    neither become an error nor lose its certificate because a rational of the target is that long."""
+    qc = one_qubit(("h",))
+
+    def target(digits):
+        eps = Fraction(1, 10**digits)
+        return {"0": Fraction(1, 2) + eps, "1": Fraction(1, 2) - eps}
+
+    r = qassert.assert_state(qc, target(4400), engine="exact", certificate=True)
+    assert r.verdict == "pass" and r.confidence == "proven" and r.details["certificate"]["emitted"] is True
+    c = r.certificate
+    (x0, (num0, den0)), (x1, (num1, den1)) = c["claim"]["target"]["entries"]
+    assert (x0, x1) == (0, 1) and isinstance(den0, str) and 4400 < len(den0) <= 5000 and den0 == den1
+    den = cert_mod.integer_value(den0)
+    assert den == 10**4400 and cert_mod.integer_value(num0) + cert_mod.integer_value(num1) == den
+    assert cert_mod.integer_value(num0) == 5 * 10**4399 + 1
+    # W = S + P: S = 2 * 2 * 4 * 4; P with b_1 = b_2 = D = 10^4400 (14617 bits, L = 229)
+    bits = (10**4400).bit_length()
+    assert bits == 14617
+    assert cert_mod.estimated_work(c) == 64 + ((1 + bits) // 64 + 1) + (2 * bits // 64 + 1) + 2 * 229 + 2 * 4 * 229
+    assert json.loads(cert_mod.dumps(c)) == c
+    # past the 5000 digits of the format: still proven, and the reason says why there is no certificate
+    r = qassert.assert_state(qc, target(5100), engine="exact", certificate=True)
+    assert r.verdict == "pass" and r.confidence == "proven"
+    _none(r, "more than 5000 digits")
+    # the helpers themselves
+    for value in (0, 7, -7, 2**53, -(2**53), 10**999, 10**1000, -(10**1000) + 1, 10**4999 + 1, 3**10000):
+        text = cert_mod._decimal(value)
+        assert cert_mod.integer_value(text) == value and (len(text) > 4300 or text == str(value))
+    assert cert_mod._integer(10**4999) == "1" + "0" * 4999
+    with pytest.raises(cert_mod.NoCertificate):
+        cert_mod._integer(10**5000)
+    with pytest.raises(cert_mod.NoCertificate):
+        cert_mod._integer(-(10**4999))  # 5001 characters with the sign
+    with pytest.raises(ValueError):
+        cert_mod.integer_value("12a")
+
+
+def test_an_angle_without_a_float_is_not_bounded_by_max_k(monkeypatch):
+    """The pi/2 of a u2 is written without a float: max_k (the grid floats are read on) does not apply."""
+    monkeypatch.setenv("QASSERT_EXACT_MAX_K", "0")
+    a = QuantumCircuit(1)
+    a.append(U2Gate(0.0, math.pi), [0])
+    r = qassert.equiv(a, one_qubit(("h",)), engine="exact", certificate=True)
+    assert r.verdict == "pass" and r.confidence == "proven" and r.details["certificate"]["emitted"] is True
+    c = r.certificate
+    assert c["angle_rule"]["max_k"] == 0 and c["ring_order"] == 8
+    assert c["circuits"]["a"]["gates"] == [
+        {"g": "u", "q": [0], "a": [[1, 1], [0, 0, "0000000000000000"], [1, 0, "400921fb54442d18"]]}
+    ]
+    # an angle read from a float stays bounded by max_k
+    lowering = {"num_qubits": 1, "max_k": 0, "gates": [{"g": "rz", "q": [0], "a": [[1, 1, "3ff921fb54442d18"]]}]}
+    with pytest.raises(cert_mod.NoCertificate, match="k <= 0"):
+        cert_mod._check_gates(lowering, "the circuit")
+    lowering["gates"][0]["a"] = [[1, 25]]
+    with pytest.raises(cert_mod.NoCertificate, match="k <= 24"):
+        cert_mod._check_gates(lowering, "the circuit")
+
+
+def test_write_is_all_or_nothing(tmp_path, monkeypatch):
+    path = tmp_path / "proof.json"
+    old = state_cert(bell(), "bell")
+    cert_mod.write(old, path)
+    assert json.loads(path.read_text(encoding="utf-8")) == old and [p.name for p in tmp_path.iterdir()] == ["proof.json"]
+    new = equiv_cert(bell(), bell())
+    cert_mod.write(new, path)  # replaces an existing file
+    assert json.loads(path.read_text(encoding="utf-8")) == new and [p.name for p in tmp_path.iterdir()] == ["proof.json"]
+    # a write that fails half way leaves the earlier file as it was, and no temporary file
+    real_fdopen = cert_mod.os.fdopen
+
+    class Failing:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+        def write(self, data):
+            self.handle.write(data[: len(data) // 2])
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cert_mod.os, "fdopen", lambda fd, mode: Failing(real_fdopen(fd, mode)))
+    with pytest.raises(OSError):
+        cert_mod.write(old, path)
+    assert json.loads(path.read_text(encoding="utf-8")) == new and [p.name for p in tmp_path.iterdir()] == ["proof.json"]
+    r = qassert.assert_state(bell(), "bell", engine="exact", certificate=path)
+    assert r.confidence == "proven" and r.certificate is not None
+    assert "No space left on device" in r.details["certificate"]["write_error"] and "path" not in r.details["certificate"]
+    assert json.loads(path.read_text(encoding="utf-8")) == new
+    fresh = tmp_path / "fresh.json"
+    with pytest.raises(OSError):
+        cert_mod.write(old, fresh)
+    assert not fresh.exists() and sorted(p.name for p in tmp_path.iterdir()) == ["proof.json"]
+
+
+def test_vector_target_long_integer_work_counts():
+    """V of section 11: long coefficients of a vector target are charged, so that a checker's budget
+    bounds the work on them."""
+    hh = QuantumCircuit(2)
+    hh.h([0, 1])
+    c = state_cert(hh, [0.5, 0.5, 0.5, 0.5])
+    assert cert_mod.estimated_work(c) == spec_work(c) == 192  # single-word coefficients: V = 0
+    elements = c["claim"]["target"]["amplitudes"]["elements"]
+    elements[0] = [[0, str(2**63)]]  # 64 bits: L = 2, V = 2^2 * 4^2 * (4 - 1)
+    assert cert_mod.estimated_work(c) == spec_work(c) == 192 + 192
+    elements[0] = [[0, 2**53 - 1]]
+    assert cert_mod.estimated_work(c) == 192
+    elements[3] = [[1, "-" + "9" * 5000]]  # 16610 bits: L = 260
+    assert cert_mod.estimated_work(c) == spec_work(c) == 192 + 64 * (260**2 - 1)
+    cert_mod.check_limits(c)
+    c["ring_order"] = 2048  # d = 1024: V = 2^2 * 2^20 * (260^2 - 1) > 2^32
+    with pytest.raises(cert_mod.NoCertificate, match="total-work budget"):
+        cert_mod.check_limits(c)
+
+
+def test_a_fault_while_building_the_certificate_keeps_the_verdict(monkeypatch):
+    def boom(**kwargs):
+        raise RuntimeError("no luck")
+
+    monkeypatch.setattr(cert_mod, "state_certificate", boom)
+    monkeypatch.setattr(cert_mod, "equivalence_certificate", boom)
+    r = qassert.assert_state(bell(), "bell", engine="exact", certificate=True)
+    assert r.verdict == "pass" and r.confidence == "proven"
+    _none(r, "internal error while building the certificate", "RuntimeError: no luck")
+    r = qassert.equiv(bell(), ghz(2), engine="exact", certificate=True)
+    assert r.verdict == "pass" and r.confidence == "proven"
+    _none(r, "internal error while building the certificate")
+
+
+def test_cli_warns_about_a_file_from_an_earlier_run(tmp_path, capsys):
+    out = tmp_path / "proof.json"
+    code, d, err = _cli(capsys, "state", BELL_QASM, "--target", "bell", "--certificate", str(out))
+    assert code == 0 and err == "" and out.exists()
+    before = out.read_bytes()
+    # the next run proves nothing: the file stays (as documented), and stderr says what it is not
+    code, d, err = _cli(capsys, "state", BELL_QASM, "--target", "bell", "--engine", "statevector",
+                        "--certificate", str(out))
+    assert code == EXIT_NO_CERTIFICATE and out.read_bytes() == before
+    assert f"no certificate written to {out}" in err
+    assert f"warning: {out} exists and was left unchanged" in err and "not a certificate of this result" in err
+    # a run that writes replaces it, without a warning
+    code, d, err = _cli(capsys, "equiv", BELL_QASM, BELL_QASM, "--certificate", str(out))
+    assert code == 0 and err == "" and out.read_bytes() != before
+    assert json.loads(out.read_text(encoding="utf-8"))["claim"]["type"] == "equivalence"
+    assert [p.name for p in tmp_path.iterdir()] == ["proof.json"]
