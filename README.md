@@ -324,9 +324,10 @@ option listed under [Checks](#checks) works here. The plain functions
   total (`inline_max_qubits`, `inline_max_ops`).
 - Inputs are pickled to the worker. A circuit that cannot be pickled (for example
   a gate class defined inside a function) is sent as OpenQASM 3 with its global
-  phase. If neither works (a circuit with a layout and an unpicklable gate), the
-  check runs in-process without the limit and `details.timeout_enforced` is
-  `false`.
+  phase. If neither works (an unpicklable gate in a circuit with a layout, or in
+  one whose qubits or classical bits are not all in registers, which OpenQASM
+  would renumber), the check runs in-process without the limit and
+  `details.timeout_enforced` is `false`.
 - Exact statevector checks double in cost with each qubit: a 22-qubit check takes
   about a minute.
 
@@ -540,8 +541,8 @@ measurements are performed, final ones included.
 - QA207 carries the outcomes that differ most and the input, among those tried
   (computational-basis inputs and two product states), on which the outputs
   are furthest apart. QA208 is added when the circuits agree once classical
-  bits are ignored, QA205 when relabelling classical bits (up to 6) makes them
-  equal.
+  bits are ignored (and output qubits are compared), QA205 when relabelling
+  classical bits (up to 6) makes them equal.
 - `method="qcec"` and `compare` other than `"auto"` do not apply (QA904).
 
 **trace** follows every outcome: each step lists `num_branches` and `branches`

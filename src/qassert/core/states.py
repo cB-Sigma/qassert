@@ -479,6 +479,13 @@ def _mismatch_finding(
         example = f"|{worst['basis']}>: expected amplitude {_fmt_c(worst['expected'])}, got {_fmt_c(worst['actual'])}"
     else:
         example = f"|{worst['basis']}>: expected probability {fmt(worst['expected'])}, got {fmt(worst['actual'])}"
+    difference = f"Largest difference at {example}."
+    if compared == "probabilities" and target.kind == "state" and float(np.max(diffs)) <= 1e-9:
+        # a (reduced or averaged) state with the right basis-state probabilities: naming one would mislead
+        difference = (
+            "The basis-state probabilities agree with the target; the state differs in its phases or is mixed "
+            "where the target is pure."
+        )
     hint = None
     if cmp.fidelity > 0.999:
         hint = (
@@ -487,7 +494,7 @@ def _mismatch_finding(
         )
     return Finding(
         "QA101",
-        f"State does not match the target (fidelity {fmt(cmp.fidelity)}). Largest difference at {example}.",
+        f"State does not match the target (fidelity {fmt(cmp.fidelity)}). {difference}",
         hint=hint,
         data={
             "compared": compared,

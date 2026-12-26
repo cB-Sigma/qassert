@@ -470,8 +470,8 @@ def _classical_check(
     diffs = sorted(keys, key=lambda x: (-round(abs(actual.get(x, 0.0) - expected.get(x, 0.0)), 12), x))
     top = [
         {"clbits": dyn.clbit_string(x, w), "expected": expected.get(x, 0.0), "actual": actual.get(x, 0.0)}
-        for x in diffs[: states.TOP_K]
-        if abs(actual.get(x, 0.0) - expected.get(x, 0.0)) > 1e-12
+        for i, x in enumerate(diffs[: states.TOP_K])
+        if i == 0 or abs(actual.get(x, 0.0) - expected.get(x, 0.0)) > 1e-12  # (atol may be below 1e-12)
     ]
     worst = top[0]
     findings = [

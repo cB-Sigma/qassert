@@ -349,8 +349,8 @@ def _fail(
             "probability_b": pb,
             "distance": d,
         }
-        for key, pa, pb, d in worst
-        if d > 1e-12
+        for i, (key, pa, pb, d) in enumerate(worst)
+        if i == 0 or d > 1e-12  # the largest difference is always listed (atol may be below 1e-12)
     ]
     cex = _counterexample(a, b, plans, keep, in_w, out_w, clsel, atol)
     first = outcome_rows[0]
@@ -380,15 +380,16 @@ def _fail(
         try:
             d0, _r = _distance(ea, eb, compared, [])
             if dim_in * (d0 + slack) <= atol:
-                findings.append(
-                    Finding(
-                        "QA208",
-                        "Ignoring the classical bits, the circuits implement the same quantum channel on the "
-                        "compared qubits: only the classical outcomes differ.",
-                        hint="Check which classical bit each measurement writes and the values conditions test. "
-                        "Pass output_clbits=[] if the classical bits are not part of what must match.",
+                if out_w:  # without output qubits nothing is left once the classical bits are ignored
+                    findings.append(
+                        Finding(
+                            "QA208",
+                            "Ignoring the classical bits, the circuits implement the same quantum channel on the "
+                            "compared qubits: only the classical outcomes differ.",
+                            hint="Check which classical bit each measurement writes and the values conditions "
+                            "test. Pass output_clbits=[] if the classical bits are not part of what must match.",
+                        )
                     )
-                )
                 found = _clbit_relabelling(ea, eb, compared, clsel, atol, dim_in, slack)
                 if found is not None:
                     mapping = {int(clsel[i]): int(clsel[found[i]]) for i in range(w) if found[i] != i}

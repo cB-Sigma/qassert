@@ -45,6 +45,10 @@ inputs above 14 qubits or 2,000 instructions run in a fresh worker process
 (`python -m qassert._deadline`) that is killed at the limit; the result is then
 verdict "inconclusive" with QA903. For `equiv`, QCEC's own time budget is set
 slightly below the wall-clock limit. The plain core functions have no limit.
+Inputs are pickled; a circuit that cannot be pickled is sent as OpenQASM 3,
+unless that would change it (a layout, or qubits / classical bits outside
+registers, which the exporter declares first and so renumbers): then the check
+runs in-process and `details.timeout_enforced` is false.
 
 ## Core function contracts
 
@@ -149,7 +153,10 @@ and the state of the qubits given `c`.
   comparison: `up_to_global_phase` has no effect.
   - `details.outcomes`: `{clbits, probability, fidelity, trace_distance,
     matches}` per outcome (the 32 most probable; `ignored` marks outcomes at or
-    below the probability floor). metrics: `fidelity`, `trace_distance` (of the
+    below the probability floor). The floor is `atol**2`, raised to
+    `dropped / (atol / 1000)` when the simulator dropped probability `dropped`
+    (a loop tail): an outcome is only judged when what was dropped is negligible
+    next to it. It is reported in `details.outcomes_ignored_below_probability`. metrics: `fidelity`, `trace_distance` (of the
     average), `num_outcomes`, `num_outcomes_failing`, `min_outcome_fidelity`,
     `max_outcome_trace_distance`.
   - Findings on fail: QA101 (average differs), QA109 (outcomes that differ,
@@ -378,7 +385,8 @@ never reach QCEC).
   tried ones (computational-basis inputs, all of them up to 4 input qubits, and
   the product states |+>^k and |+i>^k) whose two output ensembles are furthest
   apart. Diagnoses: QA208 when the circuits agree once the classical bits are
-  ignored; QA205 when relabelling b's classical bits (up to 6) makes them
+  ignored (not reported with `output_qubits=[]`, where nothing would be left to
+  compare); QA205 when relabelling b's classical bits (up to 6) makes them
   equal.
 - Layouts are undone, the narrower circuit is padded with idle qubits, and
   qubits idle in both circuits are left out. `method` must be "auto" or

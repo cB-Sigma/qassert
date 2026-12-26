@@ -475,7 +475,7 @@ def _dynamic_trace(
     if ensemble is not None:
         summary += f" through {len(ensemble.branches)} measurement branch(es)."
     else:
-        summary += f", then stopped: {problem}."
+        summary += f", then stopped: {str(problem).rstrip('.')}."
     if finals:
         findings.append(Finding("QA103", f"{len(finals)} final measurement(s) were ignored.", severity="info"))
     if steps and steps[-1]["top_states"]:

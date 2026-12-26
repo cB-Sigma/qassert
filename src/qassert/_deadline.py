@@ -182,6 +182,11 @@ def _qasm_encode(value: Any) -> Any:
         raise ValueError("circuit has a layout, which OpenQASM cannot carry")
     if value.parameters:
         raise ValueError("circuit has unbound parameters")
+    # The exporter declares bits that are in no register first, so a circuit that mixes loose bits
+    # and registers (or whose registers overlap) would come back with its bits renumbered.
+    for bits, registers in ((value.qubits, value.qregs), (value.clbits, value.cregs)):
+        if registers and [bit for register in registers for bit in register] != list(bits):
+            raise ValueError("circuit has bits outside its registers, whose order OpenQASM does not keep")
     from qiskit import qasm2, qasm3
 
     try:
