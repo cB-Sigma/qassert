@@ -1,0 +1,82 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "qassert",
+    "version": "0.1.1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 16,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "rz", "q": [0], "a": [[1, 2, "3fe921fb54442d18"]]}
+      ],
+      "sha256": "6117c5a2424aa834ab42ddb31405d09a10ba7c491cdfaccd27b0bab6f2bb4047",
+      "source": {
+        "format": "openqasm2",
+        "sha256": "49fb598bde1b8bbd7f5b6d3bc9bccfb7ae88ad68628d075c8d70cf7e4312b846",
+        "size": 76,
+        "name": "rz.qasm"
+      }
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "t", "q": [0]}
+      ],
+      "sha256": "47383c3e62978e599b53978a14882f924c7bbc0c489cae783be9d0af4302ab24",
+      "source": {
+        "format": "openqasm2",
+        "sha256": "9f9fc9190951e9b500d6d6183bec37010ee67ee580072806662084234ed23bb8",
+        "size": 55,
+        "name": "t.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "phase",
+    "power": 1
+  },
+  "context": {
+    "tool": "equiv",
+    "arguments": {
+      "up_to_global_phase": true,
+      "compare": "unitary"
+    },
+    "atol": {
+      "float64": "3e45798ee2308c3a",
+      "repr": "1e-08"
+    },
+    "lowering": {
+      "num_qubits_compared": 1,
+      "layout_applied": {
+        "a": false,
+        "b": false
+      },
+      "wire_to_original_qubit": [0]
+    },
+    "not_checked": "The gate lists are what qassert's exact engine simulated. How they were obtained from the user's circuit (gate definitions expanded, final measurements stripped, layouts undone, idle qubits dropped, as recorded here) is not checked by a certificate checker.",
+    "engine": {
+      "name": "exact",
+      "implementation": "qassert-exact",
+      "version": "0.1.1"
+    },
+    "summary": "The circuits are equivalent up to a global phase (0.392699 rad).",
+    "finding_codes": ["QA204"]
+  },
+  "sha256": "8a5dc17ac6bd39327a23d470684ae8bf9882f748f89f5f77834ed97ac6041a2d"
+}

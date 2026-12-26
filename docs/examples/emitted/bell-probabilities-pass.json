@@ -1,0 +1,70 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "qassert",
+    "version": "0.1.1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "circuit": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "h", "q": [0]},
+        {"g": "x", "q": [1], "c": [[0, 1]]}
+      ],
+      "sha256": "ce7d211a038df8515d24de7c1e1140c3e3f9d42b6d622e90bcce43a3029a7c6d",
+      "source": {
+        "format": "openqasm2",
+        "sha256": "7d44e21c07f288034b521edb642e70a4664d05b87b182d9d3604593e45ceee0b",
+        "size": 69,
+        "name": "bell.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "state",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [4722366482869645, "4722366482869645213696"],
+    "circuit": "circuit",
+    "logical_qubits": 2,
+    "qubits": [0, 1],
+    "up_to_global_phase": true,
+    "target": {
+      "kind": "probabilities",
+      "entries": [[0, [1, 2]], [3, [1, 2]]]
+    }
+  },
+  "evidence": {
+    "type": "recompute"
+  },
+  "context": {
+    "tool": "assert_state",
+    "arguments": {
+      "qubits": [0, 1],
+      "up_to_global_phase": true,
+      "target": "probability dict (exact binary rationals)"
+    },
+    "atol": {
+      "float64": "3eb0c6f7a0b5ed8d",
+      "repr": "1e-06"
+    },
+    "lowering": {
+      "measurements_stripped": 0,
+      "ancilla_wires": 0
+    },
+    "not_checked": "The gate lists are what qassert's exact engine simulated. How they were obtained from the user's circuit (gate definitions expanded, final measurements stripped, layouts undone, idle qubits dropped, as recorded here) is not checked by a certificate checker.",
+    "engine": {
+      "name": "exact",
+      "implementation": "qassert-exact",
+      "version": "0.1.1"
+    },
+    "summary": "The circuit's probabilities match the target (fidelity 1).",
+    "finding_codes": []
+  },
+  "sha256": "c1806ce617f010985ddbf03fcceb95a85d72843db35f7497b0c61683c041dc32"
+}

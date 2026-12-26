@@ -38,6 +38,14 @@ When there is no exact decision
       larger than ``atol``; the best-fit diagonal of ``compare="measured"``
       when the rows are not exactly proportional.
 
+The float circuit
+    A verdict decided here is about the circuit with its angles read as
+    ``pi*m/2^k``. :func:`float_circuit` bounds how far the circuit with the
+    float angles is from it and decides the criterion once more with that
+    margin; the result reports it (``details.exact.float_circuit``) and a
+    proof certificate (:mod:`qassert.certificate`) takes its scope from it.
+    It never changes a verdict.
+
 Tripwire
     Every exact result is also compared with the dense float kernel and
     checked for exact unit norm. A disagreement is an :class:`EngineFailure`
@@ -194,11 +202,15 @@ class ExactTarget:
     """
 
     def __init__(self, kind: str, *, state: _engines.ExactArray | None = None,
-                 probabilities: dict[int, Fraction] | None = None, source: str = "") -> None:
+                 probabilities: dict[int, Fraction] | None = None, source: str = "",
+                 from_circuit: bool = False) -> None:
         self.kind = kind
         self.state = state
         self.probabilities = probabilities
         self.source = source
+        #: True when ``state`` is what a circuit prepares (a named state, a target circuit): a
+        #: certificate then names that circuit (``state.lowering``) instead of writing the vector out.
+        self.from_circuit = from_circuit
         self.interpretations: list[dict[str, Any]] = [] if state is None else labelled(state, "target")
 
 
@@ -237,7 +249,7 @@ def exact_target(target: Any, k: int, choice: Any, apply_layout: bool) -> ExactT
             state = exact_state(choice, prepared, f"the named state '{name}'")
         except _engines.EngineUnsupported as exc:
             raise Undecided(f"the engine cannot prepare the named state '{name}' exactly: {exc.reason}") from exc
-        return ExactTarget("state", state=state, source=f"named state '{name}'")
+        return ExactTarget("state", state=state, source=f"named state '{name}'", from_circuit=True)
     if isinstance(target, dict):
         values: dict[int, Fraction] = {}
         for key, value in target.items():
@@ -269,9 +281,10 @@ def exact_target(target: Any, k: int, choice: Any, apply_layout: bool) -> ExactT
                     "renormalised in floating point"
                 )
             state = _engines.ExactArray(
-                state.coefficients[: 2**logical], state.order, state.exponent, state.interpretations
+                state.coefficients[: 2**logical], state.order, state.exponent, state.interpretations,
+                state.lowering,
             )
-        return ExactTarget("state", state=state, source="target circuit")
+        return ExactTarget("state", state=state, source="target circuit", from_circuit=True)
     try:
         raw = target.data if isinstance(target, Statevector) else target
         vector = np.asarray(raw, dtype=complex).reshape(-1)
@@ -317,8 +330,13 @@ def decide_state(
     target: ExactTarget,
     atol: float,
     up_to_global_phase: bool,
+    *,
+    tolerance: Fraction | None = None,
 ) -> str:
     """``"pass"`` or ``"fail"`` for the criterion of ``assert_state``, decided exactly; or :class:`Undecided`.
+
+    ``tolerance`` (a rational ``>= 0``) replaces ``atol`` when given: :func:`float_circuit` decides the
+    same criterion at ``atol`` minus or plus the shift bound.
 
     ``x`` is the state of all simulated wires (the ``n`` compared-from qubits
     first, then ancillas), ``sel`` the compared qubits. Mirrors the dense
@@ -332,7 +350,7 @@ def decide_state(
       ``sqrt(1 - F) <= atol``, fail when ``1 - F > atol`` (the trace distance
       lies between the two), undecided in between.
     """
-    tolerance = Fraction(atol)
+    tolerance = Fraction(atol) if tolerance is None else tolerance
     tolerance2 = tolerance * tolerance
     k = len(sel)
     is_subset = k < n
@@ -441,9 +459,16 @@ def decide_unitary(
     atol: float,
     up_to_global_phase: bool,
     measured: bool,
+    *,
+    tolerance: Fraction | None = None,
+    evidence: dict[str, Any] | None = None,
 ) -> str:
     """``"pass"`` or ``"fail"`` for the criterion of ``equiv`` (operator method), decided exactly; or
     :class:`Undecided`.
+
+    ``tolerance`` (a rational ``>= 0``) replaces ``atol`` when given (see :func:`decide_state`).
+    ``evidence``, a dict, receives how the decision was reached: ``{"proportional": True}``,
+    ``{"rows_proportional": True}`` or ``{"witness": (x, y, s)}``. A certificate is written from it.
 
     * ``U_b = c U_a`` exactly: the phase-free distance is 0, and the strict
       distance is ``|c - 1|``, compared with ``atol`` exactly.
@@ -456,11 +481,14 @@ def decide_unitary(
       of the same row of ``U_a`` is a pass.
     """
     a, b, order = _common(xa, xb)
-    tolerance2 = Fraction(atol) ** 2
+    tolerance2 = (Fraction(atol) if tolerance is None else tolerance) ** 2
     ea, eb = xa.exponent, xb.exponent
+    if evidence is None:
+        evidence = {}
     proportional, pivot = _proportional(a, b)
     if proportional:
         assert pivot is not None
+        evidence["proportional"] = True
         pa = Scalar(order, a[pivot], 2**ea)
         pb = Scalar(order, b[pivot], 2**eb)
         strict = (pb - pa).abs2() <= pa.abs2() * tolerance2  # |c - 1|^2 <= atol^2 with c = pb / pa
@@ -472,6 +500,7 @@ def decide_unitary(
                     "the rows of the two unitaries are not exactly proportional; the distance for "
                     "compare='measured' uses a best-fit diagonal, which has no exact form here"
                 )
+        evidence["rows_proportional"] = True
         return "pass"
     threshold = 1 - tolerance2 / 2  # fail when |<psi|W|psi>| < 1 - atol^2 / 2
     if threshold <= 0:
@@ -489,6 +518,7 @@ def decide_unitary(
         value = (entry(x, x) + entry(y, y) + omega * entry(x, y) + omega.conjugate() * entry(y, x)) * Fraction(1, 2)
         value2 = value.abs2()
     if value2 < threshold * threshold:
+        evidence["witness"] = (int(x), int(y), int(s))
         return "fail"
     raise Undecided(
         "the unitaries are not exactly proportional, but no witness state proves their distance larger than atol"
@@ -597,3 +627,84 @@ def combine(
         result.tool, decision, note, confidence="proven", metrics=result.metrics, findings=kept,  # type: ignore[arg-type]
         details=result.details,
     )
+
+
+# --------------------------------------------------------------------------- the float circuit
+
+
+def float_circuit(
+    lowerings: Sequence[tuple[Any, int]], decision: str, atol: float, decide: Any
+) -> dict[str, Any]:
+    """The ``details.exact.float_circuit`` block of a result decided in exact arithmetic.
+
+    ``proven`` is a statement about the circuit *as read* (every angle
+    ``pi*m/2^k``). The circuit with the floats as angles differs from it by at
+    most the *shift bound* ``delta`` in operator norm (docs/certificates.md,
+    section 9): the sum, over ``lowerings = [(gate list, weight), ...]``, of
+    the weighted shifts of the angles that were read from floats. Every
+    distance the checks compare with ``atol`` moves by at most ``delta``, so
+    the same verdict holds for the float circuit when the exact criterion also
+    holds at ``atol - delta`` (pass) or ``atol + delta`` (fail).
+    ``decide(tolerance)`` decides it at a rational tolerance.
+
+    Returns ``{"shift_bound", "angles_from_floats", "decided_at", "holds"}``
+    (and a ``reason`` when it does not hold); ``shift_bound`` is a decimal
+    upper bound as text. ``holds`` is None when an engine did not say which
+    gates it simulated.
+    """
+    from qassert import certificate as _certificate
+
+    delta = Fraction(0)
+    count = 0
+    for lowering, weight in lowerings:
+        if not isinstance(lowering, dict) or "gates" not in lowering:
+            return {
+                "shift_bound": None,
+                "holds": None,
+                "reason": "the engine did not report the gate list it simulated, so the distance to the "
+                "circuit with float angles is not bounded here",
+            }
+        delta += weight * _certificate.shift_bound(lowering["gates"])
+        count += _certificate.float_angle_count(lowering["gates"])
+    out: dict[str, Any] = {
+        # (a string: results round floats to 10 decimal places, and this is of the order of 1e-16)
+        "shift_bound": _upper_text(delta),
+        "angles_from_floats": count,
+        "decided_at": "atol - shift_bound" if decision == "pass" else "atol + shift_bound",
+    }
+    if delta == 0:
+        out["holds"] = True
+        return out
+    tolerance = Fraction(float(atol)) - delta if decision == "pass" else Fraction(float(atol)) + delta
+    reason = None
+    if tolerance < 0:
+        holds = False
+        reason = "atol is smaller than the shift bound"
+    else:
+        try:
+            holds = decide(tolerance) == decision
+            if not holds:
+                reason = "the exact criterion gives the other verdict at that tolerance: atol is within the " \
+                         "shift bound of the distance"
+        except Undecided as exc:
+            holds, reason = False, exc.reason
+        except ArithmeticError as exc:
+            holds, reason = False, str(exc)
+    out["holds"] = bool(holds)
+    if reason is not None:
+        out["reason"] = reason
+    return out
+
+
+def _upper_text(value: Fraction) -> str:
+    """A decimal upper bound of a non-negative rational, e.g. ``'3.07e-17'`` (``'0'`` for zero)."""
+    if value == 0:
+        return "0"
+    approx = float(value)
+    while Fraction(approx) < value:
+        approx = math.nextafter(approx, math.inf)
+    text = f"{approx:.3e}"
+    if Fraction(text) < value:  # the three-digit rounding went down: go up one unit of the last digit
+        mantissa, exponent = text.split("e")
+        text = f"{float(mantissa) + 0.001:.3f}e{exponent}"
+    return text

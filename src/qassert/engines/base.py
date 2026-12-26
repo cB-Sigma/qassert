@@ -229,6 +229,10 @@ class ExactArray:
     order: int
     exponent: int = 0
     interpretations: tuple[Any, ...] = ()
+    #: Optional: the circuit that was simulated, as the gate list of the certificate format
+    #: (``{"num_qubits", "gates", "max_k"}``, see docs/certificates.md section 4). Without it a
+    #: ``proven`` result has no certificate.
+    lowering: Any = None
 
     def __post_init__(self) -> None:
         order, exponent = self.order, self.exponent

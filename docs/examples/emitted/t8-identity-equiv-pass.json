@@ -1,0 +1,87 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "qassert",
+    "version": "0.1.1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "t", "q": [0]},
+        {"g": "t", "q": [0]},
+        {"g": "t", "q": [0]},
+        {"g": "t", "q": [0]},
+        {"g": "t", "q": [0]},
+        {"g": "t", "q": [0]},
+        {"g": "t", "q": [0]},
+        {"g": "t", "q": [0]}
+      ],
+      "sha256": "8faa18a31872ccebc34e0286ead1c7b3bad6f9bf7d3f0dcf31e2d49f537e3017",
+      "source": {
+        "format": "openqasm2",
+        "sha256": "ef62a81db80d3c9c31b62d173ce6d8fbb8df6c1a551947f7c84d58043c272aa7",
+        "size": 111,
+        "name": "t8.qasm"
+      }
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [],
+      "sha256": "4b0f7f0dfc04e1ecf47aae140312a28e8d5812c09f3c59f21cbc6b98e478cad5",
+      "source": {
+        "format": "openqasm2",
+        "sha256": "c22339585edf24210180575173a4dd562fbc6f6532e10ce2c99704d32439394b",
+        "size": 47,
+        "name": "empty.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": false
+  },
+  "evidence": {
+    "type": "phase",
+    "power": 0
+  },
+  "context": {
+    "tool": "equiv",
+    "arguments": {
+      "up_to_global_phase": false,
+      "compare": "unitary"
+    },
+    "atol": {
+      "float64": "3e45798ee2308c3a",
+      "repr": "1e-08"
+    },
+    "lowering": {
+      "num_qubits_compared": 1,
+      "layout_applied": {
+        "a": false,
+        "b": false
+      },
+      "wire_to_original_qubit": [0]
+    },
+    "not_checked": "The gate lists are what qassert's exact engine simulated. How they were obtained from the user's circuit (gate definitions expanded, final measurements stripped, layouts undone, idle qubits dropped, as recorded here) is not checked by a certificate checker.",
+    "engine": {
+      "name": "exact",
+      "implementation": "qassert-exact",
+      "version": "0.1.1"
+    },
+    "summary": "The circuits are equivalent.",
+    "finding_codes": []
+  },
+  "sha256": "4f50cfe7e2cf862138d8d68e9302d3f85ef15eb5ee86a20aa7117f952498dfea"
+}

@@ -7,8 +7,8 @@ procedure. It is meant to be precise enough to write a checker from, and
 independent checkers written from it must accept exactly the same
 certificates.
 
-- qassert writes certificates (`--certificate`, a later step; section 13 says
-  what it has to emit).
+- qassert writes certificates (`--certificate PATH`, `certificate=`; section
+  13 says what it emits).
 - `qcert`, a separate package, checks them: pure Python, standard library
   only. Everything it needs is integer arithmetic, JSON and SHA-256.
 - Small hand-checked examples are in [`docs/examples/`](examples/), a JSON
@@ -655,16 +655,75 @@ it and MUST enforce at least these (the values are defaults; exceeding one is
 | Integer string length | 5000 characters (`malformed` beyond) |
 | gates per circuit | `2^20` |
 | `num_qubits` | 64 (`malformed` beyond) |
-| state simulation | `2^n d <= 2^22` and `2^n d^2 <= 2^26` |
-| unitary (equivalence pass) | `4^n d <= 2^22` and `4^n d^2 <= 2^26` |
+| state simulation | `n <= 14`, `2^n d <= 2^22` and `2^n d^2 <= 2^26` |
+| unitary (equivalence pass) | `n <= 7`, `4^n d <= 2^22` and `4^n d^2 <= 2^26` |
 | sign precision | `2^17` bits |
-| total work | a budget in ring-coefficient operations, estimated before each simulation as `gates * amplitudes * d * 4` |
+| total work | `W <= 2^32` ring-coefficient operations, `W` as below |
 
-The simulation limits are qassert's own (`MAX_COEFFICIENTS`, `MAX_WORK`; 14
-qubits for a state, 7 for a unitary at `d = 4`). A conformant checker MUST be
-able to check everything within them, so every certificate qassert can issue
-is checkable. A checker MAY offer options to raise limits; it MUST NOT have
-one that skips a check.
+In the two simulation rows `n` is the number of wires (`num_qubits`) of the
+circuit simulated, ancillas included, not a claim's `logical_qubits`, and
+`d = N/2` with `N` the certificate's `ring_order` (not the possibly smaller
+ring an engine worked in, section 13). The state row applies to every state
+simulation: the circuit of a `state` claim and its target circuit (each with
+its own `n`), and both circuits of an equivalence with evidence `witness`. The
+unitary row applies to the circuits of an equivalence with evidence `phase` or
+`row_phases`. The width bounds (`n <= 14`, `n <= 7`) are limits in their own
+right, in addition to the coefficient bounds.
+
+The simulation limits are qassert's own: the hard width caps of its exact
+engine (`MAX_STATE_QUBITS = 14`, `MAX_UNITARY_QUBITS = 7`, on the wires of the
+circuit it simulates) and its ring limits (`MAX_COEFFICIENTS = 2^22` on
+`entries * d`, `MAX_WORK = 2^26` on `entries * d^2`). Before emitting, qassert
+checks the certificate it built against every row of this table except sign
+precision (which is a property of a checker's sign procedure, section 7):
+file size (of the file it writes), nesting depth, Integer length, gates per
+circuit, `num_qubits`, both simulation rows with the certificate's `N`, and
+`W`. It emits no certificate that exceeds one (section 13). So the defaults of
+a checker are exactly the limits under which qassert issues.
+A conformant checker MUST be able to check everything within the defaults, so
+every certificate qassert can issue is checkable. A checker MAY offer options
+to raise limits; it MUST NOT have one that skips a check.
+
+**Total work.** `W` is the number of ring-coefficient operations the
+simulations of a check are charged, a function of the certificate alone. One
+exact simulation of a circuit with `g` gates on `n` wires is charged
+
+    S(circuit) = (g + 1) * 2^n * d * 4
+
+(every gate, and the final reduction, touches `2^n` amplitudes of `d`
+coefficients). By claim:
+
+| claim, evidence or target | `W` |
+|---|---|
+| `state`, target `vector` | `S(circuit)` |
+| `state`, target `circuit` | `S(circuit) + S(target circuit)` |
+| `state`, target `probabilities` | `S(circuit) + P` |
+| `equivalence`, `phase` or `row_phases` | `2^n * (S(a) + S(b))`: two state simulations per column of the unitary, `n` the width of `a` and `b` |
+| `equivalence`, `witness` | `S(a) + S(b)` |
+
+`P` is the long-integer work on a `probabilities` target: its denominators
+can be large, and nothing but the budget bounds the size of their common
+denominator. With the entries
+`q_1, ..., q_m` in the order listed, `b_i` the denominator of `q_i` (lowest
+terms), `D_0 = 1`, `D_i = lcm(D_{i-1}, b_i)`, `D = D_m`, `bits(z)` the bit
+length of an integer `z >= 1` (`bits(1) = 1`) and
+`L(z) = floor(bits(z) / 64) + 1`:
+
+    P = sum over i = 1..m of (floor((bits(D_{i-1}) + bits(b_i)) / 64) + 1)
+        + m * L(D)
+        + 2^k * d * L(D)
+
+(the common denominator, the numerators over it, and one comparison per
+outcome of the `k` compared qubits). `P` counts toward the budget like any
+other work, and qassert's certificates respect the budget with it included.
+
+A checker MUST NOT refuse a certificate for work when `W` is within its
+budget, and MUST NOT return `valid` for a certificate whose `W` exceeds it:
+that is `unsupported`, `resource_limit`, unless the check has found the
+certificate `invalid` first. A checker may charge the terms of `W` as it goes,
+each `S` before its simulation (a check that ends early has done less). The
+default budget is `2^32`; qassert does not emit a certificate with
+`W > 2^32`.
 
 Further points:
 
@@ -710,53 +769,116 @@ methods in without touching v1. Reserved for later minor versions:
 
 ## 13. Emitting from qassert (informative)
 
-The next step adds `--certificate PATH` (CLI) and a `certificate=` argument
-(API) to `assert_state` and `equiv`; this document does not change qassert's
-behaviour. Notes for that step, so that the format and the engine fit:
+qassert writes certificates with `--certificate PATH` (CLI), `certificate=`
+(`assert_state`, `equiv`: `True`, a path, or a `qassert.certificate.Request`)
+and `certificate: true` (MCP, returned inline). This section says what it
+emits, and how it resolves the points where sections 1-12 leave a generator a
+choice. Nothing here binds a checker.
 
-- **When.** Only when the result has confidence `proven` and
-  `details.exact.decision == "exact_arithmetic"`. The result gains
-  `details.exact.certificate = {"path", "sha256", "scope"}`.
-- **Lowering.** `_exactsim.compile_circuit` already produces
-  `ExactGate(controls, targets, matrix)`; it has to keep, per gate, the native
-  name and the `(m, k, float)` of each angle instead of only the matrix.
+- **When.** Only when the final result has confidence `proven` and
+  `details.exact.decision == "exact_arithmetic"`. The result then has
+  `result.certificate` (the JSON value), `details.certificate = {"emitted":
+  true, "sha256", "scope"}` and `details.exact.certificate = {"sha256",
+  "scope"}`, each with `"path"` when the certificate was also written to a
+  file. Any other result has no certificate and
+  `details.certificate = {"emitted": false, "reason": "..."}`. The CLI exits
+  with code 4 when `--certificate` was given, the verdict is pass or fail and
+  no file was written.
+- **Limits.** The exact engine runs a state simulation on at most 14 wires
+  and a unitary on at most 7, within `MAX_COEFFICIENTS` and `MAX_WORK` at the
+  order of its own ring. The certificate's `N` can be larger (see *Ring
+  order*), a target circuit or a column-by-column check adds work, and a long
+  gate list can exceed the total-work budget, so `qassert.certificate` checks
+  the finished certificate against the defaults of section 11 (`W <= 2^32`
+  computed by the formula there, `certificate.estimated_work`). A proven
+  result whose certificate would exceed one gets none:
+  `details.certificate = {"emitted": false, "reason": "..."}` naming the
+  limit, and exit code 4 from the CLI as above.
+- **Lowering.** `_exactsim.compile_circuit` records, next to every matrix it
+  builds, the gate in this vocabulary: the native name, the controls with
+  their values and the `(m, k, float)` of each angle (`Program.lowered`). The
+  certificate holds that list, so it is the circuit that was simulated.
   Mapping: `id` and barriers are dropped; `u1 -> p`; `u3 -> u`;
   `u2(phi, lambda) -> u` with first angle `[1, 1]` and no `f`; `CUGate` ->
   controlled `u` followed by `gphase(gamma)` under the same controls; the
   global phase of a definition -> `gphase` under the enclosing controls; the
-  circuit's global phase -> a final `gphase`. A global phase whose float is
-  not zero but was read as 0 MUST still be emitted (`[0, 0, f]`), or `delta`
-  would miss it. Controls are sorted by qubit.
+  circuit's global phase -> a final `gphase`. Controls are sorted by qubit.
+- **Angles and zeros.** Every angle that was a parameter of the Qiskit circuit
+  carries its `f`, also one whose float is exactly zero (`[0, 0,
+  "0000000000000000"]`; its shift is 0). A *global phase* (of the circuit, of a
+  definition, the `gamma` of a `CUGate`) whose float is exactly zero is not
+  written at all. One whose float is not zero but was read as 0 is written as
+  `gphase [0, 0, f]`: no matrix is applied for it, but `delta` has to count it.
+  The `gamma` of a `CUGate` and the angle of a `GlobalPhaseGate` instruction
+  are written as `gphase` although qassert read them under the stricter
+  tolerance of a gate angle (`8 ulp` of the angle itself, never read as 0); a
+  checker applies the `gphase` tolerance of section 5, which every such angle
+  meets.
 - **`assert_state`.** Wires: the logical qubits first, then the simulated
-  ancillas (the order `decide_state` already uses); `qubits` is `sel`. Named
-  targets and target circuits become a `circuit` target (the `w` state on
-  more than two qubits a `vector` with integer amplitudes); an exact float
-  statevector becomes a `vector` (its entries are dyadic Gaussian rationals:
-  coefficients at `j = 0` and `j = N/4`); an exact probability dict becomes
-  `probabilities`. A subset with `up_to_global_phase=False` is emitted with
-  `true`.
+  ancillas (the order `decide_state` uses); `qubits` is the list of compared
+  qubits. Named targets and target circuits become a `circuit` target, the
+  circuit named `target` (the `w` state on more than two qubits a `vector`
+  with integer amplitudes); an exact float statevector becomes a `vector`
+  (its entries are dyadic Gaussian rationals: coefficients at `j = 0` and
+  `j = N/4`); an exact probability dict becomes `probabilities`, outcomes of
+  probability 0 left out. A subset or a probability target with
+  `up_to_global_phase=False` is emitted with `true`.
 - **`equiv`.** The two circuits are emitted after the common frame was built
   (measurements stripped, layouts undone, padding, idle qubits dropped); what
-  was done goes into `context`. `phase.power` is read off the pivot entry;
-  `row_phases.powers` off one non-zero entry per row; the witness is the
-  `(x, y, s)` of `_exactcheck._witness`, normalised to `x <= y`
+  was done goes into `context.lowering`, including which original qubit each
+  wire is. `phase.power` is read off the first non-zero entry of `U_a`;
+  `row_phases.powers` off the first non-zero entry of each row; the witness is
+  the `(x, y, s)` of `_exactcheck._witness`, normalised to `x <= y`
   (`(y, x, s)` becomes `(x, y, (4 - s) % 4)`). A strict fail of proportional
-  unitaries uses the witness `x = y = 0`.
+  unitaries uses the witness `x = y = 0`. A strict fail of unitaries that are
+  not proportional uses the witness of the phase-free bound: qassert proves
+  `|v| < 1 - atol^2/2`, which implies the fail test `2 - 2 Re v > tau^2` of
+  section 8.2.
+- **Ring order.** The exact engine works in the smallest ring that holds the
+  *entries* of its gate matrices, which can be smaller than the `N` of section
+  6 (`u(0, pi/8, -pi/8)` has entries in `R_8`, and `N = 16`). Powers of `zeta`
+  in the evidence and positions in a `vector` target are always those of the
+  certificate's `ring_order`, converted from the engine's ring.
 - **Scope.** qassert computes `delta` as in section 9 and decides its exact
   criterion at `atol - delta` (pass) or `atol + delta` (fail) as well. If that
   holds the certificate has scope `float`, else `interpreted`. The result
-  reports it: `details.exact.float_circuit = {"shift_bound": ..., "holds":
-  true | false}`. The verdict and the confidence `proven` keep their current
-  meaning (they are about the circuit as read); the new field says whether
-  the same verdict is proven for the float circuit.
-- **Self-check.** qassert SHOULD NOT run its own checker on what it writes
-  and call that verification; the point is the independent one.
+  reports it for every `proven` verdict, with or without a certificate:
+  `details.exact.float_circuit = {"shift_bound": "3.062e-17",
+  "angles_from_floats": 1, "decided_at": "atol - shift_bound", "holds": true}`
+  (`shift_bound` is a decimal upper bound of `delta`, written as text because
+  result JSON rounds floats to 10 places; a `reason` is added when `holds` is
+  false). The verdict and the confidence `proven` keep their meaning (they
+  are about the circuit as read); the field says whether the same verdict is
+  proven for the float circuit. With no angle read from a float `delta = 0`
+  and the scope is `float`.
+- **Source.** `circuits.<name>.source` is written by the callers that read the
+  circuit themselves: the CLI (the bytes of the file; for program text on the
+  command line or stdin, the text in UTF-8; `name` is the file's base name;
+  `format` is `openqasm2`, `openqasm3` or `python`) and the MCP server (the
+  program text). For a file with includes, and for a Python file, the hash
+  covers that one file. A `QuantumCircuit` passed to the Python API has no
+  source unless the caller supplies one (`Request(sources=...)`).
+- **Context.** `tool`, `arguments` (compared qubits, `up_to_global_phase` and
+  `compare` as given, a description of the target), `atol` as `{"float64":
+  bit pattern, "repr": text}`, `lowering` (layout, stripped measurements,
+  measurement maps, padding, dropped idle qubits, ancilla wires), `engine`,
+  the result's `summary` and `finding_codes`, and a reminder that S3 is not
+  checked. Floats appear only as text or bit patterns.
+- **File.** UTF-8, indented, one gate per line, a final newline; the same
+  input gives the same bytes. It is not the canonical form (section 2 does not
+  require that); the hashes are over the canonical form.
+- **Self-check.** qassert does not run a checker on what it writes and call
+  that verification; the point is the independent one. Its tests validate the
+  structure (schema, hashes, canonical numbers, ring order) only.
 
 ## 14. Examples
 
 [`docs/examples/`](examples/) (indented for reading; hashes are over the
 canonical form). Each was verified by hand as below and with a throwaway
-checker written from this document.
+checker written from this document. They are written by hand, not by qassert;
+[`docs/examples/emitted/`](examples/emitted/) has the certificates qassert
+itself emits for the same claims, with the source circuits and a script that
+regenerates them (its README lists the differences, none of them normative).
 
 | file | claim | by hand |
 |---|---|---|

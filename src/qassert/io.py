@@ -227,7 +227,30 @@ def _load_python(path: Path, var: str | None):
 
 
 def load_circuit(source: Any, *, allow_files: bool = True, allow_python: bool = True):
-    """Return a QuantumCircuit from ``source``.
+    """Return a QuantumCircuit from ``source`` (see :func:`load_circuit_source` for what is accepted)."""
+    return load_circuit_source(source, allow_files=allow_files, allow_python=allow_python)[0]
+
+
+def _source(data: Any, format: str, name: str | None = None) -> dict[str, Any]:
+    from qassert.certificate import source_info
+
+    return source_info(data, format, name)
+
+
+def _qasm_format(text: str) -> str:
+    return "openqasm3" if qasm_version(text) == 3 else "openqasm2"
+
+
+def load_circuit_source(source: Any, *, allow_files: bool = True, allow_python: bool = True):
+    """Return ``(QuantumCircuit, source info or None)`` from ``source``.
+
+    The source info is what a proof certificate records about where a circuit
+    came from (``qassert.certificate.source_info``): ``format``
+    (``openqasm2``, ``openqasm3``, ``python``), the SHA-256 and size of the
+    bytes that were read (the file's bytes; for program text, the text as
+    given, in UTF-8) and, for a file, its base name. It is None for a
+    ``QuantumCircuit`` object. For a file with includes and for a Python file
+    the hash covers that one file only.
 
     ``source`` may be:
 
@@ -243,7 +266,7 @@ def load_circuit(source: Any, *, allow_files: bool = True, allow_python: bool = 
     from qiskit import QuantumCircuit
 
     if isinstance(source, QuantumCircuit):
-        return source
+        return source, None
     if isinstance(source, os.PathLike):
         source = os.fspath(source)
     if not isinstance(source, str):
@@ -262,7 +285,12 @@ def load_circuit(source: Any, *, allow_files: bool = True, allow_python: bool = 
                 "loading circuits from Python files is disabled here",
                 hint="Send the circuit as OpenQASM text (qiskit.qasm2.dumps(circuit)).",
             )
-        return _load_python(Path(m.group("path")), m.group("var"))
+        circuit = _load_python(Path(m.group("path")), m.group("var"))
+        try:
+            info = _source(Path(m.group("path")).read_bytes(), "python", Path(m.group("path")).name)
+        except OSError:
+            info = None
+        return circuit, info
 
     if text.lower().endswith(QASM_SUFFIXES) and "\n" not in text and "OPENQASM" not in text:
         if not allow_files:
@@ -272,13 +300,16 @@ def load_circuit(source: Any, *, allow_files: bool = True, allow_python: bool = 
         if not path.is_file():
             raise QAssertInputError(f"no such file: {text}")
         try:
-            content = path.read_text(encoding="utf-8")
+            raw = path.read_bytes()
+            content = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise QAssertInputError(f"could not read {text}: {exc}") from exc
-        return parse_qasm(content, include_dirs=[str(path.parent.resolve())])
+        circuit = parse_qasm(content, include_dirs=[str(path.parent.resolve())])
+        return circuit, _source(raw, _qasm_format(content), path.name)
 
     if _looks_like_qasm(text):
-        return parse_qasm(text, allow_file_includes=allow_files)
+        circuit = parse_qasm(text, allow_file_includes=allow_files)
+        return circuit, _source(source, _qasm_format(text))
 
     if allow_files and Path(text).exists():
         raise QAssertInputError(
@@ -372,7 +403,7 @@ def _probabilities(d: dict[Any, Any], num_qubits: int | None) -> dict[str, float
 
 
 def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool = True,
-                allow_python: bool = True):
+                allow_python: bool = True, sources: dict[str, Any] | None = None):
     """Normalise a target-state spec for ``assert_state``.
 
     Accepts (and returns):
@@ -390,6 +421,10 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
     **not renormalised**: ``assert_state`` decides whether a norm or sum away
     from 1 is decimal rounding (renormalised, with an info finding) or an
     input error. Raises QAssertInputError.
+
+    ``sources`` (a dict, optional) receives ``sources["target"]``, the source
+    info of :func:`load_circuit_source`, when the target is a circuit read
+    from program text or a file.
     """
     from qiskit import QuantumCircuit
 
@@ -438,7 +473,10 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
             raise QAssertInputError(f"{text} holds a string that is not a named state")
         return load_target(data, num_qubits)
     try:
-        return load_circuit(text, allow_files=allow_files, allow_python=allow_python)
+        circuit, info = load_circuit_source(text, allow_files=allow_files, allow_python=allow_python)
+        if sources is not None and info is not None:
+            sources["target"] = info
+        return circuit
     except QAssertInputError as exc:
         raise QAssertInputError(
             f"target is not a named state, JSON amplitudes/probabilities, or a circuit: {exc.message}",
@@ -449,7 +487,7 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
 
 
 def load_target_for(spec: Any, circuit: Any, *, qubits: Any = None, clbits: Any = None,
-                    allow_files: bool = True, allow_python: bool = True):
+                    allow_files: bool = True, allow_python: bool = True, sources: dict[str, Any] | None = None):
     """``load_target`` with the width ``assert_state`` will compare on ``circuit``.
 
     The width is ``len(qubits)`` when ``qubits`` is given, else the circuit's
@@ -460,7 +498,8 @@ def load_target_for(spec: Any, circuit: Any, *, qubits: Any = None, clbits: Any 
     """
     width = len(qubits) if qubits else getattr(circuit, "num_qubits", None)
     try:
-        return load_target(spec, num_qubits=width, allow_files=allow_files, allow_python=allow_python)
+        return load_target(spec, num_qubits=width, allow_files=allow_files, allow_python=allow_python,
+                           sources=sources)
     except QAssertInputError as exc:
         if clbits is None and (qubits or not getattr(circuit, "num_clbits", 0)):
             raise

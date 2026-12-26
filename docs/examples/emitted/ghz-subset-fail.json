@@ -1,0 +1,77 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "qassert",
+    "version": "0.1.1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "circuit": {
+      "num_qubits": 3,
+      "gates": [
+        {"g": "h", "q": [0]},
+        {"g": "x", "q": [1], "c": [[0, 1]]},
+        {"g": "x", "q": [2], "c": [[1, 1]]}
+      ],
+      "sha256": "f75c3cc7ed95711a955a9188aab9fab20572adcff52a6d2d6d7bc40810c72467",
+      "source": {
+        "format": "openqasm2",
+        "sha256": "8928e3ba6304814a3e25b0f178cc935915c9ae08ead1b35ba399ba44e3230fbd",
+        "size": 83,
+        "name": "ghz.qasm"
+      }
+    },
+    "target": {
+      "num_qubits": 1,
+      "gates": [],
+      "sha256": "4b0f7f0dfc04e1ecf47aae140312a28e8d5812c09f3c59f21cbc6b98e478cad5"
+    }
+  },
+  "claim": {
+    "type": "state",
+    "verdict": "fail",
+    "scope": "float",
+    "atol": [4722366482869645, "4722366482869645213696"],
+    "circuit": "circuit",
+    "logical_qubits": 3,
+    "qubits": [0],
+    "up_to_global_phase": true,
+    "target": {
+      "kind": "circuit",
+      "circuit": "target",
+      "logical_qubits": 1
+    }
+  },
+  "evidence": {
+    "type": "recompute"
+  },
+  "context": {
+    "tool": "assert_state",
+    "arguments": {
+      "qubits": [0],
+      "up_to_global_phase": true,
+      "target": "named state 'zero'"
+    },
+    "atol": {
+      "float64": "3eb0c6f7a0b5ed8d",
+      "repr": "1e-06"
+    },
+    "lowering": {
+      "measurements_stripped": 0,
+      "ancilla_wires": 0
+    },
+    "not_checked": "The gate lists are what qassert's exact engine simulated. How they were obtained from the user's circuit (gate definitions expanded, final measurements stripped, layouts undone, idle qubits dropped, as recorded here) is not checked by a certificate checker.",
+    "engine": {
+      "name": "exact",
+      "implementation": "qassert-exact",
+      "version": "0.1.1"
+    },
+    "summary": "The circuit's state on qubits [0] does not match the target (fidelity 0.5); likely cause: The state matches the target after applying H on qubit 0 at the start of the circuit.",
+    "finding_codes": ["QA101", "QA106"]
+  },
+  "sha256": "db7bac256b8968d33de532e519fc16982b266ffbd3b15c719c517fdf7449f100"
+}

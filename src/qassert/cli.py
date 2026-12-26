@@ -1,7 +1,10 @@
 """`qassert` command line.
 
-Exit codes: 0 pass, 1 fail, 2 inconclusive, 3 error (bad input or internal error).
-In ``--format json`` mode exactly one JSON document is printed to stdout.
+Exit codes: 0 pass, 1 fail, 2 inconclusive, 3 error (bad input or internal error),
+4 the check reached pass or fail but the proof certificate asked for with
+``--certificate`` was not written (the verdict is in the output; a message on
+stderr says why). In ``--format json`` mode exactly one JSON document is
+printed to stdout.
 """
 
 from __future__ import annotations
@@ -14,6 +17,14 @@ from typing import Any, Callable
 from qassert.result import CODES, CheckResult, input_error
 
 EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2, "error": 3}
+#: ``--certificate PATH`` was given, the verdict is pass or fail, and no certificate was written.
+EXIT_NO_CERTIFICATE = 4
+
+CERTIFICATE_HELP = ("write a proof certificate of the verdict to PATH (qcert format, docs/certificates.md), which "
+                    "an independent checker can verify without qassert. Only a verdict of confidence 'proven' has "
+                    "one: without --engine this option selects the engine 'exact'. If the check reaches pass or "
+                    "fail but no certificate can be written, nothing is written to PATH, the reason goes to "
+                    "stderr (and details.certificate) and the exit code is 4")
 
 ENGINE_HELP = ("engine that does the work: auto (default: the strongest guarantee that supports the input), "
                "cross-check (two independent engines must agree), or an engine name; `qassert engines` lists "
@@ -107,13 +118,32 @@ def _optional(name: str, flag: str, kwarg: str, value: Any, kw: dict[str, Any]) 
     kw[kwarg] = value
 
 
+def _certificate_request(args, name: str, sources: dict[str, Any], kw: dict[str, Any]) -> None:
+    """``--certificate PATH``: pass the request to the core; the engine defaults to ``exact``."""
+    if getattr(args, "certificate", None) is None:
+        return
+    from qassert._deadline import supports_kwarg
+    from qassert.certificate import Request
+
+    if not supports_kwarg(name, "certificate"):
+        raise_input(f"--certificate is not supported by this version of qassert's {name} check")
+    try:
+        kw["certificate"] = Request(path=args.certificate, sources={k: v for k, v in sources.items() if v})
+    except (TypeError, ValueError) as exc:
+        raise_input(f"--certificate: {exc}")
+    if args.engine is None:
+        kw["engine"] = "exact"
+
+
 def _cmd_state(args) -> CheckResult:
     def run():
-        from qassert.io import load_circuit, load_target_for
+        from qassert.io import load_circuit_source, load_target_for
 
-        circ = load_circuit(_read_arg(args.circuit))
-        target = load_target_for(args.target, circ, qubits=args.qubits, clbits=args.clbits)
+        sources: dict[str, Any] = {}
+        circ, sources["circuit"] = load_circuit_source(_read_arg(args.circuit))
+        target = load_target_for(args.target, circ, qubits=args.qubits, clbits=args.clbits, sources=sources)
         kw: dict[str, Any] = {}
+        _certificate_request(args, "assert_state", sources, kw)
         _optional("assert_state", "--no-apply-layout", "apply_layout", False if args.no_apply_layout else None, kw)
         _optional("assert_state", "--clbits", "clbits", args.clbits, kw)
         _optional("assert_state", "--average-outcomes", "per_outcome", False if args.average_outcomes else None, kw)
@@ -138,13 +168,15 @@ def _cmd_trace(args) -> CheckResult:
 
 def _cmd_equiv(args) -> CheckResult:
     def run():
-        from qassert.io import load_circuit
+        from qassert.io import load_circuit_source
 
         if args.a == "-" and args.b == "-":
             raise_input("only one of A and B can be '-' (stdin)")
-        a = load_circuit(_read_arg(args.a))
-        b = load_circuit(_read_arg(args.b))
+        sources: dict[str, Any] = {}
+        a, sources["a"] = load_circuit_source(_read_arg(args.a))
+        b, sources["b"] = load_circuit_source(_read_arg(args.b))
         kw: dict[str, Any] = {}
+        _certificate_request(args, "equiv", sources, kw)
         _optional("equiv", "--compare", "compare", args.compare, kw)
         _optional("equiv", "--input-qubits", "input_qubits", args.input_qubits, kw)
         _optional("equiv", "--output-qubits", "output_qubits", args.output_qubits, kw)
@@ -272,6 +304,16 @@ def render_text(result: CheckResult) -> str:
                     auto = " (not used by auto)" if limit is not None and low > limit else f" (auto from {low})"
                 lines.append(f"      {cap['operation']}: {cap['guarantee']}, gate set {cap['gate_set']}, "
                              f"max qubits {'none' if limit is None else limit}" + auto)
+    cert = det.get("certificate") if isinstance(det, dict) else None
+    if isinstance(cert, dict):
+        if cert.get("path"):
+            lines.append(f"  certificate: written to {cert['path']} (sha256 {cert.get('sha256')}, scope "
+                         f"'{cert.get('scope')}')")
+        elif cert.get("emitted"):
+            lines.append(f"  certificate: emitted (sha256 {cert.get('sha256')}, scope '{cert.get('scope')}')"
+                         + (f"; {cert['write_error']}" if cert.get("write_error") else ""))
+        else:
+            lines.append(f"  certificate: none: {cert.get('reason')}")
     exact = det.get("exact") if isinstance(det, dict) else None
     if isinstance(exact, dict):
         how = {
@@ -288,6 +330,13 @@ def render_text(result: CheckResult) -> str:
                              f"{note.get('value_repr')} read as {note.get('interpreted_as')}")
             if len(angles) > 12:
                 lines.append(f"      ... {len(angles) - 12} more (all of them are in details.exact.interpreted_angles)")
+        scope = exact.get("float_circuit")
+        if isinstance(scope, dict) and scope.get("holds") is not None:
+            lines.append(
+                f"  exact: the verdict is {'also' if scope['holds'] else 'NOT'} proven for the circuit with its "
+                f"float angles (shift bound {scope.get('shift_bound')})"
+                + (f": {scope['reason']}" if scope.get("reason") else "")
+            )
     return "\n".join(lines)
 
 
@@ -344,6 +393,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="for a dynamic circuit, only require the state averaged over the measurement "
                         "outcomes to match (default: every outcome must match)")
     s.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
+    s.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
     s.set_defaults(func=_cmd_state)
 
     t = sub.add_parser("trace", parents=[common, timed], help="step-by-step state after each gate")
@@ -377,6 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="instrument comparison: classical bits whose value is compared ('none': ignore the "
                         "classical bits). Default: all")
     e.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
+    e.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
     e.set_defaults(func=_cmd_equiv)
 
     c = sub.add_parser("cost", parents=[common, timed], help="gate counts and depth before/after transpiling")
@@ -419,15 +470,38 @@ def main(argv: list[str] | None = None) -> int:
         if fmt == "text":
             sys.stderr.write(parser.format_usage())
         args = None
+    code = None
     if args is not None:
         result = args.func(args)
         fmt = args.format or ("text" if sys.stdout.isatty() else "json")
+        if getattr(args, "certificate", None) is not None:
+            code = _after_certificate(args, result)
     if fmt == "json":
         sys.stdout.write(result.to_json() + "\n")
     else:
         sys.stdout.write(render_text(result) + "\n")
     sys.stdout.flush()
-    return EXIT_CODES.get(result.verdict, 3)
+    return EXIT_CODES.get(result.verdict, 3) if code is None else code
+
+
+def _after_certificate(args, result: CheckResult) -> int | None:
+    """After a run with ``--certificate PATH``: the exit code when no certificate was written, else None.
+
+    The certificate is in the file, so it is not repeated in the printed
+    result. A pass or fail without a written certificate exits with
+    ``EXIT_NO_CERTIFICATE`` and a message on stderr.
+    """
+    result.certificate = None
+    info = result.details.get("certificate") if isinstance(result.details, dict) else None
+    if not isinstance(info, dict):
+        info = {"emitted": False, "reason": "the check ended before a certificate could be considered"}
+        if isinstance(result.details, dict):
+            result.details["certificate"] = info
+    if info.get("path"):
+        return None
+    reason = info.get("write_error") or info.get("reason") or "no certificate was produced"
+    sys.stderr.write(f"qassert: no certificate written to {args.certificate}: {reason}\n")
+    return EXIT_NO_CERTIFICATE if result.verdict in ("pass", "fail") else None
 
 
 if __name__ == "__main__":  # pragma: no cover

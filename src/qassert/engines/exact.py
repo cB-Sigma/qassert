@@ -199,6 +199,10 @@ class ExactEngine(Engine):
             raise EngineUnsupported(reason)
         return program
 
+    def _lowering(self, program: Any) -> dict[str, Any]:
+        """The compiled circuit as the certificate format's gate list, with the ``max_k`` it was read under."""
+        return {"num_qubits": int(program.num_qubits), "gates": program.lowered, "max_k": int(program.max_k)}
+
     def exact_state(self, prepared: Prepared, initial: Any = None) -> ExactArray:
         program = self._program(prepared, EXACT_STATE)
         start = None
@@ -211,9 +215,11 @@ class ExactEngine(Engine):
             start = (initial.coefficients, initial.order, initial.exponent)
             notes = tuple(initial.interpretations)
         coefficients, order, exponent = _exactsim.run(program, initial=start)
-        return ExactArray(coefficients, order, exponent, notes + tuple(program.interpretations))
+        # (a state continued from another one is not the circuit's state from |0...0>: no gate list)
+        lowering = self._lowering(program) if initial is None else None
+        return ExactArray(coefficients, order, exponent, notes + tuple(program.interpretations), lowering)
 
     def exact_unitary(self, prepared: Prepared) -> ExactArray:
         program = self._program(prepared, EXACT_UNITARY)
         coefficients, order, exponent = _exactsim.run(program, columns=True)
-        return ExactArray(coefficients, order, exponent, tuple(program.interpretations))
+        return ExactArray(coefficients, order, exponent, tuple(program.interpretations), self._lowering(program))

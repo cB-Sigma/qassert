@@ -1,0 +1,84 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "qassert",
+    "version": "0.1.1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "h", "q": [0]}
+      ],
+      "sha256": "e7063d63774a07b923b0afaf33dce35e6829a42257f4b2d91af7bf54828394af",
+      "source": {
+        "format": "openqasm2",
+        "sha256": "2d8c5174f82b6554bdc2d41833de5f16ec408e75948d357c21d984a938003288",
+        "size": 55,
+        "name": "h.qasm"
+      }
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "x", "q": [0]}
+      ],
+      "sha256": "d182fdfe87b786b7d8a1f50209b921fa21b297cd502ec148690890af18570ba3",
+      "source": {
+        "format": "openqasm2",
+        "sha256": "6d0c49fcc92e79d6bbed4f2d7f0eb06926666988cf4c87271d8ae059f572580a",
+        "size": 55,
+        "name": "x.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "fail",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "witness",
+    "x": 0,
+    "y": 0,
+    "s": 0
+  },
+  "context": {
+    "tool": "equiv",
+    "arguments": {
+      "up_to_global_phase": true,
+      "compare": "unitary"
+    },
+    "atol": {
+      "float64": "3e45798ee2308c3a",
+      "repr": "1e-08"
+    },
+    "lowering": {
+      "num_qubits_compared": 1,
+      "layout_applied": {
+        "a": false,
+        "b": false
+      },
+      "wire_to_original_qubit": [0]
+    },
+    "not_checked": "The gate lists are what qassert's exact engine simulated. How they were obtained from the user's circuit (gate definitions expanded, final measurements stripped, layouts undone, idle qubits dropped, as recorded here) is not checked by a certificate checker.",
+    "engine": {
+      "name": "exact",
+      "implementation": "qassert-exact",
+      "version": "0.1.1"
+    },
+    "summary": "The circuits are not equivalent (process fidelity 0.5).",
+    "finding_codes": ["QA201"]
+  },
+  "sha256": "ed8593b9b5868dcec875e33915c3753f84fcb45f4af556d80fe9004637c30fc1"
+}

@@ -126,7 +126,16 @@ original qubits.
   terminal, and `text` when it is. In JSON mode, every run prints exactly one
   JSON document. Usage errors print one too.
 - **Exit codes.** `0` pass, `1` fail, `2` inconclusive, `3` error (invalid input
-  or internal error).
+  or internal error). With `--certificate` only: `4` when the check reached
+  pass or fail but no certificate was written (see below).
+- **`--certificate PATH`** (`state`, `equiv`): write a proof certificate of the
+  verdict to `PATH`; see [Proof certificates](#proof-certificates). Without
+  `--engine` it selects the engine `exact`, the only one whose verdicts have
+  certificates. A `proven` pass or fail writes the file and exits `0` or `1` as
+  usual. A pass or fail that is not `proven` (another engine, a rounded float
+  target, a criterion the exact engine could not decide) writes nothing, prints
+  the reason on stderr and in `details.certificate`, and exits `4`. An existing
+  file at `PATH` is left as it was. `inconclusive` and `error` keep `2` and `3`.
 - **`--timeout SECONDS`** (`state`, `equiv`, `trace`, `cost`): wall-clock limit.
   A check that runs longer is stopped; the verdict is `inconclusive` with QA903
   (exit code 2). Default: no limit. For `equiv`, QCEC gets slightly less than the
@@ -189,6 +198,11 @@ error (QA904). See [Checks](#checks) for the exact rule.
 - `qassert_info` (conventions, finding codes, backend names)
 
 It also has a resource, `qassert://codes`.
+
+`assert_state` and `check_equivalence` take `certificate: true` and then return
+the [proof certificate](#proof-certificates) inline, as the member `certificate`
+of the result (and select the engine `exact` unless `engine` is given).
+`details.certificate` says whether one was emitted and, if not, why.
 
 Every tool takes **OpenQASM 2 or 3 text**. The server never accepts file paths or
 Python files, and only `qelib1.inc` / `stdgates.inc` may be included, so an agent
@@ -369,6 +383,10 @@ option listed under [Checks](#checks) works here. The plain functions
   `engine="cross-check"`; see [Engines](#engines).
 - **Numbers**: complex numbers are `[re, im]`, and floats are rounded to 10
   decimal places.
+- **`certificate`** (only when one was asked for and emitted): the proof
+  certificate, see [Proof certificates](#proof-certificates).
+  `details.certificate` then says `{"emitted": true, "sha256", "scope"}` (and
+  `path` when it was written to a file), or `{"emitted": false, "reason"}`.
 
 ## Checks
 
@@ -740,6 +758,67 @@ r.verdict, r.confidence        # ("pass", "proven")
   and every `auto` result stays what it was); `QASSERT_EXACT_AUTO=1` makes
   `auto` prefer it up to 12 qubits. Details: [docs/engines.md](docs/engines.md)
   and DESIGN.md.
+
+<a id="proof-certificates"></a>
+**Proof certificates.** A `proven` verdict can be handed to someone who does
+not trust qassert. A certificate is a JSON file with the circuits as plain gate
+lists (20 gate names, every angle `pi*m/2^k` next to the float it was read
+from), the claim with `atol` as an exact fraction, and what a checker needs to
+re-derive the verdict: nothing for a state check, the phase between the two
+unitaries for an equivalence, a witness state for a non-equivalence. The format
+and the checker's procedure are in [docs/certificates.md](docs/certificates.md);
+the checker (`qcert`) is a separate program that uses integers, JSON and
+SHA-256 only.
+
+```python
+r = qassert.equiv(a, b, engine="exact", certificate="proof.json")  # written to the file
+r = qassert.assert_state(qc, "ghz", engine="exact", certificate=True)
+r.certificate                      # the certificate (a dict), also in r.to_dict()
+r.details["certificate"]           # {"emitted": True, "sha256": "...", "scope": "float"}
+```
+
+```
+qassert equiv a.qasm b.qasm --certificate proof.json     # exit 4 if nothing could be certified
+qassert state c.qasm -t '{"00": 0.5, "11": 0.5}' --certificate proof.json
+```
+
+- Only a result of confidence `proven` has a certificate. For any other result
+  `r.certificate` is `None`, no file is written, and
+  `details.certificate.reason` says why (another engine ran, the target was a
+  rounded float vector, the exact engine could not decide the criterion, the
+  circuits are dynamic, the measurement maps differ, ...).
+- Covered: `assert_state` with named states, target circuits, exact float
+  vectors and probability dicts, on all qubits or a subset, with ancillas of a
+  transpiled circuit, with and without the global phase; `equiv` passes (the
+  unitaries, or `compare="measured"`) and fails of `compare="unitary"`.
+- **Limits.** A certificate is emitted only within the default limits of a
+  checker (section 11 of the specification): at most 14 wires per state
+  simulation and 7 for a unitary, at the certificate's ring order, 2^20 gates
+  per circuit, and an estimated checking work of at most 2^32
+  ring-coefficient operations (`qassert.certificate.estimated_work`). Beyond
+  them a `proven` result has no certificate and the reason says which limit.
+- **Scope.** `proven` is a statement about the circuit with every angle read as
+  `pi*m/2^k`. `details.exact.float_circuit` says whether the same verdict is
+  also proven for the circuit with the floats themselves as angles:
+  `shift_bound` bounds the operator-norm distance between the two (the sum of
+  `|float - pi*m/2^k|` over the angles, about `1e-16` each; given as text
+  because results round floats), and `holds` is true when the exact criterion
+  also holds at `atol - shift_bound` (pass) or `atol + shift_bound` (fail). The
+  certificate's claim then has scope `float`, otherwise `interpreted`. It fails
+  only when `atol` is within the shift bound of the distance, for example
+  `atol=1e-17` with any angle read from a float. This field is reported for
+  every `proven` result, with or without a certificate; the meaning of `proven`
+  is unchanged.
+- **What is not proven.** That the gate list in the certificate is your
+  circuit: gate definitions are expanded, final measurements stripped, layouts
+  undone and idle qubits dropped by qassert, and a checker does not repeat
+  that. The CLI and the MCP server record the SHA-256 of each source text or
+  file in the certificate (`circuits.<name>.source`), so the two can be
+  compared or the lowering redone. From Python, pass
+  `certificate=qassert.certificate.Request(path=..., sources={"circuit":
+  qassert.certificate.source_info(text, "openqasm2")})` to do the same.
+- qassert does not check its own certificates; that would prove nothing.
+  Examples as qassert writes them: [docs/examples/emitted/](docs/examples/emitted/).
 
 **Cross-check.** `engine="cross-check"` runs the two strongest *independent*
 engines (different implementations) that support the input and compares their

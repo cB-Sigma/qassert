@@ -1018,6 +1018,7 @@ def equiv(
     output_qubits: Sequence[int] | None = None,
     output_clbits: Sequence[int] | None = None,
     engine: str = "auto",
+    certificate: Any = False,
 ) -> CheckResult:
     """Check whether circuits ``a`` and ``b`` are equivalent.
 
@@ -1047,8 +1048,21 @@ def equiv(
     "error" with QA906 when the engine cannot handle the input) or
     ``"cross-check"`` (two independent engines must agree). ``details.engine``
     records what ran. See :mod:`qassert.engines`.
+
+    ``certificate`` asks for a proof certificate of the verdict
+    (:mod:`qassert.certificate`, format in ``docs/certificates.md``): ``True``
+    returns it as ``result.certificate``, a path also writes it to that file.
+    Only a result of confidence ``proven`` (``engine="exact"``) has one;
+    ``details.certificate`` says whether it was emitted and, if not, why.
     """
-    return _session.run(
+    from qassert import certificate as _certificate
+
+    try:
+        request = _certificate.parse_request(certificate)
+    except ValueError as exc:
+        return _session.no_engine(input_error(TOOL, str(exc)), "the certificate argument was rejected")
+    collector = None if request is None else _certificate.Collector(request)
+    result = _session.run(
         TOOL,
         engine,
         lambda session: _equiv(
@@ -1063,8 +1077,10 @@ def equiv(
             output_qubits=output_qubits,
             output_clbits=output_clbits,
             session=session,
+            certificate=collector,
         ),
     )
+    return _certificate.finish(result, collector)
 
 
 def _equiv(
@@ -1080,6 +1096,7 @@ def _equiv(
     output_qubits: Sequence[int] | None,
     output_clbits: Sequence[int] | None,
     session: _session.Session,
+    certificate: Any = None,
 ) -> CheckResult:
     """The check behind :func:`equiv`; ``session`` selects the engine."""
     if method not in METHODS:
@@ -1236,7 +1253,8 @@ def _equiv(
         try:
             if choice.operation == _engines.EXACT_UNITARY:
                 result = _exact_operator_check(
-                    pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info, choice, session
+                    pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info, choice, session,
+                    certificate,
                 )
             else:
                 result = _operator_check(
@@ -1511,6 +1529,7 @@ def _exact_operator_check(
     info: list[Finding],
     choice: Any,
     session: _session.Session,
+    certificate: Any = None,
 ) -> CheckResult:
     """The operator check on unitaries computed in exact arithmetic.
 
@@ -1532,9 +1551,10 @@ def _exact_operator_check(
     result = _operator_check(pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info, engine=floats)
     decision: str | None = None
     reason: str | None = None
+    evidence: dict[str, Any] = {}
     if result.verdict in ("pass", "fail"):
         try:
-            decision = _exactcheck.decide_unitary(xa, xb, atol, up_to_global_phase, measured)
+            decision = _exactcheck.decide_unitary(xa, xb, atol, up_to_global_phase, measured, evidence=evidence)
         except _exactcheck.Undecided as exc:
             reason = exc.reason
         except ArithmeticError as exc:  # the sign of an exact number was not found within the precision limit
@@ -1552,10 +1572,36 @@ def _exact_operator_check(
     )]
     theta = _compare_unitaries(floats.unitary(pa), floats.unitary(pb))[1]
     measured_distances.append(2.0 * abs(math.sin(theta / 2.0)))
-    return _exactcheck.combine(
+    result = _exactcheck.combine(
         result, decision, reason, block, session, what="unitaries", mismatch_code="QA201",
         margin=_exactcheck.at_margin(atol, measured_distances),
     )
+    if result.confidence != "proven" or block.get("decision") != "exact_arithmetic":
+        return result
+    # ---- proven: is the same verdict proven for the circuits with their float angles? (and the certificate)
+    assert decision is not None
+    try:
+        block["float_circuit"] = scope = _exactcheck.float_circuit(
+            [(xa.lowering, 1), (xb.lowering, 1)], decision, atol,
+            lambda tolerance: _exactcheck.decide_unitary(
+                xa, xb, atol, up_to_global_phase, measured, tolerance=tolerance
+            ),
+        )
+        if certificate is not None:
+            from qassert import certificate as _certificate
+
+            try:
+                certificate.offer(result, _certificate.equivalence_certificate(
+                    a=xa, b=xb, atol=atol, up_to_global_phase=bool(up_to_global_phase), measured=bool(measured),
+                    verdict=decision, scope="float" if scope.get("holds") else "interpreted", evidence=evidence,
+                    engine=choice.engine, details=result.details, compared_qubits=frame.labels, result=result,
+                    sources=certificate.request.sources,
+                ))
+            except _certificate.NoCertificate as exc:
+                certificate.offer(result, str(exc))
+    except Exception as exc:  # noqa: BLE001 - a fault here must not escape as a traceback
+        raise _session.EngineFailure(choice.name, "the float-circuit bound", exc) from exc
+    return result
 
 
 def _qcec_check(

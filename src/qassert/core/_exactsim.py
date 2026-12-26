@@ -6,6 +6,10 @@ Three steps:
    list of :class:`ExactGate` (controls, targets and a small matrix whose
    entries are exact sums of roots of unity over powers of two). A circuit
    that cannot be expressed that way raises :class:`Declined` with the reason.
+   Next to each matrix it records the gate as the certificate format writes
+   it (``Program.lowered``: native name, controls with values, each angle as
+   ``[m, k, float bits]``; see docs/certificates.md), so that a certificate
+   holds the circuit that was simulated.
 2. :func:`run` applies the gates to an integer coefficient array.
 3. The result is ``(coefficients, exponent)``: amplitude ``x`` is
    ``2**-exponent * sum_j coefficients[x, j] * zeta**j``.
@@ -45,6 +49,7 @@ Python integers from then on.
 from __future__ import annotations
 
 import math
+import struct
 from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any, Sequence
@@ -252,6 +257,15 @@ _BUILDERS: dict[str, tuple[int, Any]] = {
 }
 
 
+#: Native names that the certificate vocabulary spells differently.
+_SPEC_NAMES = {"u1": "p", "u3": "u"}
+
+
+def float_bits(value: float) -> str:
+    """The IEEE 754 binary64 bit pattern of ``value`` as 16 hex digits, most significant first."""
+    return struct.pack(">d", value).hex()
+
+
 def native_matrix(name: str, turns: Sequence[Fraction] = ()) -> list[list[Sym]]:
     """Exact matrix of native gate ``name``; each angle is given in turns (``theta / 2 pi``)."""
     count, builder = _BUILDERS[name]
@@ -315,11 +329,18 @@ class Program:
     gates: list[ExactGate] = field(default_factory=list)
     order: int = 8
     interpretations: list[dict[str, Any]] = field(default_factory=list)
+    #: The same circuit as a plain gate list in the vocabulary of the certificate format
+    #: (docs/certificates.md, section 4): ``{"g": name, "q": targets, "c": [[qubit, value], ...],
+    #: "a": [[m, k, float bits], ...]}``. It is written next to ``gates`` by the same code path and
+    #: does no arithmetic; nothing in the simulation reads it.
+    lowered: list[dict[str, Any]] = field(default_factory=list)
+    #: The ``max_k`` the angles were read under.
+    max_k: int = 0
 
 
 class _Compiler:
     def __init__(self, num_qubits: int, max_k: int, label: str | None) -> None:
-        self.program = Program(num_qubits)
+        self.program = Program(num_qubits, max_k=max_k)
         self.max_k = max_k
         self.label = label
 
@@ -327,6 +348,11 @@ class _Compiler:
 
     def turn(self, value: Any, *, index: int | None, path: str, qubits: Sequence[int], parameter: Any) -> Fraction:
         """The angle ``value`` in turns (``theta / 2 pi``), read as ``pi m / 2**k`` or declined."""
+        return self.read(value, index=index, path=path, qubits=qubits, parameter=parameter)[0]
+
+    def read(self, value: Any, *, index: int | None, path: str, qubits: Sequence[int],
+             parameter: Any) -> tuple[Fraction, list[Any]]:
+        """Like :meth:`turn`, and the angle as the certificate format writes it: ``[m, k, float64 bits]``."""
         is_phase = parameter == "global_phase"
         found = _cyclo.recognise_angle(value, self.max_k, scale=2 * math.pi if is_phase else 0.0)
         where = f"{path}" + (f" at instruction {index}" if index is not None and index >= 0 else "")
@@ -368,7 +394,26 @@ class _Compiler:
             if self.label is not None:
                 record["circuit"] = self.label
             self.program.interpretations.append(record)
-        return Fraction(m, 2 ** (k + 1))
+        return Fraction(m, 2 ** (k + 1)), [m, k, float_bits(float(value))]
+
+    def lower(self, name: str, controls: tuple[tuple[int, int], ...], targets: Sequence[int],
+              angles: Sequence[Sequence[Any]] = ()) -> None:
+        """Record one gate of the certificate vocabulary (controls sorted by qubit)."""
+        gate: dict[str, Any] = {"g": name, "q": [int(q) for q in targets]}
+        if controls:
+            gate["c"] = [[int(q), int(v)] for q, v in sorted(controls)]
+        if angles:
+            gate["a"] = [list(angle) for angle in angles]
+        self.program.lowered.append(gate)
+
+    def lower_phase(self, value: Any, angle: Sequence[Any], controls: tuple[tuple[int, int], ...]) -> None:
+        """Record a global phase (of the circuit, a definition or a CU gate) unless its float is exactly 0.
+
+        A phase whose float is not zero but was read as 0 is recorded as ``[0, 0, f]``: the distance
+        between the circuit as read and the circuit with its floats has to count it.
+        """
+        if float(value) != 0.0:
+            self.lower("gphase", controls, (), [angle])
 
     # ---- gates
 
@@ -403,14 +448,25 @@ class _Compiler:
         cls = getattr(operation, "base_class", type(operation))
         params = list(getattr(operation, "params", []) or [])
 
-        def turns(values: Sequence[Any]) -> list[Fraction]:
-            return [
-                self.turn(v, index=index, path=here, qubits=qubits, parameter=i) for i, v in enumerate(values)
+        def read(values: Sequence[Any]) -> tuple[list[Fraction], list[list[Any]]]:
+            pairs = [
+                self.read(v, index=index, path=here, qubits=qubits, parameter=i) for i, v in enumerate(values)
             ]
+            return [turn for turn, _ in pairs], [angle for _, angle in pairs]
 
         # 1. a standard gate with a matrix written out here (decided by class; the name must agree)
         if cls in native and _sim.is_standard_gate(operation):
-            self.emit(controls, qubits, native_matrix(native[cls], turns(params)))
+            turns, angles = read(params)
+            self.emit(controls, qubits, native_matrix(native[cls], turns))
+            spec = native[cls]
+            if spec == "id":
+                pass  # the identity is not written
+            elif spec == "u2":
+                self.lower("u", controls, qubits, [[1, 1]] + angles)  # u2(phi, lam) = u(pi/2, phi, lam)
+            elif spec == "global_phase":
+                self.lower("gphase", controls, (), angles)
+            else:
+                self.lower(_SPEC_NAMES.get(spec, spec), controls, qubits, angles)
             return
         # 2. a standard controlled gate: its base gate under controls (open controls included)
         if (cls in controlled or cls is cu_class) and isinstance(operation, ControlledGate):
@@ -425,9 +481,11 @@ class _Compiler:
                     # its base gate does not carry gamma
                     if len(params) != 4:
                         raise Declined(f"gate '{here}' does not have the four parameters of a CU gate")
-                    theta, phi, lam, gamma = turns(params)
+                    (theta, phi, lam, gamma), angles = read(params)
                     phase = _phase(gamma)
                     self.emit(inner, rest, [[phase * entry for entry in row] for row in _u(theta, phi, lam)])
+                    self.lower("u", inner, rest, angles[:3])
+                    self.lower_phase(params[3], angles[3], inner)
                 else:
                     self.add(base, rest, inner, index, here, depth + 1)
                 return
@@ -452,9 +510,10 @@ class _Compiler:
                 raise Declined(f"the definition of '{here}' uses classical bits")
             self.add(sub.operation, [qubits[position[q]] for q in sub.qubits], controls, index, here, depth + 1)
         phase = definition.global_phase
-        turn = self.turn(phase, index=index, path=here, qubits=qubits, parameter="global_phase")
+        turn, angle = self.read(phase, index=index, path=here, qubits=qubits, parameter="global_phase")
         if turn:
             self.emit(controls, (), [[_phase(turn)]])
+        self.lower_phase(phase, angle, controls)
 
 
 def compile_circuit(prepared: Prepared, max_k: int, label: str | None = None) -> Program:
@@ -471,11 +530,12 @@ def compile_circuit(prepared: Prepared, max_k: int, label: str | None = None) ->
             if not 0 <= int(q) < prepared.num_qubits:
                 raise Declined("an operation acts on a qubit outside the circuit")
         compiler.add(op.operation, list(op.qubits), (), op.index, "", 0)
-    turn = compiler.turn(
+    turn, angle = compiler.read(
         prepared.global_phase, index=None, path="global phase of the circuit", qubits=[], parameter="global_phase"
     )
     if turn:
         compiler.emit((), (), [[_phase(turn)]])
+    compiler.lower_phase(prepared.global_phase, angle, ())
     return compiler.program
 
 
