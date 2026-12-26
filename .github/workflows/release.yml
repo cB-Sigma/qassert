@@ -1,0 +1,97 @@
+name: Release
+
+# Builds the sdist and wheel, publishes them to PyPI as "qassert", then creates
+# the GitHub release (and its tag) with both files attached.
+#
+# Two ways to run it:
+#   * Actions tab -> Release -> "Run workflow" on main. The version is read from
+#     src/qassert/_version.py.
+#   * Push a tag vX.Y.Z (it must match src/qassert/_version.py).
+#
+# The GitHub release and tag are created only after the PyPI upload succeeded,
+# because a PyPI release cannot be redone.
+#
+# Secrets:
+#   PYPI_API_TOKEN   required   PyPI API token allowed to upload "qassert"
+#                               (account-scoped for the first upload, since the
+#                               project does not exist on PyPI yet)
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build and check
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Read the version
+        id: version
+        run: |
+          version=$(python -c "import re;print(re.search(r'\"(.+)\"', open('src/qassert/_version.py').read()).group(1))")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match version $version" >&2
+            exit 1
+          fi
+      - name: Run the tests
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pytest -q --ignore=benchmarks
+      - name: Build and check
+        run: |
+          python -m build
+          python -m twine check --strict dist/*
+      - name: Smoke-test the wheel
+        run: |
+          python -m venv /tmp/wheel-env
+          /tmp/wheel-env/bin/pip install dist/*.whl
+          printf 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[2];\nh q[0];\ncx q[0],q[1];\n' \
+            | /tmp/wheel-env/bin/qassert state - --target bell --format json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  pypi:
+    name: publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
+
+  release:
+    name: GitHub release and tag
+    needs: [build, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "v$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "qassert $VERSION" --generate-notes
