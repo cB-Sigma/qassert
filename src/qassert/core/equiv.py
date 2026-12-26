@@ -701,6 +701,22 @@ class _ProbeReport:
     measured_counterexample: dict[str, Any] | None = None
 
 
+class _Same:
+    """Equal only to a wrapper of the very same object. It keeps the object alive: a bare ``id()``
+    could be reused by another object once this one is collected."""
+
+    __slots__ = ("obj",)
+
+    def __init__(self, obj: Any) -> None:
+        self.obj = obj
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Same) and other.obj is self.obj
+
+    def __hash__(self) -> int:
+        return id(self.obj)
+
+
 def _op_key(op: Op) -> tuple[Any, ...]:
     operation = op.operation
     params: list[Any] = []
@@ -711,7 +727,7 @@ def _op_key(op: Op) -> tuple[Any, ...]:
         try:
             params.append(round(float(p), 12))
         except (TypeError, ValueError):
-            params.append(("opaque", id(p)))
+            params.append(_Same(p))
     return (
         operation.name,
         op.qubits,
