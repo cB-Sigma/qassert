@@ -19,8 +19,10 @@ Gate set (``clifford+t+pi/2^k``)
 The one interpretation step
     Qiskit stores angles as floats, and no non-zero float *is* a rational
     multiple of pi. An angle is read as ``pi m / 2**k`` only when it lies
-    within ``_cyclo.ANGLE_TOLERANCE_ULPS`` (8) units in the last place of it;
-    any other angle makes the engine decline the circuit (``estimate`` returns
+    within ``_cyclo.ANGLE_TOLERANCE_ULPS`` (8) units in the last place of it
+    and that tolerance is at most ``1 / _cyclo.GRID_TO_TOLERANCE`` (2**-20) of
+    the grid spacing ``pi / 2**max_k`` (so not for huge angles); any other
+    angle makes the engine decline the circuit (``estimate`` returns
     None; ``explain`` says which angle). Every angle read this way is listed
     in ``ExactArray.interpretations`` and ends up in ``details.exact`` of the
     result. A gate defined by a float matrix (``UnitaryGate``) is declined.
@@ -129,6 +131,7 @@ class ExactEngine(Engine):
             "max_k": self.max_k,
             "auto": self.auto,
             "angle_tolerance_ulps": _cyclo.ANGLE_TOLERANCE_ULPS,
+            "grid_to_tolerance": _cyclo.GRID_TO_TOLERANCE,
             "max_coefficients": MAX_COEFFICIENTS,
             "max_work": MAX_WORK,
         }

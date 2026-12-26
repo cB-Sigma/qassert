@@ -66,7 +66,9 @@ TRIPWIRE_TOLERANCE = 1e-8
 ANGLE_RULE = (
     "A float angle is read as pi*m/2^k only when it is within "
     f"{_cyclo.ANGLE_TOLERANCE_ULPS} units in the last place of that value (for a global phase, which Qiskit keeps "
-    "modulo 2*pi in floating point: of 2*pi, i.e. 7.1e-15); any other angle makes the engine decline the circuit."
+    "modulo 2*pi in floating point: of 2*pi, i.e. 7.1e-15) and that tolerance is at most "
+    f"2^-{_cyclo.GRID_TO_TOLERANCE.bit_length() - 1} of the grid spacing pi/2^max_k; any other angle makes the "
+    "engine decline the circuit."
 )
 
 

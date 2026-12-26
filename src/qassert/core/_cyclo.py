@@ -45,8 +45,10 @@ import numpy as np
 
 __all__ = [
     "ANGLE_TOLERANCE_ULPS",
+    "GRID_TO_TOLERANCE",
     "Scalar",
     "abs2",
+    "angle_too_coarse",
     "conj",
     "cos_bounds",
     "degree",
@@ -62,6 +64,14 @@ __all__ = [
 
 #: A float angle is read as ``pi m / 2**k`` when it is within this many units in the last place.
 ANGLE_TOLERANCE_ULPS = 8
+
+#: The grid spacing ``pi / 2**max_k`` must be at least this many times the tolerance, or the angle is not
+#: read at all. Without it the tolerance, which grows with the angle, comes within reach of the spacing:
+#: at ``max_k = 10`` one float in eight near ``1e11`` lies "within 8 ulps" of some grid point, up to
+#: ``5e-4`` rad away from it. With it an unrelated float is read as a grid angle with probability below
+#: ``2**-19``, and never moved by more than ``2**-20`` of the spacing (``2.9e-9`` rad at ``max_k = 10``,
+#: where it limits angles to ``|theta| < 2**21``; a few ulps of an ordinary angle are ``1e-15``).
+GRID_TO_TOLERANCE = 2**20
 
 #: Precision (bits) the sign determination starts with / gives up at.
 _SIGN_BITS_START = 128
@@ -474,15 +484,32 @@ def total(a: np.ndarray, order: int, den: int = 1) -> Scalar:
 # --------------------------------------------------------------------------- angles
 
 
+def _angle_tolerance(value: float, scale: float) -> Fraction:
+    return ANGLE_TOLERANCE_ULPS * Fraction(math.ulp(max(abs(value), float(scale))))
+
+
+def angle_too_coarse(value: float, max_k: int, *, scale: float = 0.0) -> bool:
+    """True when the float ``value`` is too large to be read on the grid ``pi / 2**max_k`` at all.
+
+    The window of floats that would be read as one grid point (the tolerance of
+    :func:`recognise_angle`) is then not negligible against the grid spacing
+    (more than ``1 / GRID_TO_TOLERANCE`` of it), so an unrelated number could
+    be taken for a grid angle.
+    """
+    return PI_LOW * Fraction(1, 2**max_k) < GRID_TO_TOLERANCE * _angle_tolerance(float(value), scale)
+
+
 def recognise_angle(theta: Any, max_k: int, *, scale: float = 0.0) -> tuple[int, int] | None:
     """Read a float angle as ``pi * m / 2**k`` with ``k <= max_k``: returns ``(m, k)`` in lowest terms.
 
     ``theta == 0`` is ``(0, 0)`` exactly. Any other value is accepted only when
     ``|theta - pi m / 2**k| <= ANGLE_TOLERANCE_ULPS * ulp(max(|theta|, scale))``
     (decided with rational bounds on pi, so the test itself is exact) and when
-    the grid ``pi / 2**max_k`` is coarse enough for that to single out one
-    ``m``. Returns None otherwise (not finite, not a real number, not on the
-    grid).
+    the grid spacing ``pi / 2**max_k`` is at least ``GRID_TO_TOLERANCE`` times
+    that tolerance, so that it singles out one ``m`` beyond doubt (a huge
+    angle, whose unit in the last place is not negligible against the grid, is
+    not read). Returns None otherwise (not finite, not a real number, not on
+    the grid).
 
     ``scale`` is 0 for a gate angle: the tolerance is relative to the angle
     itself, and a tiny non-zero angle is never read as 0. For a *global phase*
@@ -506,10 +533,10 @@ def recognise_angle(theta: Any, max_k: int, *, scale: float = 0.0) -> tuple[int,
     if value == 0.0:
         return (0, 0)
     x = Fraction(value)
-    tolerance = ANGLE_TOLERANCE_ULPS * Fraction(math.ulp(max(abs(value), float(scale))))
+    tolerance = _angle_tolerance(value, scale)
     step = Fraction(1, 2**max_k)
-    if PI_LOW * step <= 4 * tolerance:
-        return None  # the float is too coarse here to single out one grid point
+    if angle_too_coarse(value, max_k, scale=scale):
+        return None
     # m = round(x / (pi * step)); pi is known to 150 digits, so both bounds give the same m unless
     # x sits on a rounding boundary (then it is not on the grid anyway)
     estimates = {round(x / (PI_LOW * step)), round(x / (PI_HIGH * step))}

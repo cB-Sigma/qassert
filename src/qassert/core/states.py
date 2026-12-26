@@ -1076,7 +1076,12 @@ def _assert_state_dense(
     perm = _permutation_finding(actual, matches, sel, tgt, atol)
     if perm is not None:
         findings.append(perm)
-    phase_only = tgt.kind == "state" and not _is_density(actual) and not up_to_global_phase and cmp.phase_free_match
+    # (cmp.phase is None when the state is orthogonal to the target: with atol >= 1 that still "matches"
+    # up to a phase, but there is no phase to report)
+    phase_only = (
+        tgt.kind == "state" and not _is_density(actual) and not up_to_global_phase and cmp.phase_free_match
+        and cmp.phase is not None
+    )
     if phase_only:
         findings.append(
             Finding(

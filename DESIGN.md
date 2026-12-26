@@ -696,6 +696,13 @@ a float `theta` as `pi m / 2^k` only when `|theta - pi m / 2^k| <= 8 ulp(theta)`
 (decided with rational arithmetic and 150-digit bounds on pi; 8 units in the
 last place is what `3*pi/4 - pi` and similar one- or two-step float
 expressions need). `0.0` is exactly 0; a tiny non-zero gate angle is never 0.
+The tolerance grows with the angle, so it must also be negligible against the
+grid: an angle is read only where `8 ulp(theta) <= 2^-20 * pi / 2^max_k`
+(`_cyclo.GRID_TO_TOLERANCE`; `|theta| < 2^21` at the default `max_k = 10`,
+where an angle is never moved by more than 2.9e-9 rad and an ordinary one by
+about 1e-15). Without that, one arbitrary float in eight near 1e11 is "within
+8 ulps" of a grid point, up to 5e-4 rad from it; such an angle is declined
+like any other that is not on the grid.
 For a *global phase* (of the circuit or of a definition) the tolerance is 8
 ulps of `2 pi` (7.1e-15) in absolute terms, because Qiskit itself keeps global
 phases modulo `2 pi` in floating point (`qc.compose(qc.inverse())` has a phase
@@ -799,7 +806,9 @@ pure Python, 10 to 1000 times slower than the dense kernel, and `auto` has no
 time budget for `assert_state`; (3) `proven` rests on the angle
 interpretation, which a user should opt into knowingly rather than get from a
 default; (4) the dense verdict and the exact verdict differ only within
-rounding error of `atol`, so for a yes/no answer `auto` loses nothing.
+rounding error of `atol` (that of the float comparison plus the distance the
+angles were moved by reading them, at most 8 ulps each), so for a yes/no
+answer `auto` loses nothing.
 
 ### Selection (`qassert.engines.select`, `Session.select`)
 

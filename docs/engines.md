@@ -367,7 +367,10 @@ r.details["exact"]["interpreted_angles"]   # every float angle that was read as 
   units in the last place of that value (`math.pi/4`, `-math.pi/8`,
   `7*math.pi/4`, `0.7853981633974483`, `3*math.pi/4 - math.pi`); a global
   phase, which Qiskit keeps modulo `2 pi` in floats, when it is within 8 ulps
-  of `2 pi` (7.1e-15). `0.3`, `pi/4 + 1e-10`, `pi/3`, a symbolic parameter:
+  of `2 pi` (7.1e-15). An angle so large that 8 units in its last place are
+  more than `2**-20` of the grid spacing `pi/2**max_k` is not read
+  (`|theta| >= 2**21` at the default `max_k`). `0.3`, `pi/4 + 1e-10`, `pi/3`,
+  `1e11`, a symbolic parameter:
   the engine declines the circuit (QA906 when forced, with the angle in the
   message). Every angle that was read is listed in
   `details.exact.interpreted_angles` with the float (`value_repr`), the gate,

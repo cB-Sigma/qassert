@@ -18,13 +18,14 @@ How an operation is read (never by its name alone):
   gates (``CXGate``, ``CCXGate``, ``CRZGate``, ``MCXGate``, open controls, ...)
   are their base gate under controls.
 * Any other standard gate, any gate without a matrix of its own (a
-  user-defined gate, ``qc.to_gate()``, a gate from an OpenQASM file, a library
-  gate such as ``PauliGate``) and ``QFTGate`` are expanded through their
+  user-defined gate, ``qc.to_gate()``, a gate from an OpenQASM file) and
+  ``QFTGate`` are expanded through their
   ``definition``, global phase included. A user-defined gate that is merely *called* ``h`` or ``cx``
   goes this way too: its own definition is used, never the standard gate.
 * A gate that is defined by a floating-point matrix and is not a standard gate
-  (``UnitaryGate``, a custom class with ``__array__``) is declined: its entries
-  are floats, and nothing exact can be said about it.
+  (``UnitaryGate``, a custom class with ``__array__``, a library gate that
+  carries a matrix such as ``PauliGate`` or ``PermutationGate``) is declined:
+  its entries are floats, and nothing exact can be said about it.
 
 Angles are floats in Qiskit. Each one is read as ``pi m / 2**k`` by
 :func:`qassert.core._cyclo.recognise_angle` or the circuit is declined; every
@@ -32,7 +33,9 @@ angle read that way (other than an exact 0) is recorded in
 ``Program.interpretations``. A gate angle must be within 8 units in the last
 place of itself; a global phase (of the circuit or of a definition), which
 Qiskit keeps modulo ``2 pi`` in floating point, within 8 units in the last
-place of ``2 pi`` (7.1e-15).
+place of ``2 pi`` (7.1e-15). An angle so large that this tolerance is more
+than ``2**-20`` of the grid spacing (``|theta| >= 2**21`` at ``k <= 10``) is
+not read at all.
 
 Integer overflow: the coefficient array is ``int64`` while a bound on the
 largest coefficient proves that the next gate cannot overflow, and an array of
@@ -335,6 +338,14 @@ class _Compiler:
                 raise Declined(
                     f"parameter {parameter} of {where} is {shown}, not a number (symbolic angles are not supported)"
                 ) from None
+            if math.isfinite(float(value)) and _cyclo.angle_too_coarse(
+                float(value), self.max_k, scale=2 * math.pi if is_phase else 0.0
+            ):
+                raise Declined(
+                    f"angle {shown} of {where} is too large to be read as pi*m/2^k with k <= {self.max_k}: "
+                    f"{_cyclo.ANGLE_TOLERANCE_ULPS} units in the last place of it are not negligible against "
+                    f"pi/2^{self.max_k}"
+                )
             raise Declined(
                 f"angle {shown} of {where} is not pi*m/2^k with k <= {self.max_k} to within "
                 f"{_cyclo.ANGLE_TOLERANCE_ULPS} units in the last place"
