@@ -810,6 +810,22 @@ rounding error of `atol` (that of the float comparison plus the distance the
 angles were moved by reading them, at most 8 ulps each), so for a yes/no
 answer `auto` loses nothing.
 
+**Certificates.** A `proven` verdict can be re-verified without qassert:
+[docs/certificates.md](docs/certificates.md) specifies the `qcert` certificate
+format (version 1.0) and the procedure of an independent checker (pure Python,
+standard library only). A certificate holds the circuits as the engine read
+them (a closed gate vocabulary, every angle `pi*m/2^k` next to the float it was
+read from), the claim with `atol` as an exact rational, and the evidence a
+checker needs (nothing for a state check, the phase `zeta_N^j` for an
+equivalence, a witness state for a non-equivalence). The checker repeats the
+angle reading with integer arithmetic, bounds the operator-norm distance
+`delta` between the circuit as read and the circuit with the float angles, and
+can so confirm the verdict for the float circuit too (decided at `atol -
+delta` for a pass, `atol + delta` for a fail; "scope `float`"). The lowering
+from the user's circuit to the gate list is bound by hash, not proven. The
+format is specified first; `--certificate` and the checker package follow.
+Examples: `docs/examples/`, schema: `schemas/qcert-v1.schema.json`.
+
 ### Selection (`qassert.engines.select`, `Session.select`)
 
 A check describes what it could use as an ordered list of *strategies*, most

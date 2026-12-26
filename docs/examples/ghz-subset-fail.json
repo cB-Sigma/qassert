@@ -1,0 +1,50 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "circuit": {
+      "num_qubits": 3,
+      "gates": [
+        { "g": "h", "q": [0] },
+        { "g": "x", "q": [1], "c": [[0, 1]] },
+        { "g": "x", "q": [2], "c": [[1, 1]] }
+      ],
+      "sha256": "f75c3cc7ed95711a955a9188aab9fab20572adcff52a6d2d6d7bc40810c72467"
+    },
+    "target": {
+      "num_qubits": 1,
+      "gates": [],
+      "sha256": "4b0f7f0dfc04e1ecf47aae140312a28e8d5812c09f3c59f21cbc6b98e478cad5"
+    }
+  },
+  "claim": {
+    "type": "state",
+    "verdict": "fail",
+    "scope": "interpreted",
+    "atol": [4722366482869645, "4722366482869645213696"],
+    "circuit": "circuit",
+    "logical_qubits": 3,
+    "qubits": [0],
+    "up_to_global_phase": true,
+    "target": {
+      "kind": "circuit",
+      "circuit": "target",
+      "logical_qubits": 1
+    }
+  },
+  "evidence": {
+    "type": "recompute"
+  },
+  "context": {
+    "description": "Qubit 0 of a GHZ state is maximally mixed; against the target |0> (the empty one-qubit circuit) F = 1/2, and 1 - F = 1/2 > atol."
+  },
+  "sha256": "731c1b4736ca984c6b6d87b04f1f3b78ba309f9c5b601d45620d3ee9c3e2d5dd"
+}

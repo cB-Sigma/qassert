@@ -1,0 +1,46 @@
+{
+  "qcert_version": "1.0",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 16,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        { "g": "rz", "q": [0], "a": [[1, 2, "3fe921fb54442d18"]] }
+      ],
+      "sha256": "6117c5a2424aa834ab42ddb31405d09a10ba7c491cdfaccd27b0bab6f2bb4047"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        { "g": "t", "q": [0] }
+      ],
+      "sha256": "47383c3e62978e599b53978a14882f924c7bbc0c489cae783be9d0af4302ab24"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "phase",
+    "power": 1
+  },
+  "context": {
+    "description": "rz(0.7853981633974483) read as rz(pi/4); T = zeta_16 * rz(pi/4). The float is 3.1e-17 rad from pi/4, far below atol, so the claim also holds for the circuit with the float angle."
+  },
+  "sha256": "59bf1b158fea0420ec4da6dbbe13ae2bca0e53f717ed6565b259549b48fd4241"
+}
