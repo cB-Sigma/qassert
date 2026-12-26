@@ -1,34 +1,54 @@
-# qassert design (v0.1)
+# qassert design
 
 qassert is a deterministic checker for quantum circuits. It never calls an LLM.
 Its main users are AI coding agents (via MCP and the CLI) and CI (via pytest), so
 every result is structured JSON first and readable text second.
 
-Target stack: Python >= 3.10, Qiskit 2.x, mqt.qcec 3.x, mcp (Python SDK) 2.x.
+Target stack: Python >= 3.11.5, Qiskit 2.x, mqt.qcec >= 3.12, mcp (Python SDK) 2.x.
 
 ## Package layout
 
 ```
 src/qassert/
-  __init__.py        public API re-exports: assert_state, trace, equiv, cost, CheckResult
-  result.py          CheckResult, Finding, Verdict, codes          (shared, already written)
+  __init__.py        public API re-exports: assert_state, trace, equiv, cost, run_check, CheckResult
+  result.py          CheckResult, Finding, Verdict, codes
   core/
-    states.py        assert_state()                                  (core)
-    trace.py         trace()                                         (core)
-    equiv.py         equiv()                                         (core)
-    _sim.py          shared simulation helpers                       (core)
-    cost.py          cost()                                          (infra)
-  io.py              load_circuit(), load_target()                   (infra)
-  cli.py             `qassert` command                               (infra)
-  mcp_server.py      MCP server `qassert-mcp`                        (infra)
-  pytest_plugin.py   pytest helpers / fixtures                       (infra)
+    states.py        assert_state()
+    trace.py         trace()
+    equiv.py         equiv()
+    _sim.py          shared exact simulation of unitary circuits, layouts
+    _dynamic.py      exact simulation of dynamic circuits (branch enumeration, density fallback)
+    _dynstate.py     assert_state for dynamic circuits and classical distributions
+    _dynequiv.py     equiv for dynamic circuits (quantum instruments)
+    cost.py          cost()
+  _deadline.py       run_check(): any core check under a wall-clock limit
+  io.py              load_circuit(), load_target(), load_target_for()
+  cli.py             `qassert` command
+  mcp_server.py      MCP server `qassert-mcp`
+  pytest_plugin.py   pytest helpers / fixtures
 tests/
 ```
 
 Core functions take `qiskit.QuantumCircuit` objects (and numpy arrays / dicts for
 targets) and return `CheckResult`. They do no file or string parsing. `io.py`
 converts from OpenQASM 2/3 strings, `.qasm` files and Python files that define a
-circuit, and the CLI and MCP layers call `io` then the core.
+circuit. It validates targets (format, length, finite, not all zero) and never
+changes their values: whether a norm away from 1 is acceptable is decided by
+`assert_state` alone. The CLI, the MCP server and the pytest helpers call `io`,
+then run the core check through `run_check`.
+
+### run_check(name, *args, timeout=None, **kwargs) -> CheckResult
+`_deadline.run_check` runs core check `name` (`"assert_state"`, `"equiv"`,
+`"trace"`, `"cost"`) with `args` / `kwargs` passed through unchanged, so every
+option of a core function is available to every front end. With a `timeout`,
+inputs above 14 qubits or 2,000 instructions run in a fresh worker process
+(`python -m qassert._deadline`) that is killed at the limit; the result is then
+verdict "inconclusive" with QA903. For `equiv`, QCEC's own time budget is set
+slightly below the wall-clock limit. The plain core functions have no limit.
+Inputs are pickled; a circuit that cannot be pickled is sent as OpenQASM 3,
+unless that would change it (a layout, or qubits / classical bits outside
+registers, which the exporter declares first and so renumbers): then the check
+runs in-process and `details.timeout_enforced` is false.
 
 ## Core function contracts
 
@@ -36,10 +56,11 @@ All return `CheckResult` (see `result.py`). None raise on a failed check; they
 raise only for programming errors. Bad user input becomes `verdict="error"` with a
 `QA9xx` finding.
 
-### assert_state(circuit, target, *, atol=1e-6, up_to_global_phase=True, qubits=None, apply_layout=True) -> CheckResult
+### assert_state(circuit, target, *, atol=1e-6, up_to_global_phase=True, qubits=None, apply_layout=True, per_outcome=None, clbits=None) -> CheckResult
 - `circuit`: QuantumCircuit. Final measurements and barriers are stripped before
-  simulation (record a QA103 info finding if measurements were stripped). Mid-circuit
-  measurement or classical control: verdict "error" with QA901 in v0.1.
+  simulation (record a QA103 info finding if measurements were stripped). Circuits
+  with mid-circuit measurement, reset or classical control are *dynamic* and
+  handled as described under "Dynamic circuits" below.
 - `target`: one of
   - array-like statevector (length 2**n, Qiskit little-endian ordering),
   - `qiskit.quantum_info.Statevector`,
@@ -63,25 +84,28 @@ raise only for programming errors. Bad user input becomes `verdict="error"` with
   "fail" with QA108. Ancillas that no gate touches are |0> trivially and are not
   simulated, so a 3-qubit circuit transpiled for a 127-qubit device is still an
   exact 3-qubit statevector check. `apply_layout=False` compares the physical
-  qubits as they are (and says so in `details.layout_note`).
+  qubits as they are (and says so in `details.layout_note`). A *target* circuit
+  with a layout is treated the same way: its layout is undone, its width is its
+  number of original qubits, and its ancillas must end in |0> (else QA904).
 - **Target normalisation**: a statevector whose norm (or a probability dict whose
   sum) is within `max(atol, 1e-9)` of 1 is renormalised silently. A larger
   deviation is accepted only when it is explained by decimal rounding of the
   entries: renormalising changes no entry by more than 5e-5 (numbers typed to 4
   decimals, e.g. 0.7071). The target is then renormalised and a QA107 info
-  finding states the original norm. Anything else is QA904. (`io.load_target`
-  does not renormalise; the core decides.)
+  finding states the original norm. Anything else is QA904.
 - metrics: `fidelity`, `trace_distance` (where defined), `num_qubits`.
 - On fail, findings must try to diagnose, in this order:
   - QA101 state mismatch (always on fail), with the top-k (k=8) amplitudes or
     probabilities that differ most: basis state, expected, actual.
   - QA102 qubit ordering: the actual state equals the target after reversing qubit
     order (endianness), or after some other permutation of qubits (search all
-    permutations only for n <= 8). Hint names the permutation.
+    permutations only for n <= 8, n <= 6 for reduced states). Hint names the
+    permutation.
   - QA104 global phase only (when up_to_global_phase=False and it matches up to phase).
   - QA105 relative phase error: probabilities match but amplitudes do not.
   - QA106 single-qubit correction: the state matches after applying one
-    X/Z/Y/H/S/Sdg on one qubit (n <= 12). Hint names the gate and qubit.
+    X/Y/Z/H/S/Sdg/T/Tdg on one qubit at the end, or one H/X on one qubit at the
+    start (n <= 12). Hint names the gate, qubit and position.
 - Exact statevector simulation up to 24 qubits; above that, if the circuit is
   Clifford use stabilizer methods, else verdict "inconclusive" with QA902.
 - **Stabilizer-path diagnoses** (> 24 qubits, stabilizer target). The compared
@@ -100,19 +124,139 @@ raise only for programming errors. Bad user input becomes `verdict="error"` with
   - QA104 is not available: stabilizer simulation does not track the global
     phase (`up_to_global_phase=False` is "inconclusive" at this size).
 
-### trace(circuit, *, max_qubits=16, top_k=4) -> CheckResult
+#### Dynamic circuits (assert_state)
+
+A circuit is dynamic when it has a measurement that is not final, a reset (or
+`initialize`) of a qubit after a gate has acted on it, a control-flow
+operation, a `store`, or a composite instruction that is not a plain unitary. It is simulated exactly by
+`_dynamic.simulate` (next section). Its output is a classical-quantum state
+`{c: (p_c, rho_c)}`: for every value `c` of the classical bits, its probability
+and the state of the qubits given `c`.
+
+- **Final measurements.** A top-level measurement is final when every later
+  top-level instruction is a barrier, a delay, another final measurement, or an
+  operation without classical bits that does not act on the measured qubit, and
+  no control-flow or classical operation follows. Final measurements are left
+  out of the compared quantum state (QA103) and included in classical
+  distributions.
+- **State target** (statevector, named state, circuit), on `qubits` (default
+  all): the averaged state `rho = sum_c p_c rho_c` must be within trace distance
+  `atol` of the target, and with `per_outcome=True` (the default, `None` means
+  True) every outcome with `p_c > atol**2` must have `rho_c` within trace
+  distance `atol` of the target on its own. The average alone is a weak test:
+  for a pure target `D(rho, t) >= sum_c p_c (1 - F_c)` and
+  `D(rho_c, t) <= sqrt(1 - F_c)`, so an average within `atol` only gives
+  `D(rho_c, t) <= sqrt(atol / p_c)` per outcome (two outcomes of probability
+  1/2 left in `ry(+-0.002)|0>` instead of `|0>` are each at distance 1e-3;
+  their average is at distance 1e-6). `per_outcome=False`
+  only requires the average. A global phase is not observable in this
+  comparison: `up_to_global_phase` has no effect.
+  - `details.outcomes`: `{clbits, probability, fidelity, trace_distance,
+    matches}` per outcome (the 32 most probable; `ignored` marks outcomes at or
+    below the probability floor). The floor is `atol**2`, raised to
+    `dropped / (atol / 1000)` when the simulator dropped probability `dropped`
+    (a loop tail): an outcome is only judged when what was dropped is negligible
+    next to it. It is reported in `details.outcomes_ignored_below_probability`. metrics: `fidelity`, `trace_distance` (of the
+    average), `num_outcomes`, `num_outcomes_failing`, `min_outcome_fidelity`,
+    `max_outcome_trace_distance`.
+  - Findings on fail: QA101 (average differs), QA109 (outcomes that differ,
+    each with the single-qubit gate `fix` that repairs it when one of
+    X/Y/Z/H/S/Sdg/T/Tdg does), QA102 / QA106 on the averaged state. With
+    `per_outcome=False`, failing outcomes are reported as a QA109 warning.
+- **Probability dict with `qubits=`**: basis-state probabilities of those
+  qubits in the averaged state, total-variation distance `<= atol`.
+- **Probability dict over classical bits**: used when `clbits=[...]` is given
+  (any circuit, static ones included), or for a dict target without `qubits=`
+  on a dynamic circuit that has classical bits (then all classical bits).
+  Compared: the joint distribution of those classical bits at the end of the
+  circuit, final measurements included; total-variation distance `<= atol`.
+  Keys have classical bit 0 rightmost (`clbits[0]` rightmost with `clbits=`);
+  spaces and underscores are ignored, so Qiskit counts keys (`"1 01"`) work for
+  circuits whose classical registers do not overlap. Mismatch: QA110 with the
+  outcomes that differ most; QA102 when reversing or permuting the classical
+  bits (up to 6) explains it. `qubits=` and `clbits=` cannot be combined.
+- Transpiled dynamic circuits: the layout is undone as above (ancilla leakage
+  is summed over all branches).
+- Limits: 24 simulated qubits; the simulator's branch limits; reduced states on
+  at most 10 qubits (a full-register comparison above 10 qubits needs fewer
+  branches than basis states). Beyond them: "inconclusive" QA902. A loop still
+  running at the iteration bound: "inconclusive" QA905. Unsupported constructs:
+  "error" QA901. The simulator's own error bound must stay below `atol/1000`,
+  otherwise "inconclusive" QA903.
+
+### Dynamic-circuit simulation (`_dynamic.simulate`)
+
+Exact branch enumeration, no sampling. State: a list of branches
+`(classical bits, classical variables, unnormalised statevector)`; the squared
+norm of the vector is the branch probability.
+
+- `measure q -> c` splits every branch by the two projectors (Born weights) and
+  writes the outcome to `c`. `reset q` is a measurement whose outcome is not
+  recorded, followed by X when it was 1.
+- `if_test`/`if_else`, `switch` (first matching case, else default, else
+  nothing), `while_loop`, `for_loop` (loop parameter bound per iteration),
+  `box`, `break_loop`, `continue_loop`, `store`: evaluated per branch on its
+  classical state. Conditions are `(Clbit, value)`, `(ClassicalRegister, value)`
+  or `expr` expressions over bits, registers and Bool/Uint/Float variables.
+  Unsigned `+ - *`, shifts and bitwise not wrap to the type's width; `/` on
+  unsigned integers is floor division. Division by zero, reading an input or
+  uninitialised variable, Duration values and anything else without a defined
+  value raise "unsupported" (QA901) instead of guessing.
+- Composite instructions that are not plain unitaries (e.g. `initialize`, or a
+  custom instruction containing measurements) run through their definition.
+- After every splitting instruction, branches with the same classical state and
+  the same quantum state (2-norm distance `<= 1e-13` after phase alignment) are
+  merged, and branches of probability `<= 1e-24` are dropped. Both are
+  accounted for: `Ensemble.slack` bounds the trace-norm distance between the
+  computed and the exact ensemble.
+- Limits: at most 4096 branches and 2**25 amplitudes in total. Beyond that,
+  circuits of at most 10 qubits are re-simulated with one density matrix per
+  classical state (at most 2**24 matrix entries in total); anything larger is
+  QA902. A work budget of 2e9 amplitude updates bounds the run time.
+- `while_loop`: the body is executed at most 1000 times. The probability of
+  still being in the loop must then be at most the run's mass tolerance
+  (`min(1e-12, atol**3)`, at least 1e-20, for assert_state); it is dropped and
+  counted in the slack. Otherwise QA905.
+- Global phases are not tracked (unobservable in a classical-quantum state).
+- The classical outcome of a run is the value of its classical bits; variables
+  are internal.
+
+### trace(circuit, *, max_qubits=16, top_k=4, apply_layout=True, max_branches=8) -> CheckResult
 Step through the circuit instruction by instruction (ignoring barriers). For each
 step, a record in `details.steps`:
 `{index, gate, qubits, params, top_states: [{basis, amplitude:[re,im], prob}],
  qubit_marginals: [{qubit, p1, purity, bloch:[x,y,z]}], entangled_pairs: [[i,j]...]}`
 plus `details.notes` (bit-ordering explanation: Qiskit is little-endian, qubit 0 is
 the rightmost bit). verdict is "pass" (trace is informational), unless input error.
-Mid-circuit measurement: record collapse is not modelled; stop the trace there with
-QA301 warning. Above max_qubits: "inconclusive" QA902.
+Final measurements are ignored (QA103). Above max_qubits: "inconclusive" QA902.
 
-### equiv(a, b, *, up_to_global_phase=True, method="auto", timeout=30.0, atol=1e-8, compare="auto") -> CheckResult
+- **Transpiled circuits** (`apply_layout=True`, the default): qubit numbers are
+  those of the original circuit. Physical qubit `p` is reported as the virtual
+  qubit the layout placed on it; ancillas that no gate touches are left out;
+  when routing left the qubits permuted, a last step (`gate ==
+  "layout_permutation"`, `index` null) shows the final state with the
+  permutation undone. In between, a routing SWAP moves states between wires
+  like any gate. `details.layout`, `metrics.num_qubits_physical`.
+  `apply_layout=False` reports the physical qubits.
+- **Dynamic circuits** are followed through every measurement outcome. One step
+  is one top-level instruction (a control-flow block is a single step). Each
+  step adds `num_branches`, `branches: [{probability, clbits, top_states}]`
+  (the `max_branches` most probable, ties to the lower classical value) and,
+  for instructions with classical bits, `clbits`. While there is one branch the
+  usual fields describe its pure state; with several, `top_states` holds the
+  averaged probabilities (no amplitudes), `qubit_marginals` the averaged
+  reduced states and `entangled_pairs` is null.
+- The trace stops early only at a construct the simulator does not support:
+  QA301 (warning), verdict "pass", `details.truncated` true. A loop that does
+  not terminate (QA905) or a branch limit (QA902) gives "inconclusive" with the
+  steps traced so far.
+
+### equiv(a, b, *, up_to_global_phase=True, method="auto", timeout=30.0, atol=1e-8, compare="auto", input_qubits=None, output_qubits=None, output_clbits=None) -> CheckResult
 - Check whether two circuits implement the same unitary, or the same measured
-  circuit. Both are first brought to a common form: final measurements stripped
+  circuit. Dynamic circuits, and any call that passes `input_qubits`,
+  `output_qubits` or `output_clbits`, are compared as quantum instruments (see
+  "Dynamic circuits (equiv)" below). Unitary circuits are first brought to a
+  common form: final measurements stripped
   (their qubit -> clbit map is kept), transpiler layouts undone (`.layout`:
   initial layout and routing permutation, measurements follow the qubits), the
   narrower circuit padded with idle qubits (extra qubits must be left unchanged),
@@ -201,6 +345,56 @@ QA301 warning. Above max_qubits: "inconclusive" QA902.
   `operator_distance_lower_bound`, `operator_distance_upper_bound` (operator
   path), `num_qubits_a`, `num_qubits_b`.
 
+#### Dynamic circuits (equiv)
+
+A circuit with measurements, resets and classical control implements a quantum
+instrument: input state `rho` (classical bits start at 0) to `{c: E_c(rho)}`,
+one unnormalised output state per final value `c` of the classical bits. Two
+circuits are equivalent iff they implement the same instrument: same outcome
+probabilities and same post-measurement states for every input, including
+inputs entangled with other systems. All measurements are performed, final
+ones included.
+
+For `equiv` a circuit is dynamic as soon as it has a mid-circuit measurement,
+any `reset` or `initialize` (also at the start: they are not unitary), classical
+control, or a composite instruction whose definition measures or resets
+(`_sim.hides_nonunitary`, checked before a method is chosen, so such circuits
+never reach QCEC).
+
+- `input_qubits` (default all): qubits whose input is arbitrary; the others
+  start in |0>. `output_qubits` (default all): qubits whose output state is
+  compared; the others are traced out (`[]`: classical outcomes only).
+  `output_clbits` (default all): classical bits whose value is compared; the
+  others are marginalised (`[]`: the quantum channel only). Example:
+  teleportation of qubit 0 onto qubit 2 equals `swap(0, 2)` with
+  `input_qubits=[0], output_qubits=[2], output_clbits=[]`.
+- Method: every input qubit is entangled with a reference qubit, the circuit is
+  simulated by branch enumeration, and the unnormalised states of (output
+  qubits + references) per outcome `c` are the blocks `J_c` of the instrument's
+  normalised Choi state. `D = 1/2 sum_c ||J_c(a) - J_c(b)||_1` is the Choi trace
+  distance. With `k` input qubits the diamond distance `d` (largest trace
+  distance between the two outputs over all inputs) satisfies
+  `D <= d <= 2**k D`.
+- Verdict: `2**k D <= atol` -> pass; `D > atol` -> fail (QA207);
+  otherwise the difference is comparable to `atol` -> "inconclusive" (QA903).
+  The simulator's error bound is added on the pass side and subtracted on the
+  fail side. metrics: `choi_trace_distance`, `diamond_distance_lower_bound`,
+  `diamond_distance_upper_bound`, `num_outcomes_a`, `num_outcomes_b`.
+- QA207 data: the outcomes whose blocks differ most (with their probabilities
+  for a maximally mixed input) and a counterexample input: the input among the
+  tried ones (computational-basis inputs, all of them up to 4 input qubits, and
+  the product states |+>^k and |+i>^k) whose two output ensembles are furthest
+  apart. Diagnoses: QA208 when the circuits agree once the classical bits are
+  ignored (not reported with `output_qubits=[]`, where nothing would be left to
+  compare); QA205 when relabelling b's classical bits (up to 6) makes them
+  equal.
+- Layouts are undone, the narrower circuit is padded with idle qubits, and
+  qubits idle in both circuits are left out. `method` must be "auto" or
+  "operator" and `compare` "auto" (else QA904); `up_to_global_phase` has no
+  effect.
+- Limits: (compared qubits) + (input qubits) <= 16 simulated wires, plus the
+  simulator's limits; beyond them "inconclusive" QA902. Loops: QA905.
+
 ### cost(circuit, *, backend=None, optimization_level=2, seed=0) -> CheckResult
 Counts before and after transpilation: depth, size, two-qubit gate count, gate
 counts by name, number of qubits. `backend` is a fake backend name like
@@ -211,8 +405,9 @@ basis and coupling map. Always verdict "pass" unless input error. Optional
 
 ## Determinism
 
-Simulation is exact (statevector, operator) or formally checked (QCEC). No
-sampling: the probe inputs `equiv` simulates after QCEC are a fixed, seeded list
+Simulation is exact (statevector, operator, branch enumeration over measurement
+outcomes) or formally checked (QCEC). No sampling: measurements are never drawn
+at random, every outcome is followed; the probe inputs `equiv` simulates after QCEC are a fixed, seeded list
 and each is simulated exactly. `seed` fixes transpiler randomness in `cost`. Same
 input, same JSON output (one caveat: QCEC runs its checkers in parallel, so the
 informational `details.qcec_outcome` can vary for differences near its tolerance).
@@ -237,15 +432,20 @@ to 10 decimal places.
 | QA106 | Matches after one single-qubit gate correction |
 | QA107 | Target renormalised: its norm / sum was off by decimal rounding (info) |
 | QA108 | Transpiler ancilla qubits not returned to \|0> |
+| QA109 | Dynamic circuit: the state is wrong for some measurement outcomes (listed, with a one-gate fix where there is one) |
+| QA110 | Distribution of the classical bits differs from the target |
 | QA201 | Circuits not equivalent (with counterexample) |
 | QA202 | Equivalent after qubit permutation |
 | QA203 | Equivalent up to one single-qubit gate at start or end |
 | QA204 | Equivalent up to global phase (info) |
-| QA205 | Measurement mapping (qubit -> classical bit) differs |
+| QA205 | Measurement mapping (qubit -> classical bit) differs; for dynamic circuits: equal after relabelling classical bits |
 | QA206 | Differs only by a diagonal phase before measurement (info on a measured pass, diagnosis on a unitary fail) |
-| QA301 | Trace stopped at mid-circuit measurement |
+| QA207 | Dynamic circuits implement different instruments (with outcomes and a counterexample input) |
+| QA208 | Same quantum channel once the classical bits are ignored; only the classical outcomes differ |
+| QA301 | Trace stopped early at an unsupported construct |
 | QA401 | Cost budget exceeded |
-| QA901 | Unsupported circuit feature (mid-circuit measurement, classical control) |
+| QA901 | Unsupported circuit feature (e.g. input variables, an operation without a unitary or a definition) |
 | QA902 | Too large for exact checking |
 | QA903 | Checker timed out or returned no information |
 | QA904 | Invalid input (could not parse circuit or target, width mismatch, etc.) |
+| QA905 | A while_loop was still running with non-negligible probability at the iteration bound |

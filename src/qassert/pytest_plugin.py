@@ -115,10 +115,9 @@ def _run(name: str, timeout: Any, *args: Any, **kw: Any):
 
 
 def _target(target: Any, circ: Any, kw: dict[str, Any]):
-    from qassert.io import load_target
+    from qassert.io import load_target_for
 
-    qubits = kw.get("qubits")
-    return load_target(target, num_qubits=len(qubits) if qubits else circ.num_qubits)
+    return load_target_for(target, circ, qubits=kw.get("qubits"), clbits=kw.get("clbits"))
 
 
 # ------------------------------------------------------------------ helpers

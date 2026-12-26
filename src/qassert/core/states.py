@@ -271,7 +271,41 @@ def _parse_probabilities(
     return {i: p / total for i, p in out.items()}
 
 
-def _resolve_target(target: Any, k: int, n: int, atol: float = 0.0) -> _Target:
+def _target_prepared(target: QuantumCircuit, k: int, apply_layout: bool) -> tuple[Prepared, int]:
+    """Prepare a target circuit for simulation: ``(prepared, logical qubits)``.
+
+    A transpiled target (one with a ``.layout``) is mapped back to its original
+    qubits like the checked circuit; ``prepared`` then holds the ``logical``
+    original qubits followed by the transpiler ancillas that gates act on.
+    """
+    try:
+        prepared = _sim.prepare(target, what="target circuit")
+        if prepared.unsupported is not None:
+            raise _TargetError(
+                f"target circuit is not unitary: {prepared.unsupported.reason}",
+                hint="The target circuit may only contain gates and final measurements.",
+            )
+        logical = prepared.num_qubits
+        if apply_layout and getattr(target, "layout", None) is not None:
+            physical = prepared.num_qubits
+            prepared = _sim.to_virtual_order(target, prepared)
+            logical = prepared.logical_qubits if prepared.logical_qubits is not None else physical
+            used = _sim.touched_qubits(prepared)
+            keep = list(range(logical)) + [w for w in range(logical, physical) if w in used]
+            if len(keep) < physical:
+                prepared = _sim.restrict_qubits(prepared, keep)
+    except CircuitInputError as exc:
+        raise _TargetError(exc.message, exc.hint) from exc
+    if logical != k:
+        what = "target circuit" if prepared.logical_qubits is None else "target circuit (after undoing its layout)"
+        raise _TargetError(
+            f"{what} has {logical} qubit(s) but {k} qubit(s) are being compared",
+            hint="The target circuit must act on exactly the compared qubits.",
+        )
+    return prepared, logical
+
+
+def _resolve_target(target: Any, k: int, n: int, atol: float = 0.0, apply_layout: bool = True) -> _Target:
     """Turn any accepted target form into amplitudes or probabilities over ``k`` qubits."""
     dim = 2**k
     if isinstance(target, str):
@@ -291,22 +325,28 @@ def _resolve_target(target: Any, k: int, n: int, atol: float = 0.0) -> _Target:
             renormalised=notes[0] if notes else None,
         )
     if isinstance(target, QuantumCircuit):
-        if target.num_qubits != k:
-            raise _TargetError(
-                f"target circuit has {target.num_qubits} qubit(s) but {k} qubit(s) are being compared",
-                hint="The target circuit must act on exactly the compared qubits.",
-            )
-        try:
-            prepared = _sim.prepare(target, what="target circuit")
-        except CircuitInputError as exc:
-            raise _TargetError(exc.message, exc.hint) from exc
-        state = prepared.unsupported if prepared.unsupported is not None else _sim.simulate(prepared)
+        prepared, logical = _target_prepared(target, k, apply_layout)
+        state = _sim.simulate(prepared)
         if isinstance(state, Unsupported):
             raise _TargetError(
                 f"target circuit is not unitary: {state.reason}",
                 hint="The target circuit may only contain gates and final measurements.",
             )
-        return _Target("state", state, "output state of the target circuit")
+        description = "output state of the target circuit"
+        if prepared.logical_qubits is not None:
+            description += " (its transpiler layout undone)"
+        if prepared.num_qubits > logical:
+            leak = float(np.sum(np.abs(state[2**logical :]) ** 2))
+            if math.sqrt(leak) > max(atol, NORM_NOISE):
+                raise _TargetError(
+                    "the transpiled target circuit does not return its ancilla qubits to |0> "
+                    f"(probability {fmt(leak)} of finding an ancilla in 1), so it does not define a state of "
+                    f"the {logical} original qubit(s)",
+                    hint="Pass the target circuit exactly as returned by qiskit.transpile, or remove its layout.",
+                )
+            state = state[: 2**logical]
+            state = state / np.linalg.norm(state)
+        return _Target("state", state, description)
     if isinstance(target, DensityMatrix):
         raise _TargetError(
             "density-matrix targets are not supported",
@@ -439,6 +479,13 @@ def _mismatch_finding(
         example = f"|{worst['basis']}>: expected amplitude {_fmt_c(worst['expected'])}, got {_fmt_c(worst['actual'])}"
     else:
         example = f"|{worst['basis']}>: expected probability {fmt(worst['expected'])}, got {fmt(worst['actual'])}"
+    difference = f"Largest difference at {example}."
+    if compared == "probabilities" and target.kind == "state" and float(np.max(diffs)) <= 1e-9:
+        # a (reduced or averaged) state with the right basis-state probabilities: naming one would mislead
+        difference = (
+            "The basis-state probabilities agree with the target; the state differs in its phases or is mixed "
+            "where the target is pure."
+        )
     hint = None
     if cmp.fidelity > 0.999:
         hint = (
@@ -447,7 +494,7 @@ def _mismatch_finding(
         )
     return Finding(
         "QA101",
-        f"State does not match the target (fidelity {fmt(cmp.fidelity)}). Largest difference at {example}.",
+        f"State does not match the target (fidelity {fmt(cmp.fidelity)}). {difference}",
         hint=hint,
         data={
             "compared": compared,
@@ -600,6 +647,29 @@ def _correction_finding(
     )
 
 
+def _parse_qubits(
+    qubits: Sequence[int] | None, n: int, physical: int, layout_info: dict[str, Any] | None
+) -> list[int] | CheckResult:
+    """Validate ``qubits=`` against the ``n`` (logical) qubits; all qubits when None."""
+    if qubits is None:
+        return list(range(n))
+    try:
+        sel = [int(q) for q in qubits]
+        if any(isinstance(q, bool) or int(q) != q for q in qubits):
+            raise ValueError
+    except (TypeError, ValueError):
+        return input_error(TOOL, f"qubits must be a list of qubit indices, got {qubits!r}")
+    if not sel or len(set(sel)) != len(sel) or min(sel) < 0 or max(sel) >= n:
+        hint = f"The circuit has {n} qubit(s)."
+        if layout_info is not None and layout_info["applied"] and n < physical:
+            hint = (
+                f"The transpiled circuit has {physical} physical qubits, but its layout was undone, so qubits "
+                f"are the {n} qubit(s) of the original circuit. Pass apply_layout=False to address physical qubits."
+            )
+        return input_error(TOOL, f"qubits={sel} is not a non-empty list of distinct indices in 0..{n - 1}", hint=hint)
+    return sel
+
+
 # --------------------------------------------------------------------------- entry point
 
 
@@ -611,6 +681,8 @@ def assert_state(
     up_to_global_phase: bool = True,
     qubits: Sequence[int] | None = None,
     apply_layout: bool = True,
+    per_outcome: bool | None = None,
+    clbits: Sequence[int] | None = None,
 ) -> CheckResult:
     """Check that ``circuit`` prepares ``target`` from |0...0>.
 
@@ -618,21 +690,48 @@ def assert_state(
     ``{bitstring: probability}`` dict (probabilities only), a ``QuantumCircuit``
     or a named state (see ``NAMED_STATES``). ``qubits`` restricts the check to a
     subset; the target then describes only those qubits, ``qubits[0]`` being its
-    qubit 0. ``apply_layout`` (default True) maps a transpiled circuit back to
-    the original circuit's qubits first; ancillas must then end in |0>. See the
-    module docstring for the exact pass criterion.
+    qubit 0. ``apply_layout`` (default True) maps a transpiled circuit (and a
+    transpiled target circuit) back to the original circuit's qubits first;
+    ancillas must then end in |0>. See the module docstring for the exact pass
+    criterion.
+
+    Dynamic circuits (mid-circuit measurement, reset, classical control) are
+    simulated exactly over all measurement outcomes; see
+    :mod:`qassert.core._dynstate`. ``per_outcome`` (default: True) requires a
+    state target to hold for every classical outcome and not only on average.
+    ``clbits`` compares a ``{bitstring: probability}`` target with the
+    distribution of those classical bits (final measurements included) instead
+    of a quantum state; on a dynamic circuit with classical bits a dict target
+    without ``qubits`` means all classical bits.
     """
     if isinstance(atol, bool) or not isinstance(atol, numbers.Real) or not math.isfinite(atol) or atol <= 0:
         return input_error(TOOL, f"atol must be a positive finite number, got {atol!r}")
     atol = float(atol)
+    if per_outcome is not None and not isinstance(per_outcome, (bool, np.bool_)):
+        return input_error(TOOL, f"per_outcome must be True, False or None, got {per_outcome!r}")
     try:
         prepared = _sim.prepare(circuit)
     except CircuitInputError as exc:
         return input_error(TOOL, exc.message, exc.hint)
     if prepared.num_qubits == 0:
         return input_error(TOOL, "circuit has no qubits")
-    if prepared.unsupported is not None:
-        return _unsupported(prepared.unsupported)
+
+    def dynamic() -> CheckResult:
+        from qassert.core import _dynstate
+
+        return _dynstate.check(
+            circuit,
+            target,
+            atol=atol,
+            up_to_global_phase=up_to_global_phase,
+            qubits=qubits,
+            apply_layout=apply_layout,
+            per_outcome=per_outcome,
+            clbits=clbits,
+        )
+
+    if prepared.unsupported is not None or clbits is not None:
+        return dynamic()
 
     # Undo a transpiler layout: afterwards qubits 0..n-1 are the original (logical) qubits and
     # the remaining wires are ancillas. Ancillas no gate touches are trivially |0> and dropped.
@@ -665,25 +764,10 @@ def assert_state(
         layout_info = {"applied": False, "physical_qubits": physical, "note": LAYOUT_NOTE}
     total = prepared.num_qubits  # simulated wires: n compared-from qubits plus used ancillas
 
-    if qubits is None:
-        sel = list(range(n))
-    else:
-        try:
-            sel = [int(q) for q in qubits]
-            if any(isinstance(q, bool) or int(q) != q for q in qubits):
-                raise ValueError
-        except (TypeError, ValueError):
-            return input_error(TOOL, f"qubits must be a list of qubit indices, got {qubits!r}")
-        if not sel or len(set(sel)) != len(sel) or min(sel) < 0 or max(sel) >= n:
-            hint = f"The circuit has {n} qubit(s)."
-            if layout_info is not None and layout_info["applied"] and n < physical:
-                hint = (
-                    f"The transpiled circuit has {physical} physical qubits, but its layout was undone, so qubits "
-                    f"are the {n} qubit(s) of the original circuit. Pass apply_layout=False to address physical qubits."
-                )
-            return input_error(
-                TOOL, f"qubits={sel} is not a non-empty list of distinct indices in 0..{n - 1}", hint=hint
-            )
+    parsed = _parse_qubits(qubits, n, physical, layout_info)
+    if isinstance(parsed, CheckResult):
+        return parsed
+    sel = parsed
     k = len(sel)
     is_subset = k < n
 
@@ -711,10 +795,10 @@ def assert_state(
         )
 
     if total > MAX_STATEVECTOR_QUBITS:
-        return _stabilizer_check(prepared, n, target, sel, atol, up_to_global_phase, details, info)
+        return _stabilizer_check(prepared, n, target, sel, atol, up_to_global_phase, details, info, apply_layout)
 
     try:
-        tgt = _resolve_target(target, k, n, atol)
+        tgt = _resolve_target(target, k, n, atol, apply_layout)
     except _TargetError as exc:
         return input_error(TOOL, exc.message, exc.hint)
     if tgt.renormalised is not None:
@@ -740,7 +824,7 @@ def assert_state(
 
     state = _sim.simulate(prepared)
     if isinstance(state, Unsupported):
-        return _unsupported(state)
+        return dynamic()  # e.g. a composite instruction that resets or measures inside
 
     if total > n:
         # Ancillas are the high bits: the part of the state with every ancilla in |0> is state[:2**n].
@@ -897,31 +981,6 @@ def _ancilla_failure(
     )
 
 
-def _unsupported(problem: Unsupported) -> CheckResult:
-    hints = {
-        "measure": "Only final measurements are supported. Remove the mid-circuit measurement, or check the "
-        "circuit up to that point.",
-        "reset": "Resets are only supported on qubits that are still in |0>.",
-        "control_flow": "Classical control flow (if_test, while_loop, ...) is not supported in v0.1.",
-        "classical": "Classically-conditioned and classical operations are not supported in v0.1.",
-        "non_unitary": "Only unitary gates (and final measurements) can be simulated exactly.",
-    }
-    return CheckResult(
-        TOOL,
-        "error",
-        f"Unsupported circuit feature: {problem.reason}.",
-        confidence="none",
-        findings=[
-            Finding(
-                "QA901",
-                f"Unsupported circuit feature: {problem.reason}.",
-                hint=hints.get(problem.kind),
-                location={"instruction": problem.index},
-            )
-        ],
-    )
-
-
 # --------------------------------------------------------------------------- stabilizer path
 
 #: Parameter-free gates that are Clifford gates exactly.
@@ -1004,6 +1063,7 @@ def _stabilizer_check(
     up_to_global_phase: bool,
     details: dict[str, Any],
     info: list[Finding],
+    apply_layout: bool = True,
 ) -> CheckResult:
     """Exact check for Clifford circuits wider than the statevector limit.
 
@@ -1155,16 +1215,16 @@ def _stabilizer_check(
             return input_error(TOOL, exc.message, exc.hint)
         details["target"] = f"named state '{target.strip().lower()}' on {k} qubit(s)"
     elif isinstance(target, QuantumCircuit):
-        if target.num_qubits != k:
-            return input_error(
-                TOOL, f"target circuit has {target.num_qubits} qubit(s) but {k} qubit(s) are being compared"
-            )
         try:
-            tprep = _sim.prepare(target, what="target circuit")
-        except CircuitInputError as exc:
+            tprep, _logical = _target_prepared(target, k, apply_layout)
+        except _TargetError as exc:
             return input_error(TOOL, exc.message, exc.hint)
-        if tprep.unsupported is not None:
-            return input_error(TOOL, f"target circuit is not unitary: {tprep.unsupported.reason}")
+        if tprep.num_qubits != k:
+            return inconclusive(
+                "The transpiled target circuit acts on ancilla qubits, which cannot be projected out exactly at "
+                "this size.",
+                hint="Give the target as the original (untranspiled) circuit.",
+            )
         target_circuit = _sim.build_circuit(tprep)
         details["target"] = "output state of the target circuit"
     else:

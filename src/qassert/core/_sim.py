@@ -197,6 +197,33 @@ def prepare(circuit: Any, *, allow_state_prep: bool = True, what: str = "circuit
     return out
 
 
+def hides_nonunitary(prepared: Prepared) -> bool:
+    """True when an operation is a composite instruction whose definition measures, resets, uses
+    classical bits or control flow (e.g. a custom instruction wrapping a reset)."""
+    from qiskit.circuit import Gate
+
+    seen: dict[int, bool] = {}
+
+    def check(operation: Any, depth: int) -> bool:
+        if isinstance(operation, Gate) or depth > 64:
+            return False
+        key = id(operation)
+        if key in seen:
+            return seen[key]
+        definition = getattr(operation, "definition", None)
+        found = False
+        if isinstance(definition, QuantumCircuit):
+            for sub in definition.data:
+                op = sub.operation
+                if sub.clbits or op.name in ("measure", "reset") or isinstance(op, ControlFlowOp) or check(op, depth + 1):
+                    found = True
+                    break
+        seen[key] = found
+        return found
+
+    return any(check(op.operation, 0) for op in prepared.ops)
+
+
 def op_matrix(operation: Any) -> np.ndarray | None:
     """Unitary matrix of an operation, or None when it has none (non-unitary)."""
     try:
@@ -375,19 +402,19 @@ def build_circuit(prepared: Prepared) -> QuantumCircuit:
     return qc
 
 
-def to_virtual_order(circuit: QuantumCircuit, prepared: Prepared) -> Prepared:
-    """Undo a transpiler layout so the operations act on the original (virtual) qubits.
+def layout_maps(circuit: QuantumCircuit, n: int) -> tuple[list[int], list[int], int] | None:
+    """Read a transpiler layout: ``(virt_of_phys, holder, logical)`` or None without a layout.
 
-    For a circuit with a ``TranspileLayout`` the result implements the same matrix
-    as ``Operator.from_circuit(circuit)``: physical qubit ``p`` is relabelled to
-    the virtual qubit placed on it, and the routing permutation is undone with
-    explicit SWAPs at the end. Ancillas become the highest-numbered qubits.
-    Circuits without a layout are returned unchanged.
+    * ``virt_of_phys[p]``: the virtual qubit placed on physical qubit ``p`` at the start. Relabelling
+      physical qubit ``p`` as wire ``virt_of_phys[p]`` makes wire ``v`` start as virtual qubit ``v``.
+    * ``holder[w]``: the virtual qubit whose state is on wire ``w`` at the end (routing permutation).
+    * ``logical``: number of non-ancilla virtual qubits (they are virtual qubits ``0..logical-1``).
+
+    Raises :class:`CircuitInputError` when the layout does not cover the circuit's qubits.
     """
     layout = getattr(circuit, "layout", None)
     if layout is None:
-        return prepared
-    n = prepared.num_qubits
+        return None
     try:
         init = list(layout.initial_index_layout(filter_ancillas=False))
         fin = list(layout.final_index_layout(filter_ancillas=False))
@@ -405,11 +432,29 @@ def to_virtual_order(circuit: QuantumCircuit, prepared: Prepared) -> Prepared:
         logical = len(layout.initial_index_layout(filter_ancillas=True))
     except Exception:  # noqa: BLE001 - older layouts without ancilla information
         logical = n
-    ops = [Op(op.index, op.operation, tuple(virt_of_phys[q] for q in op.qubits)) for op in prepared.ops]
     # Virtual qubit v starts on wire v and ends on wire virt_of_phys[fin[v]].
-    holder = [0] * n  # holder[w] = virtual qubit whose state is on wire w at the end
+    holder = [0] * n
     for v in range(n):
         holder[virt_of_phys[fin[v]]] = v
+    return virt_of_phys, holder, logical
+
+
+def to_virtual_order(circuit: QuantumCircuit, prepared: Prepared) -> Prepared:
+    """Undo a transpiler layout so the operations act on the original (virtual) qubits.
+
+    For a circuit with a ``TranspileLayout`` the result implements the same matrix
+    as ``Operator.from_circuit(circuit)``: physical qubit ``p`` is relabelled to
+    the virtual qubit placed on it, and the routing permutation is undone with
+    explicit SWAPs at the end. Ancillas become the highest-numbered qubits.
+    Circuits without a layout are returned unchanged.
+    """
+    maps = layout_maps(circuit, prepared.num_qubits)
+    if maps is None:
+        return prepared
+    n = prepared.num_qubits
+    virt_of_phys, _holder, logical = maps
+    ops = [Op(op.index, op.operation, tuple(virt_of_phys[q] for q in op.qubits)) for op in prepared.ops]
+    holder = list(_holder)  # holder[w] = virtual qubit whose state is on wire w at the end
     # A final measurement of physical qubit p reads the virtual qubit that ends there.
     measurements = [(holder[virt_of_phys[p]], clbit) for p, clbit in prepared.measurements]
     where = {v: w for w, v in enumerate(holder)}

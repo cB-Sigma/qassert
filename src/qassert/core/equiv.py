@@ -75,7 +75,7 @@ import math
 import numbers
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 from qiskit import QuantumCircuit
@@ -1014,16 +1014,31 @@ def equiv(
     timeout: float = 30.0,
     atol: float = 1e-8,
     compare: str = "auto",
+    input_qubits: Sequence[int] | None = None,
+    output_qubits: Sequence[int] | None = None,
+    output_clbits: Sequence[int] | None = None,
 ) -> CheckResult:
     """Check whether circuits ``a`` and ``b`` are equivalent.
+
+    Dynamic circuits (mid-circuit measurement, reset, classical control), and any
+    comparison that passes ``input_qubits``, ``output_qubits`` or
+    ``output_clbits``, are compared as quantum instruments: same outcome
+    probabilities and post-measurement states for every input, see
+    :mod:`qassert.core._dynequiv`. ``input_qubits`` are the qubits whose input is
+    arbitrary (the rest start in |0>), ``output_qubits`` the qubits whose output
+    is compared (the rest are traced out), ``output_clbits`` the classical bits
+    whose value is compared (the rest are ignored). The rest of this docstring
+    is about unitary circuits.
 
     ``compare`` selects what is compared: ``"unitary"`` (the unitaries, up to a
     global phase), ``"measured"`` (equal outcome distributions on every input:
     ``U_b = D U_a`` with D diagonal) or ``"auto"`` (measured when both circuits
     end in final measurements of every non-ancilla qubit, else unitary).
     ``method`` is ``"auto"``, ``"operator"`` or ``"qcec"``. ``timeout`` (seconds)
-    bounds each QCEC run. ``atol`` is the entrywise tolerance, with the same
-    meaning for every method and width (see the module docstring).
+    bounds each QCEC run. ``atol`` bounds the operator-norm distance between
+    the circuits (the largest distance between their output states over all
+    inputs), with the same meaning for every method and width (see the module
+    docstring). For instrument comparisons it bounds the diamond distance.
     """
     if method not in METHODS:
         return input_error(TOOL, f"unknown method {method!r}", hint="Use one of: " + ", ".join(METHODS) + ".")
@@ -1036,7 +1051,24 @@ def equiv(
             return input_error(TOOL, f"{name} must be a positive finite number, got {value!r}")
     timeout, atol = float(timeout), float(atol)
 
+    def instrument() -> CheckResult:
+        from qassert.core import _dynequiv
+
+        return _dynequiv.check(
+            a,
+            b,
+            atol=atol,
+            up_to_global_phase=up_to_global_phase,
+            method=method,
+            compare=compare,
+            input_qubits=input_qubits,
+            output_qubits=output_qubits,
+            output_clbits=output_clbits,
+        )
+
+    explicit_instrument = any(x is not None for x in (input_qubits, output_qubits, output_clbits))
     prepared: list[Prepared] = []
+    dynamic = False
     logical: list[int] = []
     for label, circuit in (("a", a), ("b", b)):
         try:
@@ -1047,10 +1079,12 @@ def equiv(
                 prep = _sim.to_virtual_order(circuit, prep)
         except CircuitInputError as exc:
             return input_error(TOOL, exc.message, exc.hint)
-        if prep.unsupported is not None:
-            return _unsupported(label, prep.unsupported)
+        if prep.unsupported is not None or _sim.hides_nonunitary(prep):
+            dynamic = True  # (a composite instruction that measures or resets inside counts too)
         prepared.append(prep)
         logical.append(prep.logical_qubits if prep.logical_qubits is not None else prep.num_qubits)
+    if dynamic or explicit_instrument:
+        return instrument()
     pa, pb = prepared
     na, nb = pa.num_qubits, pb.num_qubits
     full = max(na, nb)
@@ -1128,7 +1162,10 @@ def equiv(
         )
     elif use_operator:
         details["method"] = "operator"
-        result = _operator_check(pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info)
+        try:
+            result = _operator_check(pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info)
+        except _NotUnitary:
+            return instrument()  # a composite instruction that resets or measures inside
     else:
         details["method"] = "qcec"
         details["timeout_seconds"] = float(timeout)
@@ -1214,23 +1251,13 @@ def _mapping_finding(
     return Finding("QA205", message, hint=hint, data=data)
 
 
-def _unsupported(label: str, problem: Unsupported) -> CheckResult:
-    message = f"Unsupported feature in circuit {label}: {problem.reason}."
-    return CheckResult(
-        TOOL,
-        "error",
-        message,
-        confidence="none",
-        findings=[
-            Finding(
-                "QA901",
-                message,
-                hint="equiv compares unitaries: only gates and final measurements are supported "
-                "(no mid-circuit measurement, reset, initialize or classical control).",
-                location={"circuit": label, "instruction": problem.index},
-            )
-        ],
-    )
+class _NotUnitary(Exception):
+    """An operation turned out not to be unitary while building a circuit's matrix."""
+
+    def __init__(self, label: str, problem: Unsupported) -> None:
+        super().__init__(problem.reason)
+        self.label = label
+        self.problem = problem
 
 
 def _phase_only_finding(theta: float, up_to_global_phase: bool) -> Finding:
@@ -1311,7 +1338,7 @@ def _operator_check(
     ua, ub = _sim.unitary(pa), _sim.unitary(pb)
     for label, result in (("a", ua), ("b", ub)):
         if isinstance(result, Unsupported):
-            return _unsupported(label, result)
+            raise _NotUnitary(label, result)
     assert isinstance(ua, np.ndarray) and isinstance(ub, np.ndarray)
     process_fidelity, theta, entry = _compare_unitaries(ua, ub)
     metrics["process_fidelity"] = process_fidelity
