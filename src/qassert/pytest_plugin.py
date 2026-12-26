@@ -5,10 +5,14 @@ imports nothing heavy (no qiskit) at module level.
 
 Usage::
 
-    from qassert.pytest_plugin import assert_state_ok, assert_equiv_ok
+    from qassert.pytest_plugin import assert_state_ok, assert_equiv_ok, assert_function_ok
 
     def test_bell():
         assert_state_ok(bell_circuit(), "bell")
+
+    def test_adder():
+        assert_function_ok(adder(), lambda a, b: (a, (a + b) % 32), kind="permutation",
+                           inputs={"a": [1, 2, 3, 4], "b": [5, 6, 7, 8, 9]})
 
     def test_rewrite(qassert):              # or via the fixture
         qassert.assert_equiv_ok(original, optimised, timeout=120)

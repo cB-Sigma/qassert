@@ -319,7 +319,8 @@ their hints. They treat `inconclusive` as a failure unless you pass
 `allow_inconclusive=True`.
 
 **Time limits.** Every helper (`assert_state_ok`, `assert_equiv_ok`,
-`assert_cost_ok`, and the fixture's `state`, `equiv`, `trace`, `cost`) takes
+`assert_function_ok`, `assert_cost_ok`, and the fixture's `state`, `equiv`,
+`function`, `trace`, `cost`) takes
 `timeout=` in seconds (`None` = no limit). The default comes from the ini option
 or the command line, and is no limit if neither is set:
 

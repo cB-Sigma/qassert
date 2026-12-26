@@ -459,7 +459,9 @@ def qassert_info() -> dict[str, Any]:
         "certificates": "assert_state and check_equivalence take `certificate: true` and then return a proof "
                         "certificate (qcert format 1.0) as the extra member `certificate` when the verdict has "
                         "confidence 'proven' (engine 'exact'); details.certificate says whether one was emitted "
-                        "and why not. An independent checker (package `qcert`) verifies it without qassert.",
+                        "and why not. An independent checker (package `qcert`) verifies it without qassert. "
+                        "assert_function takes it too: a certificate exists for a proven bit-flip or phase oracle "
+                        "without ancillas (equivalence to the reference circuit of the truth table).",
         "complex_numbers": "Serialised as [re, im]. Floats rounded to 10 decimal places.",
         "cost_backends": backends,
         "circuit_formats": ["OpenQASM 2 text (include \"qelib1.inc\")",
