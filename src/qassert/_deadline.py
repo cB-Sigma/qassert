@@ -46,6 +46,7 @@ CHECKS: dict[str, tuple[str, str, str]] = {
     "equiv": ("qassert.core.equiv", "equiv", "equiv"),
     "trace": ("qassert.core.trace", "trace", "trace"),
     "cost": ("qassert.core.cost", "cost", "cost"),
+    "assert_function": ("qassert.core.function", "assert_function", "assert_function"),
 }
 _ALIASES = {
     "state": "assert_state",
@@ -53,6 +54,7 @@ _ALIASES = {
     "equivalence": "equiv",
     "trace_circuit": "trace",
     "circuit_cost": "cost",
+    "function": "assert_function",
 }
 
 #: Inputs at or below both limits run in-process even when a timeout is set.

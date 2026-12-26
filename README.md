@@ -11,7 +11,7 @@ circuits, and formal equivalence checking through
 [MQT QCEC](https://github.com/cda-tum/mqt-qcec). **It makes no AI or LLM calls.**
 The same input always gives the same JSON output.
 
-It answers four questions:
+It answers five questions:
 
 | Check | Question | CLI | MCP tool |
 |---|---|---|---|
@@ -19,8 +19,9 @@ It answers four questions:
 | equivalence | Does my rewritten / optimised / transpiled circuit still implement the same unitary (or, with measurements and feed-forward, the same instrument)? | `qassert equiv` | `check_equivalence` |
 | trace | What is the state after each gate, and where does it go wrong? | `qassert trace` | `trace_circuit` |
 | cost | How many gates and how much depth after transpiling to a hardware-like target? | `qassert cost` | `circuit_cost` |
+| function | Does this oracle, adder or comparator compute the classical function I intended, for every input, with clean ancillas and no input-dependent phase? | `qassert function` | `assert_function` |
 
-A fifth command works on Python source instead of a circuit: `qassert lint`
+Another command works on Python source instead of a circuit: `qassert lint`
 (MCP tool `qassert_lint`) finds Qiskit APIs that were removed or changed
 (`execute`, `qiskit.Aer`, `qc.cnot`, `c_if`, V1 primitives ...) without running
 the code. See [Lint](#lint-qiskit-api-drift).
@@ -173,6 +174,21 @@ qassert backends      # backend names accepted by cost
 qassert codes         # finding codes
 ```
 
+Classical functions and oracles (see [assert_function](#assert_function)):
+
+```bash
+# bit-flip oracle |x>|y> -> |x>|y XOR f(x)>, checked for every x and every y
+qassert function oracle.qasm --expr 'x == 5' --inputs 0-2 --outputs 3
+qassert function xor.qasm --truth-table '{"00": 0, "01": 1, "10": 1, "11": 0}' --inputs 0-1 --outputs 2
+qassert function oracle.qasm --truth-table tt.json --inputs 0-2 --outputs 3 --ancillas 4,5   # tt.json: [0,0,0,0,0,1,0,0]
+# phase oracle |x> -> (-1)^f(x) |x>
+qassert function grover_oracle.qasm --kind phase --expr 'x == 5' --inputs 0-2
+# in-place adder on registers a and b (b one qubit wider: it takes the carry), any width
+qassert function adder.qasm --kind permutation --expr '(a, (a + b) % 32)' --inputs a=1-4 --inputs b=5-9
+# |x>|0> -> |x>|f(x)> with leftover work qubits allowed
+qassert function square.qasm --kind compute --expr '(x * x) % 16' --inputs 0-3 --outputs 4-7 --garbage 8-11
+```
+
 In the dynamic-circuit examples, `teleport.qasm3` prepares `0.6|0> + 0.8|1>` on
 qubit 0 and teleports it to qubit 2; `protocol.qasm3` is the same program
 without the preparation line, so its input on qubit 0 is arbitrary;
@@ -278,6 +294,8 @@ error (QA904). See [Checks](#checks) for the exact rule.
 - `trace_circuit`
 - `circuit_cost`
 - `qassert_lint` (Python source or notebook text, not a circuit; see [Lint](#lint-qiskit-api-drift))
+- `assert_function` (oracles, adders, comparators: a truth table or an
+  expression, checked on every basis input)
 - `qassert_info` (conventions, finding codes, backend names)
 
 It also has a resource, `qassert://codes`.
@@ -357,7 +375,7 @@ The pytest plugin is registered automatically when qassert is installed.
 
 ```python
 from qiskit import QuantumCircuit
-from qassert.pytest_plugin import assert_state_ok, assert_equiv_ok
+from qassert.pytest_plugin import assert_state_ok, assert_equiv_ok, assert_function_ok
 
 def bell():
     qc = QuantumCircuit(2)
@@ -371,6 +389,9 @@ def test_bell_state():
 def test_optimiser_preserves_unitary():
     assert_equiv_ok(bell(), my_optimiser(bell()))
 
+def test_grover_oracle():
+    assert_function_ok(grover_oracle(), lambda x: x == 5, inputs=[0, 1, 2], kind="phase")
+
 def test_with_fixture(qassert):
     qassert.assert_cost_ok(bell(), budget={"two_qubit_gates": 1}, backend="generic-line")
     result = qassert.state(bell(), "bell")   # returns the CheckResult, no assert
@@ -381,7 +402,8 @@ their hints. They treat `inconclusive` as a failure unless you pass
 `allow_inconclusive=True`.
 
 **Time limits.** Every helper (`assert_state_ok`, `assert_equiv_ok`,
-`assert_cost_ok`, and the fixture's `state`, `equiv`, `trace`, `cost`) takes
+`assert_function_ok`, `assert_cost_ok`, and the fixture's `state`, `equiv`,
+`function`, `trace`, `cost`) takes
 `timeout=` in seconds (`None` = no limit). The default comes from the ini option
 or the command line, and is no limit if neither is set:
 
@@ -708,6 +730,102 @@ qassert.equiv(qc1, qc2, bindings={"a": 0.3, "b": "pi/4"})   # pass at these valu
 qassert.assert_state(qc1, "zero", bindings=[{"a": 0.1, "b": 0.2}, {"a": 1, "b": 2}])
 ```
 
+### assert_function
+
+`assert_function(circuit, function, *, inputs, outputs=None, kind="xor",
+ancillas=None, borrowed=None, garbage=None, bit_order="little", atol=1e-8,
+up_to_global_phase=True, method="auto", max_basis_states=None,
+apply_layout=True, engine="auto", certificate=False)`
+
+Checks that a circuit implements a classical function as an oracle. This is
+where generated circuits most often go wrong: a Grover oracle that marks the
+bit-reversed value, an adder that leaves a carry in a work qubit, a
+"Toffoli" that is only right up to phases.
+
+```python
+from qassert import assert_function
+
+assert_function(oracle, lambda x: x == 5, inputs=[0, 1, 2], outputs=[3])              # bit-flip oracle
+assert_function(oracle, "x == 5", inputs=[0, 1, 2], kind="phase")                     # phase oracle
+assert_function(adder, lambda a, b: (a, (a + b) % 32), kind="permutation",
+                inputs={"a": [1, 2, 3, 4], "b": [5, 6, 7, 8, 9]})                     # in place
+assert_function(circ, {"00": 0, "01": 1, "10": 1, "11": 0}, inputs="x", outputs="y")  # truth table, registers by name
+```
+
+| `kind` | The circuit must map | for |
+|---|---|---|
+| `"xor"` (default) | `\|x>\|y> -> \|x>\|y XOR f(x)>` | every `x` **and every `y`** |
+| `"compute"` | `\|x>\|0> -> \|x>\|f(x)>` | every `x` (the output register starts in \|0>) |
+| `"permutation"` | `\|x> -> \|f(x)>` on the input qubits | every `x` (`f` must be injective) |
+| `"phase"` | `\|x> -> (-1)^f(x) \|x>` | every `x` |
+
+- **The function** is a Python callable (one integer per input register; a
+  tuple for several result registers), a truth table (`{x: f(x)}` or a list
+  whose entry `x` is `f(x)`) or an expression string over the register names
+  (`"(a + b) % 16"`, `"x[0] ^ x[1]"`, `"popcount(x) >= 2"`; integers only,
+  evaluated by qassert's own evaluator, never by `eval`). In a table, text is
+  either exactly as many binary digits as the register has qubits (`"011"`,
+  most significant first) or a decimal number (`"3"`). `None` (JSON `null`)
+  marks a **don't-care** input, which is left out of the check. A value that
+  does not fit its register is an error, never truncated: write `% 16`.
+- **Qubits by role.** `inputs` / `outputs`: one register (`[0, 1, 2]`), several
+  (`[[0, 1], [2, 3]]`, `{"a": [0, 1], "b": [2, 3]}`) or names of the circuit's
+  registers. The first listed qubit is the least significant bit
+  (`bit_order="big"` reverses that, for all registers or per name).
+  `ancillas` start in |0> and must end in |0>; `borrowed` qubits may start in
+  any state and must be returned unchanged (the check covers every value of
+  them); `garbage` qubits start in |0> and are not checked afterwards. Every
+  qubit without a role is an ancilla.
+- **Phases count.** The pass criterion is the operator-norm distance between
+  the circuit and the oracle on the whole input subspace,
+  `min_theta ||W - e^{i theta} V|| <= atol`: the largest error over every
+  *superposition* of inputs. A circuit that is right on each basis state but
+  attaches a phase that depends on `x` (a relative-phase Toffoli that is not
+  uncomputed, a stray CZ or T) fails with QA504: inside an algorithm it is a
+  different unitary. One global phase is ignored
+  (`up_to_global_phase=False`: not even that); for a phase oracle the global
+  phase -1 is the oracle of `1 - f`, which passes with a QA508 note. With
+  `garbage` qubits no phases are compared (the garbage is entangled with the
+  input) and the summary says so.
+- **How it is checked.** Every basis input is simulated; nothing is taken on
+  trust from a subset.
+  - Circuits made of classical reversible gates (X, CX, CCX, MCX with any
+    controls, SWAP, CSWAP, any gate whose matrix is a permutation) and phase
+    gates (Z, S, T, P, CZ, CP, RZ, MCPhase, ...) are simulated **on
+    bitstrings**, all inputs at once: exact, and independent of the width. A
+    40-qubit circuit with 2 million inputs takes a few seconds
+    (`details.method: "bitstring"`, confidence `exact`).
+  - Any other circuit (H-MCX-H, a Toffoli decomposed into Clifford+T, a
+    transpiled circuit) is simulated from every basis input by an engine, up
+    to 24 active qubits and a work budget (`details.method: "statevector"`).
+    With `engine="exact"` the decision is repeated in exact arithmetic and
+    the result is `proven`.
+  - Above `max_basis_states` inputs (default 2**24; e.g. an in-place 20-bit
+    adder has 2**40) a fixed list of inputs is simulated instead: register
+    corners and boundaries, single bits, then seeded random ones. A
+    counterexample found there is a definite **fail**. Finding none is
+    **inconclusive** (QA509, confidence `heuristic`), never a pass: check a
+    smaller instance of the same construction exhaustively.
+- **Findings on a fail**, each with concrete counterexamples (input, expected,
+  observed output with its probability): QA501 wrong output, QA502 input
+  qubits changed, QA503 work qubits not returned to |0>, QA504
+  input-dependent phase, QA505 right for `y = 0` but not a XOR for other `y`,
+  QA506 right with the opposite bit order or with two registers exchanged,
+  QA507 right up to a constant (an inverted output bit, an off-by-one in the
+  result or in the input), QA508 only the global phase differs. QA505-QA507
+  are verified: each names a function for which the same circuit passes the
+  full check.
+- `certificate=`: a [proof certificate](#proof-certificates) exists for a
+  `proven` result of kind `"xor"` or `"phase"` when no qubit has to start in
+  |0> (no ancillas). It certifies the equivalence of the circuit with a
+  reference circuit that spells out the truth table (one multi-controlled X or
+  Z per input), which is what the certificate format can express;
+  `details.certificate` gives the truth table and the reason when there is
+  none.
+- Final measurements are ignored (QA103). Mid-circuit measurement, reset and
+  classical control are not allowed (QA901): an oracle has to be unitary.
+  `atol` is at most 0.5.
+
 ### Dynamic circuits
 
 A circuit is dynamic when it has a measurement that is not final, a reset of a
@@ -829,6 +947,15 @@ unsupported construct the trace stops there with QA301 (verdict `pass`,
 | QA301 | Trace stopped early at an unsupported construct |
 | QA401 | Cost budget exceeded |
 | QA402 | A T-count / T-depth budget cannot be decided: the circuit is within it but is not a Clifford+T circuit (inconclusive) |
+| QA501 | Function mismatch: a wrong output for some input (with counterexamples), or a phase oracle that marks the wrong inputs |
+| QA502 | Input (or borrowed) qubits are not preserved; a phase oracle that is not diagonal |
+| QA503 | Work qubits (ancillas) not returned to \|0> |
+| QA504 | Input-dependent phase: every basis output is right, but the circuit is not the oracle on superpositions |
+| QA505 | Bit-flip oracle right when the output register starts in \|0>, wrong for other values of it |
+| QA506 | Correct with the opposite bit order of a register, or with two registers exchanged |
+| QA507 | Correct up to a constant: inverted output bit(s), a constant added to the result, or an input off by one |
+| QA508 | Differs from the oracle only by a global phase (info on a pass) |
+| QA509 | Too many inputs: only a fixed sample was simulated and no counterexample was found (inconclusive) |
 | QA901 | Unsupported circuit feature |
 | QA902 | Too large for exact checking |
 | QA903 | Checker timed out or returned no information (including a `timeout` / `--timeout` wall-clock limit) |
@@ -1147,6 +1274,11 @@ qassert lint --list-rules
     `method="operator"`). Larger circuits go to QCEC.
   - Dynamic circuits: 24 qubits, 4096 measurement branches; instrument
     equivalence up to 16 qubits including one reference per input qubit.
+  - `assert_function` checks every basis input up to 2**24 of them: on
+    bitstrings at any width for classical reversible and phase gates, with an
+    engine up to 24 active qubits otherwise. Beyond that it simulates a fixed,
+    seeded list of inputs, which can produce a counterexample (fail) but never
+    a pass (QA509, `inconclusive`).
   - When a check is too large (QA902), exceeds a time limit (QA903) or meets a
     loop that does not terminate (QA905), the verdict is `inconclusive`.
 - **Not supported:**
