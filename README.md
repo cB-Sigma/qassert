@@ -725,7 +725,9 @@ r.verdict, r.confidence        # ("pass", "proven")
 - Angles are floats in Qiskit. One is read as pi*m/2^k only if it equals that
   value at machine precision (within 8 units in the last place: `math.pi/4`,
   `-math.pi/8`, `7*math.pi/4`). `0.3` or `pi/4 + 1e-10` make the engine decline
-  the circuit (verdict `error`, QA906, naming the angle). Every angle that was
+  the circuit (verdict `error`, QA906, naming the angle). Angles too large for
+  that precision to single out one grid point (`|theta| >= 2^21` at the default
+  `max_k = 10`) are declined the same way. Every angle that was
   read this way is listed in `details.exact.interpreted_angles`.
 - A gate is identified by its class, never by its name: a custom gate called
   `h` is expanded through its own definition, and a gate given as a float
