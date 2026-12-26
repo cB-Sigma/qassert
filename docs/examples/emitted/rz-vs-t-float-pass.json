@@ -2,7 +2,7 @@
   "qcert_version": "1.0",
   "generator": {
     "name": "qassert",
-    "version": "0.1.1"
+    "version": "0.2.0"
   },
   "angle_rule": {
     "name": "ulp8-grid20",
@@ -73,10 +73,10 @@
     "engine": {
       "name": "exact",
       "implementation": "qassert-exact",
-      "version": "0.1.1"
+      "version": "0.2.0"
     },
     "summary": "The circuits are equivalent up to a global phase (0.392699 rad).",
     "finding_codes": ["QA204"]
   },
-  "sha256": "8a5dc17ac6bd39327a23d470684ae8bf9882f748f89f5f77834ed97ac6041a2d"
+  "sha256": "b7e7600e5bcb24778260cd0287b5c05425cd6481d3a3a602df780dc26febd520"
 }

@@ -2,7 +2,7 @@
   "qcert_version": "1.0",
   "generator": {
     "name": "qassert",
-    "version": "0.1.1"
+    "version": "0.2.0"
   },
   "angle_rule": {
     "name": "ulp8-grid20",
@@ -78,10 +78,10 @@
     "engine": {
       "name": "exact",
       "implementation": "qassert-exact",
-      "version": "0.1.1"
+      "version": "0.2.0"
     },
     "summary": "The circuits are equivalent.",
     "finding_codes": []
   },
-  "sha256": "4f50cfe7e2cf862138d8d68e9302d3f85ef15eb5ee86a20aa7117f952498dfea"
+  "sha256": "106c64c128d35f0e4c7a2cd433d8efcb3382f14798f32360bdbf8cd745a1e5c2"
 }

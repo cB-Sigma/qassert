@@ -459,7 +459,7 @@ option listed under [Checks](#checks) works here. The plain functions
 ```json
 {
   "tool": "assert_state",
-  "qassert_version": "0.1.1",
+  "qassert_version": "0.2.0",
   "verdict": "fail",
   "confidence": "exact",
   "summary": "one line",
