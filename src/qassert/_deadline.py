@@ -454,6 +454,14 @@ def run_check(name: str, *args: Any, timeout: float | None = None, timeout_sourc
             rejected.details["engine"] = _no_engine("the timeout argument was rejected before the check ran")
             return rejected
         timeout = float(timeout)
+    from qassert.convert import convert_args
+
+    # Cirq / PennyLane circuits are converted here, so the size estimate and the worker see Qiskit.
+    converted, rejected = convert_args(tool, *args, *kwargs.values())
+    if rejected is not None:
+        rejected.details["engine"] = _no_engine("a Cirq / PennyLane input could not be converted to Qiskit")
+        return rejected
+    args, kwargs = converted[:len(args)], dict(zip(kwargs, converted[len(args):]))
     if timeout is None or not sys.executable or is_small(args, kwargs, max_qubits=inline_max_qubits,
                                                          max_ops=inline_max_ops):
         return _call_inline(name, args, kwargs)

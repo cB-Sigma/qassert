@@ -71,6 +71,37 @@ jobs:
       - name: Whole suite with the extras installed
         run: python -m pytest -q -ra --ignore=benchmarks
 
+  converters:
+    # Cirq and PennyLane input (qassert.convert). The base matrix runs without them, where the
+    # converter tests are skipped; this job installs both and runs the converter tests and the suite.
+    name: Cirq / PennyLane converters (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install with the converter extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,cirq,pennylane]"
+      - name: Show versions
+        run: python -m pip list | grep -i -E "qiskit|cirq|pennylane|numpy|pytest"
+      - name: Converter libraries importable (so the converter tests below are not skipped)
+        run: python -c "import cirq, pennylane, sympy"
+      - name: Converter tests
+        run: python -m pytest -q -ra tests/test_convert.py tests/test_convert_cirq.py tests/test_convert_pennylane.py
+      - name: Whole suite with the converters installed
+        run: python -m pytest -q -ra --ignore=benchmarks
+
   build:
     name: build and twine check
     runs-on: ubuntu-latest

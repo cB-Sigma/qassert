@@ -217,8 +217,12 @@ def cost(circuit, *, backend: str | None = None, optimization_level: int = 2, se
     No simulation engine is involved (the numbers are gate counts), so there is
     no ``engine`` argument; ``details.engine`` says so.
     """
+    from qassert.convert import convert_args
     from qassert.engines.session import no_engine
 
+    (circuit,), rejected = convert_args(TOOL, circuit)  # Cirq / PennyLane inputs
+    if rejected is not None:
+        return no_engine(rejected, "a Cirq / PennyLane input could not be converted to a Qiskit circuit")
     return no_engine(
         _cost(circuit, backend=backend, optimization_level=optimization_level, seed=seed, budget=budget),
         "cost counts the gates of the transpiled circuit; no simulation engine is involved",

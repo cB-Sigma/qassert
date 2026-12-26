@@ -187,21 +187,30 @@ def _load_python(path: Path, var: str | None):
     except Exception as exc:
         raise QAssertInputError(f"running {path} raised {type(exc).__name__}: {exc}") from exc
 
+    from qassert import convert
+
     def realise(name: str, obj: Any):
         if isinstance(obj, QuantumCircuit):
             return obj
+        if convert.is_foreign(obj):  # a Cirq circuit, a PennyLane tape or QNode
+            return convert.to_qiskit(obj)
         if callable(obj):
             try:
-                obj = obj()
+                obj, recorded = convert.call_recording(obj)
             except TypeError as exc:
                 raise QAssertInputError(f"{path}:{name} is callable but needs arguments: {exc}") from exc
             except Exception as exc:
                 raise QAssertInputError(f"calling {path}:{name}() raised {type(exc).__name__}: {exc}") from exc
             if isinstance(obj, QuantumCircuit):
                 return obj
+            if convert.is_foreign(obj):
+                return convert.to_qiskit(obj)
+            if recorded is not None:  # a PennyLane quantum function: the operations it queued
+                return convert.to_qiskit(recorded)
         raise QAssertInputError(
             f"{path}:{name} is not a QuantumCircuit (got {type(obj).__name__})",
-            hint="Point at a module-level QuantumCircuit or a zero-argument function returning one.",
+            hint="Point at a module-level QuantumCircuit (or cirq.Circuit, PennyLane QNode / tape) or a "
+                 "zero-argument function returning one (or a PennyLane quantum function).",
         )
 
     if var is not None:
@@ -209,11 +218,12 @@ def _load_python(path: Path, var: str | None):
             raise QAssertInputError(f"{path} defines no name {var!r}")
         return realise(var, namespace[var])
 
-    circuits = [k for k, v in namespace.items() if isinstance(v, QuantumCircuit) and not k.startswith("_")]
+    circuits = [k for k, v in namespace.items()
+                if (isinstance(v, QuantumCircuit) or convert.is_foreign(v)) and not k.startswith("_")]
     if len(circuits) == 1:
-        return namespace[circuits[0]]
+        return realise(circuits[0], namespace[circuits[0]])
     for fname in ("build", "circuit"):
-        if callable(namespace.get(fname)) and not isinstance(namespace.get(fname), QuantumCircuit):
+        if callable(namespace.get(fname)) and fname not in circuits:
             return realise(fname, namespace[fname])
     if len(circuits) > 1:
         raise QAssertInputError(
@@ -255,11 +265,15 @@ def load_circuit_source(source: Any, *, allow_files: bool = True, allow_python: 
     ``source`` may be:
 
     * a ``qiskit.QuantumCircuit`` (returned unchanged);
+    * a ``cirq.Circuit``, a PennyLane tape or a QNode without arguments (converted by
+      :func:`qassert.convert.to_qiskit`, default qubit order);
     * OpenQASM 2 or 3 text (detected by its ``OPENQASM`` header, a ``;`` or a newline);
     * a path to a ``.qasm`` / ``.qasm2`` / ``.qasm3`` file (version from its header);
     * a path to a ``.py`` file, optionally ``file.py:NAME``. Without ``NAME`` the
-      module's single module-level QuantumCircuit is used, else a zero-argument
-      ``build()`` or ``circuit()`` function. **This executes the file.**
+      module's single module-level circuit (QuantumCircuit, cirq.Circuit, PennyLane
+      tape or QNode) is used, else a zero-argument ``build()`` or ``circuit()``
+      function returning one, or a PennyLane quantum function (the operations it
+      records). **This executes the file.**
 
     Raises QAssertInputError on anything else.
     """
@@ -267,6 +281,10 @@ def load_circuit_source(source: Any, *, allow_files: bool = True, allow_python: 
 
     if isinstance(source, QuantumCircuit):
         return source, None
+    from qassert.convert import is_foreign, to_qiskit
+
+    if is_foreign(source):  # a Cirq circuit, a PennyLane tape or QNode (qassert.convert)
+        return to_qiskit(source), None
     if isinstance(source, os.PathLike):
         source = os.fspath(source)
     if not isinstance(source, str):
@@ -413,6 +431,7 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
       as Python data or JSON text -> complex numpy array of length 2**n;
     * a dict bitstring -> probability (Python or JSON text) -> ``dict[str, float]``;
     * a ``Statevector``, numpy array or QuantumCircuit -> unchanged (arrays converted);
+    * a ``cirq.Circuit`` or PennyLane tape / QNode -> QuantumCircuit (``qassert.convert``);
     * a path to a ``.json`` file holding one of the above;
     * any circuit source ``load_circuit`` accepts -> QuantumCircuit.
 
@@ -428,6 +447,9 @@ def load_target(spec: Any, num_qubits: int | None = None, *, allow_files: bool =
     """
     from qiskit import QuantumCircuit
 
+    from qassert.convert import to_qiskit
+
+    spec = to_qiskit(spec)  # a Cirq circuit or PennyLane tape / QNode becomes a QuantumCircuit
     if isinstance(spec, QuantumCircuit):
         return spec
     try:
