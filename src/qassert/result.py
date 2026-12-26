@@ -14,7 +14,9 @@ from typing import Any, Literal
 from qassert._version import __version__
 
 Verdict = Literal["pass", "fail", "inconclusive", "error"]
-Confidence = Literal["exact", "formal", "heuristic", "none"]
+#: Strongest first; "none" means nothing was decided. See qassert.engines.verdict for how an
+#: engine's guarantee maps to it ("proven" and "bounded" were added with the engine system).
+Confidence = Literal["proven", "formal", "exact", "bounded", "heuristic", "none"]
 Severity = Literal["error", "warning", "info"]
 
 CODES: dict[str, str] = {
@@ -43,6 +45,9 @@ CODES: dict[str, str] = {
     "QA903": "Checker timed out or returned no information",
     "QA904": "Invalid input",
     "QA905": "Loop did not terminate within the iteration bound",
+    "QA906": "Engine cannot handle this input",
+    "QA907": "Engines disagree",
+    "QA908": "Engine result cannot decide the check",
 }
 
 _ROUND = 10

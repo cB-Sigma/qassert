@@ -24,6 +24,8 @@ from qiskit.quantum_info import Operator
 
 #: Largest width simulated as a dense statevector.
 MAX_STATEVECTOR_QUBITS = 24
+#: Largest width for which a full dense unitary matrix is built.
+MAX_UNITARY_QUBITS = 12
 #: Gates wider than this are never turned into a dense matrix (only expanded via their definition).
 MAX_DENSE_GATE_QUBITS = 12
 #: Gates up to this width get their matrix from ``Operator`` directly.

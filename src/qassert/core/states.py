@@ -58,6 +58,9 @@ from qassert.core._sim import (
     bitstring,
     fmt,
 )
+from qassert.engines import base as _engines
+from qassert.engines import session as _session
+from qassert.engines.select import Strategy
 from qassert.result import CheckResult, Finding, input_error
 
 TOOL = "assert_state"
@@ -123,6 +126,12 @@ class _Comparison:
     trace_distance: float
     phase: float | None = None  # arg(<target|actual>), pure-state comparisons only
     phase_free_match: bool = False
+    #: The distance `match` compared with atol, when it is not `trace_distance` (strict global phase).
+    strict_distance: float | None = None
+
+    @property
+    def distance(self) -> float:
+        return self.trace_distance if self.strict_distance is None else self.strict_distance
 
 
 # --------------------------------------------------------------------------- targets
@@ -419,9 +428,10 @@ def _compare(actual: np.ndarray, target: _Target, atol: float, up_to_global_phas
     # sqrt(1 - F), computed stably as the norm of the part of `actual` orthogonal to the target
     dist = min(float(np.linalg.norm(actual - t * overlap)), 1.0)
     phase_free = dist <= atol
-    match = phase_free if up_to_global_phase else float(np.linalg.norm(actual - t)) <= atol
+    strict = None if up_to_global_phase else float(np.linalg.norm(actual - t))
+    match = phase_free if strict is None else strict <= atol
     phase = float(np.angle(overlap)) if abs(overlap) > 1e-12 else None
-    return _Comparison(match, fid, dist, phase, phase_free)
+    return _Comparison(match, fid, dist, phase, phase_free, strict)
 
 
 def _permute(actual: np.ndarray, perm: Sequence[int], k: int) -> np.ndarray:
@@ -683,6 +693,7 @@ def assert_state(
     apply_layout: bool = True,
     per_outcome: bool | None = None,
     clbits: Sequence[int] | None = None,
+    engine: str = "auto",
 ) -> CheckResult:
     """Check that ``circuit`` prepares ``target`` from |0...0>.
 
@@ -703,7 +714,44 @@ def assert_state(
     distribution of those classical bits (final measurements included) instead
     of a quantum state; on a dynamic circuit with classical bits a dict target
     without ``qubits`` means all classical bits.
+
+    ``engine`` chooses what does the simulation: ``"auto"`` (default; the
+    strongest guarantee that supports the input), an engine name such as
+    ``"statevector"`` or ``"stabilizer"`` (verdict "error" with QA906 when it
+    cannot handle the input), or ``"cross-check"`` (two independent engines
+    must agree). ``details.engine`` records what ran. See
+    :mod:`qassert.engines`.
     """
+    return _session.run(
+        TOOL,
+        engine,
+        lambda session: _assert_state(
+            circuit,
+            target,
+            atol=atol,
+            up_to_global_phase=up_to_global_phase,
+            qubits=qubits,
+            apply_layout=apply_layout,
+            per_outcome=per_outcome,
+            clbits=clbits,
+            session=session,
+        ),
+    )
+
+
+def _assert_state(
+    circuit: QuantumCircuit,
+    target: Any,
+    *,
+    atol: float,
+    up_to_global_phase: bool,
+    qubits: Sequence[int] | None,
+    apply_layout: bool,
+    per_outcome: bool | None,
+    clbits: Sequence[int] | None,
+    session: _session.Session,
+) -> CheckResult:
+    """The check behind :func:`assert_state`; ``session`` selects the engine."""
     if isinstance(atol, bool) or not isinstance(atol, numbers.Real) or not math.isfinite(atol) or atol <= 0:
         return input_error(TOOL, f"atol must be a positive finite number, got {atol!r}")
     atol = float(atol)
@@ -728,6 +776,7 @@ def assert_state(
             apply_layout=apply_layout,
             per_outcome=per_outcome,
             clbits=clbits,
+            session=session,
         )
 
     if prepared.unsupported is not None or clbits is not None:
@@ -794,8 +843,15 @@ def assert_state(
             )
         )
 
-    if total > MAX_STATEVECTOR_QUBITS:
-        return _stabilizer_check(prepared, n, target, sel, atol, up_to_global_phase, details, info, apply_layout)
+    # ---- engine: a dense statevector when one fits, else a stabilizer state
+    choice = session.select(
+        [Strategy(_engines.STATEVECTOR, (prepared,)), Strategy(_engines.STABILIZER_STATE, (prepared,))]
+    )
+    if choice is None or choice.operation == _engines.STABILIZER_STATE:
+        return _stabilizer_check(
+            prepared, n, target, sel, atol, up_to_global_phase, details, info, apply_layout,
+            engine=None if choice is None else choice.engine,
+        )
 
     try:
         tgt = _resolve_target(target, k, n, atol, apply_layout)
@@ -822,14 +878,19 @@ def assert_state(
             details=details,
         )
 
-    state = _sim.simulate(prepared)
-    if isinstance(state, Unsupported):
+    try:
+        raw = choice.engine.statevector(prepared)
+        state, error_bound = _engines.unwrap(raw)
+        if choice.guarantee == "bounded" and not isinstance(raw, _engines.Bounded):
+            error_bound = None  # an approximate engine that reports no bound cannot back a verdict
+    except _engines.EngineUnsupported:
         return dynamic()  # e.g. a composite instruction that resets or measures inside
 
     if total > n:
         # Ancillas are the high bits: the part of the state with every ancilla in |0> is state[:2**n].
         leak = float(np.sum(np.abs(state[2**n :]) ** 2))
         if math.sqrt(leak) > atol:
+            session.evidence(atol=atol, distance=math.sqrt(leak), error_bound=error_bound)
             return _ancilla_failure(state, n, total, leak, atol, k, details, info)
 
     def reduce(full: np.ndarray) -> np.ndarray:
@@ -851,6 +912,8 @@ def assert_state(
 
     actual = reduce(state)
     cmp = compare(actual)
+    # every criterion above is 1-Lipschitz in the 2-norm of the state, so the engine's bound carries over
+    session.evidence(atol=atol, distance=cmp.distance, error_bound=error_bound)
     if tgt.kind == "probabilities":
         details["compared"] = "probabilities"
     elif is_subset:
@@ -986,7 +1049,7 @@ def _ancilla_failure(
 #: Parameter-free gates that are Clifford gates exactly.
 _EXACT_CLIFFORD_GATES = frozenset(
     {"id", "x", "y", "z", "h", "s", "sdg", "sx", "sxdg", "cx", "cy", "cz", "swap", "iswap", "ecr", "dcx"}
-)
+)  # (the stabilizer engine keeps its own copy: qassert.engines.stabilizer.EXACT_CLIFFORD_GATES)
 #: Gates up to this width are compared with their Clifford as dense matrices.
 _MAX_CLIFFORD_MATRIX_QUBITS = 6
 
@@ -1064,10 +1127,12 @@ def _stabilizer_check(
     details: dict[str, Any],
     info: list[Finding],
     apply_layout: bool = True,
+    engine: Any = None,
 ) -> CheckResult:
-    """Exact check for Clifford circuits wider than the statevector limit.
+    """Exact check for Clifford circuits, used when no dense statevector fits (or on request).
 
     ``prepared`` has ``logical`` compared-from qubits followed by transpiler ancillas (if any).
+    ``engine`` provides ``stabilizer_state``; None means that no engine supports the circuit.
     """
     n = prepared.num_qubits
     k = len(sel)
@@ -1075,6 +1140,8 @@ def _stabilizer_check(
     if "layout" in details and details["layout"]["applied"]:
         metrics["num_qubits_physical"] = details["layout"]["physical_qubits"]
     details["method"] = "stabilizer"
+    #: wider than any dense simulation (the only case before engines could be chosen by hand)
+    wide = n > MAX_STATEVECTOR_QUBITS
 
     def inconclusive(message: str, hint: str | None = None) -> CheckResult:
         return CheckResult(
@@ -1088,8 +1155,16 @@ def _stabilizer_check(
         )
 
     try:
-        actual = StabilizerState(_sim.build_circuit(prepared))
-    except Exception:  # noqa: BLE001 - qiskit raises QiskitError for non-Clifford gates
+        if engine is None:
+            raise _engines.EngineUnsupported("no engine supports this circuit")
+        actual = engine.stabilizer_state(prepared)
+    except _engines.EngineUnsupported:
+        if not wide:
+            return inconclusive(
+                "No engine can simulate this circuit: it is not a Clifford circuit and no dense simulation of "
+                f"its {n} qubits is available.",
+                hint="Use engine='auto', or check a smaller instance of the same construction.",
+            )
         return inconclusive(
             f"The circuit has {n} qubits (more than {MAX_STATEVECTOR_QUBITS}) and is not a Clifford circuit, "
             "so it cannot be simulated exactly.",
@@ -1102,6 +1177,12 @@ def _stabilizer_check(
 
     def not_exactly_clifford(what: str, deviation: float | None) -> CheckResult:
         size = "" if deviation is None else f" (total deviation about {deviation:.3g}, atol is {atol:g})"
+        if not wide:
+            return inconclusive(
+                f"{what} contains gates that are only approximately Clifford{size}, so the stabilizer engine "
+                "cannot check it exactly.",
+                hint="Use exact multiples of pi/2 for rotation angles, or engine='auto' (dense simulation).",
+            )
         return inconclusive(
             f"{what} has {n} qubits (more than {MAX_STATEVECTOR_QUBITS}) and contains gates that are only "
             f"approximately Clifford{size}, so it cannot be checked exactly.",
@@ -1228,6 +1309,12 @@ def _stabilizer_check(
         target_circuit = _sim.build_circuit(tprep)
         details["target"] = "output state of the target circuit"
     else:
+        if not wide:
+            return inconclusive(
+                "The stabilizer engine can only compare stabilizer targets, not a statevector.",
+                hint="Give the target as a Clifford circuit, a named stabilizer state (zero, one, plus, minus, "
+                "bell, ghz) or a {bitstring: probability} dict, or use engine='auto' (dense simulation).",
+            )
         return inconclusive(
             f"The circuit has {n} qubits; above {MAX_STATEVECTOR_QUBITS} qubits only stabilizer targets "
             "can be compared.",
@@ -1239,6 +1326,11 @@ def _stabilizer_check(
             raise ValueError("not a stabilizer state")
         target_state = StabilizerState(target_circuit)
     except Exception:  # noqa: BLE001
+        if not wide:
+            return inconclusive(
+                "The target is not a stabilizer state, so the stabilizer engine cannot compare it.",
+                hint="Use engine='auto' (dense simulation).",
+            )
         return inconclusive(
             "The target is not a stabilizer state, so it cannot be compared exactly at this size.",
             hint=f"Check a smaller instance (<= {MAX_STATEVECTOR_QUBITS} qubits).",

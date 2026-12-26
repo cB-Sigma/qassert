@@ -352,11 +352,18 @@ option listed under [Checks](#checks) works here. The plain functions
 - **`verdict`**: `pass`, `fail`, `inconclusive` or `error`. Never treat
   `inconclusive` as a pass. It means the checker could not decide, for example
   because the circuit is too large or the check timed out.
-- **`confidence`**:
-  - `exact`: from simulation
-  - `formal`: from QCEC
+- **`confidence`**, strongest first:
+  - `proven`: exact arithmetic, no floating point (reserved; no built-in engine gives it)
+  - `formal`: from a decision procedure (QCEC)
+  - `exact`: from exact simulation in floating point
+  - `bounded`: from an approximate engine with a rigorous error bound (third-party engines)
   - `heuristic`
   - `none`
+- **`details.engine`**: which engine did the work (`name`, `version`,
+  `guarantee`, `operation`) and why it was selected (`selection`). Every check
+  takes `engine="auto"` (default), an engine name (`statevector`,
+  `stabilizer`, `qcec`, `branch`, or a plugin) or `engine="cross-check"`; see
+  [docs/engines.md](docs/engines.md).
 - **Numbers**: complex numbers are `[re, im]`, and floats are rounded to 10
   decimal places.
 
@@ -603,6 +610,9 @@ unsupported construct the trace stops there with QA301 (verdict `pass`,
 | QA903 | Checker timed out or returned no information (including a `timeout` / `--timeout` wall-clock limit) |
 | QA904 | Invalid input (could not parse circuit or target, width mismatch, etc.) |
 | QA905 | A loop did not terminate within the iteration bound |
+| QA906 | The requested engine cannot handle this input (the finding lists the engines that can), or a third-party engine failed |
+| QA907 | Engines disagree in a cross-check (a bug in qassert or in an engine; both results are attached) |
+| QA908 | The engine's result cannot decide the check (heuristic or approximate engine, or a cross-check with only one engine) |
 
 ## Cost backends
 

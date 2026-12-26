@@ -52,6 +52,8 @@ from qiskit import QuantumCircuit
 from qassert.core import _dynamic as dyn
 from qassert.core import _sim, states
 from qassert.core._sim import BIT_ORDER_NOTE, MAX_STATEVECTOR_QUBITS, SINGLE_QUBIT_GATES, CircuitInputError, fmt
+from qassert.engines.base import DYNAMIC
+from qassert.engines.select import Strategy
 from qassert.result import CheckResult, Finding, input_error
 
 TOOL = "assert_state"
@@ -230,8 +232,12 @@ def check(
     apply_layout: bool,
     per_outcome: bool | None,
     clbits: Sequence[int] | None,
+    session: Any,
 ) -> CheckResult:
-    """assert_state through the dynamic simulator. Arguments are validated by the caller where shared."""
+    """assert_state through a dynamic-circuit engine (``session`` selects it).
+
+    Arguments are validated by the caller where shared.
+    """
     m = circuit.num_clbits
     try:
         plan = dyn.plan_wires(circuit, apply_layout)
@@ -301,7 +307,8 @@ def check(
     if plan.applied:
         metrics["num_qubits_physical"] = physical
 
-    if total > MAX_STATEVECTOR_QUBITS:
+    choice = session.select([Strategy(DYNAMIC, (circuit,), num_qubits=total)])
+    if choice is None:
         message = (
             f"The dynamic circuit has {total} qubits; dynamic circuits are simulated exactly up to "
             f"{MAX_STATEVECTOR_QUBITS} qubits."
@@ -325,7 +332,7 @@ def check(
     qubit_map, perm = plan.compress(keep)
     mass_tol = max(min(dyn.LOOP_MASS_TOL, atol**3), MIN_MASS_TOL)
     try:
-        ensemble = dyn.simulate(
+        ensemble = choice.engine.simulate_dynamic(
             circuit, qubit_map=qubit_map, num_wires=total, skip=sorted(finals), mass_tol=mass_tol
         ).permuted(perm)
     except SIMULATION_ERRORS as exc:

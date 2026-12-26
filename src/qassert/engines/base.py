@@ -1,0 +1,347 @@
+"""The engine interface: what a simulation / verification back end declares and implements.
+
+An *engine* is one way of doing the numerical or formal work behind a check:
+dense statevector simulation, stabilizer simulation, an equivalence checker,
+branch enumeration of a dynamic circuit, ... The checks (``assert_state``,
+``equiv``, ``trace``) own the comparison, the tolerance and the diagnoses; they
+ask an engine for one *operation* and decide from what it returns. An engine
+never produces a verdict.
+
+This module imports nothing heavy: it can be imported without qiskit or numpy.
+"""
+
+from __future__ import annotations
+
+import math
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any, Iterator, Mapping, Sequence
+
+# --------------------------------------------------------------------------- guarantees
+
+#: The guarantee scale, strongest first.
+#:
+#: * ``proven``    - exact arithmetic, no floating point (reserved for a future exact engine);
+#: * ``formal``    - a decision procedure (e.g. QCEC "equivalent" / "not equivalent");
+#: * ``exact``     - an exact algorithm carried out in floating point, within the stated tolerance;
+#: * ``bounded``   - an approximation that comes with a rigorous, reported error bound;
+#: * ``heuristic`` - no guarantee (e.g. QCEC "probably equivalent").
+GUARANTEES: tuple[str, ...] = ("proven", "formal", "exact", "bounded", "heuristic")
+
+
+def guarantee_rank(guarantee: str) -> int:
+    """Position on the scale: 0 is the strongest. Raises ValueError for an unknown guarantee."""
+    try:
+        return GUARANTEES.index(guarantee)
+    except ValueError:
+        raise ValueError(f"unknown guarantee {guarantee!r}; expected one of {GUARANTEES}") from None
+
+
+def weakest(*guarantees: str) -> str:
+    """The weakest of the given guarantees."""
+    return max(guarantees, key=guarantee_rank)
+
+
+# --------------------------------------------------------------------------- operations
+
+#: Final statevector of a unitary circuit: ``statevector(prepared, initial=None)``.
+STATEVECTOR = "statevector"
+#: Statevector after every operation of a unitary circuit: ``trajectory(prepared)``.
+TRAJECTORY = "trajectory"
+#: Reduced density matrix of some qubits: ``reduced_density(prepared, qubits)``.
+REDUCED_DENSITY = "reduced_density"
+#: Basis-state probabilities (marginals) of some qubits: ``probabilities(prepared, qubits)``.
+PROBABILITIES = "probabilities"
+#: Full unitary matrix (operator): ``unitary(prepared)``.
+UNITARY = "unitary"
+#: A stabilizer state that answers Pauli expectations and probabilities: ``stabilizer_state(prepared)``.
+STABILIZER_STATE = "stabilizer_state"
+#: Equivalence decision for two unitary circuits: ``equivalence(a, b, atol=, timeout=)``.
+EQUIVALENCE = "equivalence"
+#: Classical-quantum output state (the instrument) of a dynamic circuit: ``simulate_dynamic(circuit, ...)``.
+DYNAMIC = "dynamic"
+
+OPERATIONS: tuple[str, ...] = (
+    STATEVECTOR,
+    TRAJECTORY,
+    REDUCED_DENSITY,
+    PROBABILITIES,
+    UNITARY,
+    STABILIZER_STATE,
+    EQUIVALENCE,
+    DYNAMIC,
+)
+
+#: Gate sets an engine can declare. The vocabulary is open (any string is accepted); these are the
+#: ones qassert itself uses.
+GATE_SETS: tuple[str, ...] = ("any", "clifford", "clifford+t")
+
+#: Names that select a mode instead of an engine; no engine may use them.
+RESERVED_NAMES: tuple[str, ...] = ("auto", "cross-check")
+
+#: Criterion names ``Engine.equivalence`` may report (the vocabulary of MQT QCEC), plus the two
+#: ways of not answering. Only ``DECISIVE_CRITERIA`` carry the engine's declared guarantee; every
+#: other criterion is ``heuristic`` whatever the engine declares.
+EQUIVALENCE_CRITERIA: tuple[str, ...] = (
+    "equivalent",
+    "equivalent_up_to_global_phase",
+    "not_equivalent",
+    "equivalent_up_to_phase",
+    "probably_equivalent",
+    "probably_not_equivalent",
+    "no_information",
+    "timeout",
+    "error",
+)
+DECISIVE_CRITERIA: frozenset[str] = frozenset({"equivalent", "equivalent_up_to_global_phase", "not_equivalent"})
+
+
+@dataclass(frozen=True)
+class Capability:
+    """One operation an engine supports, and what it promises for it.
+
+    ``guarantee`` is the strongest guarantee the engine can give for this
+    operation; a single call can only be weaker (see :class:`Bounded` and
+    :class:`EquivalenceOutcome`). ``gate_set`` is ``"any"``, ``"clifford"``,
+    ``"clifford+t"`` or another documented name. ``max_qubits`` is a hard
+    limit on the simulated width (None: no fixed limit; ``estimate`` decides).
+    """
+
+    operation: str
+    guarantee: str
+    gate_set: str = "any"
+    max_qubits: int | None = None
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        guarantee_rank(self.guarantee)
+        if not isinstance(self.operation, str) or not self.operation:
+            raise ValueError("capability operation must be a non-empty string")
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "operation": self.operation,
+            "guarantee": self.guarantee,
+            "gate_set": self.gate_set,
+            "max_qubits": self.max_qubits,
+        }
+        if self.notes:
+            out["notes"] = self.notes
+        return out
+
+
+@dataclass(frozen=True)
+class Bounded:
+    """A value computed approximately, with a rigorous bound on its error.
+
+    Engines whose guarantee for an operation is ``bounded`` must return their
+    result wrapped in this. ``error_bound`` bounds the distance between
+    ``value`` and the exact result in the natural norm of the operation:
+    2-norm for a statevector, trace norm for a density matrix, total variation
+    for probabilities, operator norm for a unitary. An exact engine returns
+    the bare value (bound 0).
+    """
+
+    value: Any
+    error_bound: float
+
+    def __post_init__(self) -> None:
+        bound = self.error_bound
+        if isinstance(bound, bool) or not isinstance(bound, (int, float)) or math.isnan(bound) or bound < 0:
+            raise ValueError(f"error_bound must be a number >= 0, got {bound!r}")
+
+
+def unwrap(value: Any) -> tuple[Any, float]:
+    """``(value, error_bound)`` of an operation result; the bound is 0.0 for a bare value."""
+    if isinstance(value, Bounded):
+        return value.value, float(value.error_bound)
+    return value, 0.0
+
+
+@dataclass(frozen=True)
+class EquivalenceOutcome:
+    """What an equivalence engine reports for one pair of circuits.
+
+    ``criterion`` is one of :data:`EQUIVALENCE_CRITERIA`. ``message`` explains a
+    ``"timeout"`` or ``"error"``.
+    """
+
+    criterion: str
+    message: str | None = None
+
+    @property
+    def decisive(self) -> bool:
+        return self.criterion in DECISIVE_CRITERIA
+
+
+class EngineUnsupported(Exception):
+    """Raised by an operation when the engine cannot handle this particular input.
+
+    ``estimate`` should already have returned None for it; this is for what can
+    only be found out while running (e.g. a composite instruction that turns
+    out not to be unitary). ``detail`` may carry an engine-specific record.
+    """
+
+    def __init__(self, reason: str, detail: Any = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.detail = detail
+
+
+class Engine(ABC):
+    """Base class of every engine.
+
+    A subclass sets ``name``, ``version``, ``implementation`` and
+    ``capabilities``, implements :meth:`estimate`, and overrides the method of
+    every operation it lists in ``capabilities``. See ``docs/engines.md`` for
+    the contract in full.
+
+    Attributes:
+        name: unique, lower-case identifier (``[a-z0-9][a-z0-9_-]*``); used as ``engine="<name>"``.
+        version: version of the code that does the work (reported in ``details.engine``).
+        implementation: name of the underlying implementation. Two engines with the
+            same ``implementation`` share code and are never paired by ``engine="cross-check"``.
+        capabilities: ``{operation: Capability}``.
+    """
+
+    name: str = ""
+    version: str = ""
+    implementation: str = ""
+    capabilities: Mapping[str, Capability] = {}
+
+    # ---- declarations
+
+    def supports(self, operation: str) -> bool:
+        return operation in self.capabilities
+
+    def guarantee(self, operation: str) -> str | None:
+        """Declared guarantee for ``operation`` (None when it is not supported)."""
+        cap = self.capabilities.get(operation)
+        return None if cap is None else cap.guarantee
+
+    @abstractmethod
+    def estimate(self, circuit: Any, operation: str, *, num_qubits: int | None = None) -> float | None:
+        """Cost of running ``operation`` on ``circuit``, or None when the engine cannot do it.
+
+        ``circuit`` is a :class:`qassert.core._sim.Prepared` (a flat list of
+        unitary operations) for every operation except ``"dynamic"``, where it is
+        the ``qiskit.QuantumCircuit`` itself. ``num_qubits`` overrides the
+        simulated width when the check simulates fewer or more wires than the
+        circuit has. The cost unit is "complex amplitude updates" (one gate on a
+        20-qubit statevector is about ``2**20``); it only has to be comparable
+        between engines. The call must be cheap, deterministic, free of side
+        effects, and must never raise for a well-formed circuit.
+
+        None is definite: the engine will not be run. A number is a promise to
+        try, not to succeed (see :class:`EngineUnsupported`).
+        """
+
+    def describe(self) -> dict[str, Any]:
+        """JSON-serialisable description (used by ``qassert.engines.available(details=True)``)."""
+        return {
+            "name": self.name,
+            "version": self.version,
+            "implementation": self.implementation,
+            "capabilities": [self.capabilities[op].to_dict() for op in sorted(self.capabilities)],
+        }
+
+    # ---- operations (override the ones listed in ``capabilities``)
+
+    def statevector(self, prepared: Any, initial: Any = None) -> Any:
+        """Final statevector (numpy array, little-endian) from |0...0> or from ``initial``."""
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{STATEVECTOR}'")
+
+    def trajectory(self, prepared: Any) -> Iterator[tuple[Any, Any]]:
+        """Yield ``(op, statevector)`` after each operation of ``prepared.ops``, in order.
+
+        The global phase of the circuit is not applied (it is not observable in a trace).
+        """
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{TRAJECTORY}'")
+
+    def reduced_density(self, prepared: Any, qubits: Sequence[int]) -> Any:
+        """Reduced density matrix of ``qubits`` (index bit ``j`` is ``qubits[j]``)."""
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{REDUCED_DENSITY}'")
+
+    def probabilities(self, prepared: Any, qubits: Sequence[int] | None = None) -> Any:
+        """Basis-state probabilities of ``qubits`` (all when None) as an array of length ``2**k``."""
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{PROBABILITIES}'")
+
+    def unitary(self, prepared: Any) -> Any:
+        """Full unitary matrix (rows are outputs), global phase included."""
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{UNITARY}'")
+
+    def stabilizer_state(self, prepared: Any) -> Any:
+        """A ``qiskit.quantum_info.StabilizerState`` (or an object with the same query methods)."""
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{STABILIZER_STATE}'")
+
+    def equivalence(
+        self, a: Any, b: Any, *, atol: float, timeout: float, tolerance_factor: float = 1.0
+    ) -> EquivalenceOutcome:
+        """Decide whether unitary circuits ``a`` and ``b`` (``QuantumCircuit``) are equivalent.
+
+        ``atol`` bounds the operator-norm distance; ``tolerance_factor`` loosens
+        it (the check re-runs with a factor > 1 to tell "different" from
+        "different by about atol"). Must return within about ``timeout`` seconds
+        and must not raise: report ``"timeout"`` / ``"error"`` instead.
+        """
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{EQUIVALENCE}'")
+
+    def simulate_dynamic(self, circuit: Any, **options: Any) -> Any:
+        """Classical-quantum output of a dynamic circuit as a ``qassert.core._dynamic.Ensemble``.
+
+        ``options`` are those of ``qassert.core._dynamic.simulate``.
+        """
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{DYNAMIC}'")
+
+
+_METHOD_OF = {
+    STATEVECTOR: "statevector",
+    TRAJECTORY: "trajectory",
+    REDUCED_DENSITY: "reduced_density",
+    PROBABILITIES: "probabilities",
+    UNITARY: "unitary",
+    STABILIZER_STATE: "stabilizer_state",
+    EQUIVALENCE: "equivalence",
+    DYNAMIC: "simulate_dynamic",
+}
+
+
+def method_name(operation: str) -> str | None:
+    """Name of the ``Engine`` method that implements ``operation`` (None for an unknown operation)."""
+    return _METHOD_OF.get(operation)
+
+
+def validate(engine: Any) -> list[str]:
+    """Problems that make ``engine`` unusable (empty list: it conforms to the interface)."""
+    import re
+
+    problems: list[str] = []
+    name = getattr(engine, "name", None)
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name or ""):
+        problems.append(f"name must match [a-z0-9][a-z0-9_-]*, got {name!r}")
+    elif name in RESERVED_NAMES:
+        problems.append(f"name {name!r} is reserved")
+    for attr in ("version", "implementation"):
+        value = getattr(engine, attr, None)
+        if not isinstance(value, str) or not value:
+            problems.append(f"{attr} must be a non-empty string, got {value!r}")
+    caps = getattr(engine, "capabilities", None)
+    if not isinstance(caps, Mapping) or not caps:
+        problems.append("capabilities must be a non-empty mapping {operation: Capability}")
+    else:
+        for operation, cap in caps.items():
+            if not isinstance(cap, Capability):
+                problems.append(f"capabilities[{operation!r}] is not a Capability")
+                continue
+            if cap.operation != operation:
+                problems.append(f"capabilities[{operation!r}] describes operation {cap.operation!r}")
+            method = method_name(operation)
+            if method is None:
+                problems.append(f"unknown operation {operation!r}; expected one of {OPERATIONS}")
+            elif not callable(getattr(engine, method, None)):
+                problems.append(f"operation {operation!r} is declared but method {method}() is missing")
+            elif getattr(type(engine), method, None) is getattr(Engine, method, None):
+                problems.append(f"operation {operation!r} is declared but method {method}() is not implemented")
+    if not callable(getattr(engine, "estimate", None)):
+        problems.append("estimate(circuit, operation, *, num_qubits=None) is missing")
+    return problems

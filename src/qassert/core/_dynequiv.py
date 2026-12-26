@@ -56,6 +56,8 @@ from qassert.core import _dynamic as dyn
 from qassert.core import _sim
 from qassert.core._dynstate import SIMULATION_ERRORS, _int_list, failure_result
 from qassert.core._sim import BIT_ORDER_NOTE, CircuitInputError, bitstring, fmt
+from qassert.engines.base import DYNAMIC
+from qassert.engines.select import Strategy
 from qassert.result import CheckResult, Finding, input_error
 
 TOOL = "equiv"
@@ -147,8 +149,9 @@ def check(
     input_qubits: Sequence[int] | None,
     output_qubits: Sequence[int] | None,
     output_clbits: Sequence[int] | None,
+    session: Any,
 ) -> CheckResult:
-    """Instrument comparison of ``a`` and ``b`` (see the module docstring)."""
+    """Instrument comparison of ``a`` and ``b`` (see the module docstring); ``session`` selects the engine."""
     if method == "qcec":
         return input_error(
             TOOL,
@@ -218,7 +221,10 @@ def check(
     out_w = [index[q] for q in outs if q in index]
     num_keep = len(keep)
     total = num_keep + len(in_w)
-    if total > MAX_INSTRUMENT_WIRES:
+    choice = None
+    if total <= MAX_INSTRUMENT_WIRES:
+        choice = session.select([Strategy(DYNAMIC, (a, b), num_qubits=total)])
+    if choice is None:
         message = (
             f"Comparing these circuits as instruments needs {num_keep} qubit(s) plus {len(in_w)} reference "
             f"qubit(s); the limit is {MAX_INSTRUMENT_WIRES} in total."
@@ -248,7 +254,7 @@ def check(
     for label, circuit, plan in (("a", a, plans[0]), ("b", b, plans[1])):
         qubit_map, perm = plan.compress(keep)
         try:
-            ensemble = dyn.simulate(
+            ensemble = choice.engine.simulate_dynamic(
                 circuit, qubit_map=qubit_map, num_wires=total, initial=initial, mass_tol=mass_tol
             ).permuted(perm + list(range(num_keep, total)))
         except SIMULATION_ERRORS as exc:

@@ -16,11 +16,21 @@ src/qassert/
     states.py        assert_state()
     trace.py         trace()
     equiv.py         equiv()
-    _sim.py          shared exact simulation of unitary circuits, layouts
-    _dynamic.py      exact simulation of dynamic circuits (branch enumeration, density fallback)
+    _sim.py          circuit preparation, layouts, the dense kernel (used by the statevector engine)
+    _dynamic.py      exact simulation of dynamic circuits (used by the branch engine)
     _dynstate.py     assert_state for dynamic circuits and classical distributions
     _dynequiv.py     equiv for dynamic circuits (quantum instruments)
     cost.py          cost()
+  engines/           pluggable simulation / verification engines (see "Engines")
+    base.py          Engine, Capability, guarantee scale, operations
+    verdict.py       decide(): the verdict rule
+    select.py        Strategy, candidates, auto / forced / cross-check selection
+    session.py       run(): select, apply the verdict rule, record details.engine, cross-check
+    registry.py      register / get / available, entry-point discovery
+    statevector.py   built-in: dense statevector and operator
+    stabilizer.py    built-in: Clifford circuits of any width
+    qcec.py          built-in: MQT QCEC equivalence checking
+    branch.py        built-in: dynamic circuits (branch enumeration, density fallback)
   _deadline.py       run_check(): any core check under a wall-clock limit
   io.py              load_circuit(), load_target(), load_target_for()
   cli.py             `qassert` command
@@ -48,7 +58,10 @@ slightly below the wall-clock limit. The plain core functions have no limit.
 Inputs are pickled; a circuit that cannot be pickled is sent as OpenQASM 3,
 unless that would change it (a layout, or qubits / classical bits outside
 registers, which the exporter declares first and so renumbers): then the check
-runs in-process and `details.timeout_enforced` is false.
+runs in-process and `details.timeout_enforced` is false. `engine=` is a keyword
+like any other and reaches the worker; engines registered at run time
+(`qassert.engines.register`) are pickled into the job, and if one cannot be
+pickled the check runs in-process (same `details.timeout_enforced` note).
 
 ## Core function contracts
 
@@ -56,7 +69,7 @@ All return `CheckResult` (see `result.py`). None raise on a failed check; they
 raise only for programming errors. Bad user input becomes `verdict="error"` with a
 `QA9xx` finding.
 
-### assert_state(circuit, target, *, atol=1e-6, up_to_global_phase=True, qubits=None, apply_layout=True, per_outcome=None, clbits=None) -> CheckResult
+### assert_state(circuit, target, *, atol=1e-6, up_to_global_phase=True, qubits=None, apply_layout=True, per_outcome=None, clbits=None, engine="auto") -> CheckResult
 - `circuit`: QuantumCircuit. Final measurements and barriers are stripped before
   simulation (record a QA103 info finding if measurements were stripped). Circuits
   with mid-circuit measurement, reset or classical control are *dynamic* and
@@ -221,7 +234,7 @@ norm of the vector is the branch probability.
 - The classical outcome of a run is the value of its classical bits; variables
   are internal.
 
-### trace(circuit, *, max_qubits=16, top_k=4, apply_layout=True, max_branches=8) -> CheckResult
+### trace(circuit, *, max_qubits=16, top_k=4, apply_layout=True, max_branches=8, engine="auto") -> CheckResult
 Step through the circuit instruction by instruction (ignoring barriers). For each
 step, a record in `details.steps`:
 `{index, gate, qubits, params, top_states: [{basis, amplitude:[re,im], prob}],
@@ -251,7 +264,7 @@ Final measurements are ignored (QA103). Above max_qubits: "inconclusive" QA902.
   not terminate (QA905) or a branch limit (QA902) gives "inconclusive" with the
   steps traced so far.
 
-### equiv(a, b, *, up_to_global_phase=True, method="auto", timeout=30.0, atol=1e-8, compare="auto", input_qubits=None, output_qubits=None, output_clbits=None) -> CheckResult
+### equiv(a, b, *, up_to_global_phase=True, method="auto", timeout=30.0, atol=1e-8, compare="auto", input_qubits=None, output_qubits=None, output_clbits=None, engine="auto") -> CheckResult
 - Check whether two circuits implement the same unitary, or the same measured
   circuit. Dynamic circuits, and any call that passes `input_qubits`,
   `output_qubits` or `output_clbits`, are compared as quantum instruments (see
@@ -403,10 +416,292 @@ generic target from `qiskit.providers.fake_provider.GenericBackendV2` with a sta
 basis and coupling map. Always verdict "pass" unless input error. Optional
 `budget={"two_qubit_gates": int, "depth": int}`: fail with QA401 if exceeded.
 
+## Engines
+
+Every numerical or formal computation behind `assert_state`, `equiv` and
+`trace` is done by an *engine*. A check owns the comparison, the tolerance and
+the diagnoses; it asks an engine for one *operation* and decides from what
+comes back. An engine never produces a verdict. `cost` involves no engine.
+
+### Interface (`qassert.engines.base`)
+
+```python
+class Engine(ABC):
+    name: str                 # [a-z0-9][a-z0-9_-]*, not "auto" / "cross-check"
+    version: str              # version of the code that does the work
+    implementation: str       # engines with the same value share code (never cross-checked against each other)
+    capabilities: Mapping[str, Capability]          # {operation: Capability}
+
+    def estimate(self, circuit, operation, *, num_qubits=None) -> float | None
+    def supports(self, operation) -> bool
+    def guarantee(self, operation) -> str | None
+    def describe(self) -> dict
+
+    # one method per operation; implement those listed in `capabilities`
+    def statevector(self, prepared, initial=None) -> ndarray
+    def trajectory(self, prepared) -> Iterator[tuple[Op, ndarray]]
+    def reduced_density(self, prepared, qubits) -> ndarray
+    def probabilities(self, prepared, qubits=None) -> ndarray
+    def unitary(self, prepared) -> ndarray
+    def stabilizer_state(self, prepared) -> StabilizerState
+    def equivalence(self, a, b, *, atol, timeout, tolerance_factor=1.0) -> EquivalenceOutcome
+    def simulate_dynamic(self, circuit, **options) -> Ensemble
+
+@dataclass(frozen=True)
+class Capability:
+    operation: str            # one of OPERATIONS
+    guarantee: str            # strongest guarantee the engine can give for it
+    gate_set: str = "any"     # "any" | "clifford" | "clifford+t" | other documented name
+    max_qubits: int | None = None
+    notes: str = ""
+```
+
+- **Operations** (`OPERATIONS`): `statevector` (final state of a unitary
+  circuit), `trajectory` (state after every operation; used by `trace`),
+  `reduced_density`, `probabilities` (marginals), `unitary` (operator),
+  `stabilizer_state`, `equivalence` (decision for two unitary circuits),
+  `dynamic` (classical-quantum output state, i.e. the instrument, of a dynamic
+  circuit).
+- **Inputs.** Static operations receive a `core._sim.Prepared`: the circuit
+  with final measurements stripped, layout undone and idle qubits removed, as a
+  flat list `ops` of `Op(index, operation, qubits)` on `num_qubits` wires plus
+  `global_phase` (`_sim.build_circuit(prepared)` gives a `QuantumCircuit`).
+  `equivalence` receives two `QuantumCircuit`s built that way; `dynamic`
+  receives the original `QuantumCircuit` and the options of
+  `core._dynamic.simulate` (`qubit_map`, `num_wires`, `initial`, `skip`,
+  `mass_tol`, `observer`, ...).
+- **`estimate(circuit, operation, *, num_qubits=None)`** returns a cost in
+  "complex amplitude updates" (a gate on an n-qubit statevector is `2**n`), or
+  None when the engine cannot run that operation on that circuit (wrong gate
+  set, too wide, not offered). None is definite. A number is a promise to try:
+  an operation may still raise `EngineUnsupported` for what only shows while
+  running, and the check then falls back as it did before engines existed
+  (e.g. a composite instruction hiding a reset sends `assert_state` to the
+  dynamic path). `estimate` must be cheap, deterministic and must not raise.
+- **Approximate results.** An engine whose guarantee is `bounded` returns
+  `Bounded(value, error_bound)`: a rigorous bound on the distance to the exact
+  result in the operation's natural norm (2-norm of a statevector, trace norm
+  of a density matrix, total variation of probabilities, operator norm of a
+  unitary). A bare value from an exact engine means bound 0; from a `bounded`
+  engine it means "no bound", which the verdict rule answers with inconclusive.
+- **Equivalence answers.** `EquivalenceOutcome(criterion, message)`, criterion
+  in QCEC's vocabulary: `equivalent`, `equivalent_up_to_global_phase`,
+  `not_equivalent` (decisive: they carry the engine's declared guarantee), and
+  `equivalent_up_to_phase`, `probably_equivalent`, `probably_not_equivalent`,
+  `no_information`, `timeout`, `error` (always `heuristic`).
+
+Built-in engines:
+
+| name | implementation | operations | gate set | limit | guarantee |
+|---|---|---|---|---|---|
+| `statevector` | `qassert-dense` | statevector, trajectory, reduced_density, probabilities | any | 24 qubits | exact |
+| | | unitary | any | 12 qubits | exact |
+| `stabilizer` | `qiskit-stabilizer` | stabilizer_state | clifford | none | exact |
+| `qcec` | `mqt-qcec` | equivalence | any | none | formal (decisive answers), heuristic (the rest) |
+| `branch` | `qassert-dense` | dynamic | any | 24 simulated qubits | exact (reports `Ensemble.slack`) |
+
+`statevector` and `branch` share the dense kernel (`core._sim`), so they are
+not independent of each other.
+
+### Guarantee scale and confidence
+
+Ordered, strongest first:
+
+| guarantee | meaning | `confidence` of a pass / fail it backs |
+|---|---|---|
+| `proven` | exact arithmetic, no floating point (reserved: no built-in engine) | `proven` |
+| `formal` | a decision procedure (QCEC equivalent / not equivalent) | `formal` |
+| `exact` | an exact algorithm in floating point, within the stated tolerance | `exact` |
+| `bounded` | an approximation with a rigorous, reported error bound | `bounded` |
+| `heuristic` | no guarantee (QCEC "probably ...") | never backs a pass or fail |
+
+The mapping is the identity on names. Precisely, for a result with verdict
+pass or fail: `confidence = weaker(claim, guarantee)`, where `guarantee` is the
+guarantee of the engine result the verdict rests on and `claim` is what the
+check itself states (default `exact`: checks compare in floating point, so a
+`proven` or `formal` object compared densely is `exact`; the QCEC path claims
+`formal`). For inconclusive and error results the confidence is the check's
+own (`none`, or `heuristic` / `formal` where the check knows something), capped
+at the guarantee. `Confidence` gained `"proven"` and `"bounded"`; `exact`,
+`formal`, `heuristic` and `none` keep their meaning.
+
+The guarantee a verdict rests on is normally the selected engine's declared
+guarantee for the operation. A check overrides it with `Session.back(...)` in
+three places, all in `equiv`: a QCEC answer that is not decisive (`heuristic`);
+a fail decided by exact simulation of probe inputs, or a pass decided by the
+dense comparison, after QCEC (`exact`, `details.engine.backed_by` says so); a
+measurement-map mismatch, which no engine is involved in (`exact`).
+
+### Verdict rule (`qassert.engines.verdict.decide`)
+
+One function, applied by `engines.session.finalize` to every result of
+`assert_state`, `equiv` and `trace` after the check has run. Checks and engines
+cannot bypass it.
+
+`decide(verdict, claimed, guarantee, *, atol=None, distance=None, error_bound=None) -> Decision(verdict, confidence, reason)`
+
+| guarantee | check says pass | check says fail |
+|---|---|---|
+| proven / formal / exact | pass | fail |
+| bounded | pass iff `distance + error_bound <= atol`, else inconclusive | fail iff `distance - error_bound > atol`, else inconclusive |
+| heuristic | inconclusive (`confidence` heuristic) | inconclusive (`confidence` heuristic) |
+| none (no engine result) | error | error |
+
+- `distance` is the measured distance the check compared with `atol`,
+  `error_bound` the engine's bound in the same norm (`Session.evidence`). If any
+  of the three numbers is missing for a bounded result: inconclusive.
+- inconclusive and error are never changed.
+- A changed verdict gets a QA908 finding in front (with the numbers) and the
+  check's own summary is kept in the new summary.
+- "No engine result" turning a pass/fail into an error is a guard against a
+  check that forgets to select an engine: it cannot happen through the public
+  API (the test-suite exercises every path).
+
+`assert_state` (dense path) reports evidence: every criterion it uses (trace
+distance, strict 2-norm distance, total variation, reduced-state trace
+distance, ancilla leakage) is 1-Lipschitz in the 2-norm of the state, so a
+statevector bound carries over unchanged. The other paths report none; a
+bounded engine used there yields inconclusive until evidence is added.
+
+### Selection (`qassert.engines.select`, `Session.select`)
+
+A check describes what it could use as an ordered list of *strategies*, most
+informative first; a strategy is one operation on one or more circuits:
+
+| check | strategies, in order |
+|---|---|
+| `assert_state`, unitary circuit | `statevector`; `stabilizer_state` |
+| `assert_state`, dynamic circuit or `clbits=` | `dynamic` |
+| `equiv`, unitary circuits | `unitary` (`auto`: only up to 10 qubits; `method="qcec"` omits it); `equivalence` (`method="operator"` omits it) |
+| `equiv`, instruments | `dynamic` |
+| `trace` | `trajectory`, or `dynamic` for a dynamic circuit |
+
+Every registered engine that declares a strategy's operation is asked for
+`estimate` (summed over the strategy's circuits). A cost makes it a
+*candidate*; None, an exception, a non-number or a cost above the budget
+(`select.AUTO_BUDGET`, default None: no limit beyond the engines' own) is a
+*rejection* with a reason.
+
+- **`engine="auto"`**: the first strategy that has a candidate; within it the
+  strongest guarantee; ties by lowest cost; then a built-in engine before any
+  other; then by engine name. Later
+  strategies are not evaluated. No candidate at all: the check reports
+  inconclusive (QA902) exactly as before engines existed, with
+  `details.engine.name` null and the rejections listed.
+
+  The strategy order comes first, before the guarantee, deliberately: the
+  dense strategies are the ones that carry the diagnoses (fidelity, QA102-106,
+  counterexamples, QA202/203), and it keeps every verdict and JSON field what
+  it was (dense statevector up to 24 qubits, stabilizer above; dense operators
+  up to 10 qubits, QCEC above). Ordering by guarantee alone would send every
+  small `equiv` to QCEC (formal > exact) and lose the diagnoses.
+- **`engine="<name>"`**: the first strategy the named engine is a candidate
+  for (the `auto`-only width limit does not apply). If there is none: verdict
+  "error", QA906, with the engine's reason and `data.engines_that_can`. An
+  unknown name is QA904. `method=` of `equiv` still restricts the strategies,
+  so `method="operator", engine="qcec"` is QA906.
+- **`engine="cross-check"`**: see below.
+
+`details.engine`:
+
+```json
+{"name": "statevector", "version": "0.1.0", "guarantee": "exact", "operation": "statevector",
+ "selection": {"mode": "auto", "requested": "auto",
+               "reason": "'statevector' runs 'statevector' with guarantee 'exact'; no other engine supports this input that way",
+               "candidates": [{"name": "statevector", "operation": "statevector", "guarantee": "exact", "cost": 32.0}],
+               "rejected": [{"name": "...", "operation": "...", "reason": "..."}]}}
+```
+
+`name` / `version` / `operation` are null when no engine ran (input error,
+nothing supports the input, `cost`, a timeout); `selection.mode` is then
+`auto`, `forced`, `cross-check` or `none`. `guarantee` is the guarantee the
+verdict rests on; `backed_by` is present when that is not the engine's own
+declared one; `error_bound` when a bounded engine reported one;
+`cross_check` in cross-check mode. Everything in it is deterministic.
+
+### Cross-check
+
+`engine="cross-check"` first runs the check as `auto` would, but evaluates all
+strategies. The candidates are pooled (one per engine) and ordered by
+guarantee, then strategy, cost, built-in first and name. The pair is the first of the pool
+and the next one that is *independent* of it: a different `implementation`.
+Both are run (the `auto` run is reused when its engine is one of the two).
+
+| the two verdicts | result |
+|---|---|
+| pass, pass | pass (the result of the engine `auto` would use, plus the record) |
+| fail, fail | fail (likewise) |
+| pass, fail | **error**, QA907, both results in `findings[0].data.results` |
+| equal, both inconclusive or both error | that result |
+| anything else (one engine did not decide) | inconclusive, QA908 |
+| only one independent engine supports the input | inconclusive, QA908, with that engine's own verdict in the message |
+| rejected before any engine ran | the error as usual |
+
+`details.engine.cross_check = {engines: [{name, version, guarantee, operation,
+verdict, confidence, summary}, ...], agree, status}` with `status` one of
+`run`, `disagreement`, `incomplete`, `single_engine`, `not_run`.
+
+With the built-in engines the pairs are: `statevector` + `stabilizer`
+(`assert_state` on a Clifford circuit of at most 24 qubits with a stabilizer
+or probability target) and `statevector` + `qcec` (`equiv` up to 12 qubits).
+Dynamic circuits and `trace` have a single engine. Caveat: the QCEC method's
+exact post-checks (probe inputs; the dense decision up to 12 qubits when QCEC
+says "not equivalent") use the built-in dense kernel whatever engine was
+selected, so in an `equiv` cross-check the QCEC side is independent for its
+"equivalent" answers and only partly for its fails.
+
+### Registry and plugins (`qassert.engines.registry`)
+
+`register(engine, *, replace=False)`, `unregister(name)`, `get(name)`,
+`available(details=False)`, `names()`, `refresh()`.
+
+- Built-ins are known by name at import and instantiated on first use;
+  importing `qassert.engines` imports neither qiskit nor numpy nor mqt.
+- Third-party engines: entry-point group `qassert.engines`, read once, lazily
+  (first `available()` / `get()` of a non-built-in / engine selection). An
+  entry point resolves to an `Engine` instance, an `Engine` subclass or a
+  zero-argument factory. A plugin that fails to import, raises, exits, does
+  not pass `base.validate`, or uses a name that is taken, is skipped and listed
+  by `available(details=True)` as `{name, source, status: "error", error}`.
+  It never affects a check. `QASSERT_ENGINE_PLUGINS=0` disables discovery.
+- Built-in names and `auto` / `cross-check` cannot be registered or replaced.
+- Third-party engines run behind a proxy: an exception in an operation (other
+  than `EngineUnsupported`), or a statevector / unitary of the wrong shape or
+  with non-finite entries, becomes verdict "error" with QA906. Exceptions of
+  built-in engines propagate as before (programming errors).
+- An installed plugin takes part in `auto` like any engine: one that declares
+  a stronger guarantee, or the same guarantee at lower cost, is selected. Its
+  guarantee is its author's promise (see the plugin contract).
+
+### Plugin contract
+
+A third-party engine must:
+
+1. subclass `Engine`, set `name`, `version`, `implementation`, `capabilities`,
+   and implement `estimate` and the method of every declared operation
+   (`base.validate(engine) == []`);
+2. declare for each operation a guarantee it can actually back: `exact` only
+   for an exact algorithm whose floating-point error is far below any `atol` a
+   user would pass; `bounded` when the result is approximate, returning
+   `Bounded(value, error_bound)` with a rigorous bound; `formal` only for a
+   decision procedure; `proven` only for exact arithmetic; `heuristic`
+   otherwise;
+3. follow Qiskit conventions: little-endian statevectors, gate matrix bit `j`
+   on `qubits[j]`, global phase included in `statevector` / `unitary`;
+4. be deterministic (fixed seeds, no dependence on thread timing) and free of
+   side effects; `estimate` cheap and never raising;
+5. return None from `estimate`, or raise `EngineUnsupported`, for inputs it
+   cannot handle; never return a guess;
+6. for `equivalence`: return within about `timeout`, never raise, and report
+   anything short of a decision as a non-decisive criterion;
+7. use a distinct `implementation` only if it shares no simulation code with
+   another engine of a different `implementation`.
+
 ## Determinism
 
 Simulation is exact (statevector, operator, branch enumeration over measurement
-outcomes) or formally checked (QCEC). No sampling: measurements are never drawn
+outcomes) or formally checked (QCEC). Engine selection is deterministic (fixed
+strategy order, guarantee, cost, built-in first, name) and recorded in `details.engine`. No sampling: measurements are never drawn
 at random, every outcome is followed; the probe inputs `equiv` simulates after QCEC are a fixed, seeded list
 and each is simulated exactly. `seed` fixes transpiler randomness in `cost`. Same
 input, same JSON output (one caveat: QCEC runs its checkers in parallel, so the
@@ -415,9 +710,10 @@ informational `details.qcec_outcome` can vary for differences near its tolerance
 ## JSON result shape
 
 See `result.py`. Every result has: `tool`, `qassert_version`, `verdict`
-(pass|fail|inconclusive|error), `confidence` (exact|formal|heuristic|none),
+(pass|fail|inconclusive|error), `confidence`
+(proven|formal|exact|bounded|heuristic|none; see "Engines"),
 `summary` (one line), `metrics` (dict of numbers), `findings` (list), `details`
-(tool-specific, JSON-serialisable). Complex numbers are `[re, im]`. Floats rounded
+(tool-specific, JSON-serialisable; always contains `engine`). Complex numbers are `[re, im]`. Floats rounded
 to 10 decimal places.
 
 ## Finding codes
@@ -449,3 +745,6 @@ to 10 decimal places.
 | QA903 | Checker timed out or returned no information |
 | QA904 | Invalid input (could not parse circuit or target, width mismatch, etc.) |
 | QA905 | A while_loop was still running with non-negligible probability at the iteration bound |
+| QA906 | Engine cannot handle this input: a forced engine does not support it (data lists the engines that can), or a third-party engine raised / returned nonsense |
+| QA907 | Engines disagree: a cross-check got "pass" from one engine and "fail" from the other (both results in data); a bug in qassert or an engine |
+| QA908 | Engine result cannot decide the check: the verdict rule turned a pass/fail into "inconclusive" (heuristic result, insufficient error bound), or a cross-check could not be completed |

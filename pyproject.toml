@@ -54,11 +54,23 @@ qassert-mcp = "qassert.mcp_server:main"
 [project.entry-points.pytest11]
 qassert = "qassert.pytest_plugin"
 
+# Simulation / verification engines. Third-party packages add their own under this group in
+# their own pyproject (see docs/engines.md):
+#   [project.entry-points."qassert.engines"]
+#   myengine = "my_package.engine:MyEngine"
+# The built-in engines are listed for discoverability; qassert loads them directly (they work
+# without installed metadata) and a plugin can never replace them.
+[project.entry-points."qassert.engines"]
+statevector = "qassert.engines.statevector:StatevectorEngine"
+stabilizer = "qassert.engines.stabilizer:StabilizerEngine"
+qcec = "qassert.engines.qcec:QcecEngine"
+branch = "qassert.engines.branch:BranchEngine"
+
 [tool.hatch.version]
 path = "src/qassert/_version.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/qassert", "tests", "README.md", "LICENSE", "DESIGN.md", "pyproject.toml"]
+include = ["src/qassert", "tests", "docs", "README.md", "LICENSE", "DESIGN.md", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
