@@ -1080,6 +1080,11 @@ def equiv(
     ``details.certificate`` says whether it was emitted and, if not, why.
     """
     from qassert import certificate as _certificate
+    from qassert.convert import convert_args
+
+    (a, b), rejected = convert_args(TOOL, a, b)  # Cirq / PennyLane inputs, before parameters
+    if rejected is not None:
+        return _session.no_engine(rejected, "a Cirq / PennyLane input could not be converted to a Qiskit circuit")
 
     if bindings is not None or any(getattr(c, "parameters", None) for c in (a, b)):
         from qassert.core import _params
@@ -1110,11 +1115,6 @@ def equiv(
         request = _certificate.parse_request(certificate)
     except ValueError as exc:
         return _session.no_engine(input_error(TOOL, str(exc)), "the certificate argument was rejected")
-    from qassert.convert import convert_args
-
-    (a, b), rejected = convert_args(TOOL, a, b)  # Cirq / PennyLane inputs
-    if rejected is not None:
-        return _session.no_engine(rejected, "a Cirq / PennyLane input could not be converted to a Qiskit circuit")
     collector = None if request is None else _certificate.Collector(request)
     result = _session.run(
         TOOL,

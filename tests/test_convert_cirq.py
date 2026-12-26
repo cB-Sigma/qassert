@@ -424,3 +424,48 @@ def test_pytest_helpers_accept_cirq():
     bell = cirq.Circuit(cirq.H(a), cirq.CNOT(a, b))
     assert_state_ok(bell, "bell")
     assert_equiv_ok(bell, bell)
+
+
+# ------------------------------------------------------------ with parameterised circuits / bindings
+
+def _bell_with_param():
+    from qiskit.circuit import Parameter
+
+    t = Parameter("t")
+    qc = QuantumCircuit(2)
+    qc.h(0)
+    qc.cx(0, 1)
+    qc.rz(t, 0)
+    qc.rz(-t, 0)
+    return qc
+
+
+@pytest.mark.bundled_engines
+def test_cirq_circuit_against_parameterised_qiskit_circuit():
+    """A Cirq circuit is converted before the all-parameter-values path looks at it."""
+    bell = cirq.Circuit([cirq.H(Q[0]), cirq.CNOT(Q[0], Q[1])])
+    for a, b in ((bell, _bell_with_param()), (_bell_with_param(), bell)):
+        result = qassert.equiv(a, b)
+        assert (result.verdict, result.confidence) == ("pass", "proven"), result.findings
+    result = qassert.equiv(bell, _bell_with_param(), bindings=[{"t": 0.2}, {"t": 1.0}])
+    assert result.verdict == "pass", result.findings
+    wrong = cirq.Circuit([cirq.H(Q[0]), cirq.CNOT(Q[0], Q[1]), cirq.X(Q[0])])
+    assert qassert.equiv(wrong, _bell_with_param()).verdict == "fail"
+
+
+def test_cirq_target_circuit_with_bindings():
+    bell = cirq.Circuit([cirq.H(Q[0]), cirq.CNOT(Q[0], Q[1])])
+    result = qassert.assert_state(_bell_with_param(), bell, bindings={"t": 0.3})
+    assert result.verdict == "pass", result.findings
+
+
+@pytest.mark.parametrize("check", ["equiv", "assert_state", "trace", "cost"])
+def test_unresolved_sympy_with_bindings_is_a_conversion_error(check):
+    """bindings do not resolve sympy symbols: every check reports the conversion refusal (QA901)."""
+    circuit = cirq.Circuit([cirq.rx(sympy.Symbol("t"))(Q[0])])
+    args = {"equiv": (circuit, circuit), "assert_state": (circuit, np.array([1, 0])),
+            "trace": (circuit,), "cost": (circuit,)}[check]
+    result = getattr(qassert, check)(*args, bindings={"t": 0.1})
+    assert result.verdict == "error"
+    assert [f.code for f in result.findings] == ["QA901"]
+    assert "unresolved parameters: t" in result.findings[0].message
