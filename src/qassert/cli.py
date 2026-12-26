@@ -92,7 +92,9 @@ def _call(tool: str, fn: Callable[[], CheckResult]) -> CheckResult:
     try:
         return fn()
     except QAssertInputError as exc:
-        return input_error(tool, exc.message, hint=exc.hint)
+        from qassert.convert import error_result
+
+        return error_result(tool, exc)  # QA904, or the code of a Cirq / PennyLane conversion error
     except ImportError as exc:
         return CheckResult(tool, "error", f"qassert component unavailable: {exc}", confidence="none")
     except Exception as exc:  # never crash without a JSON document

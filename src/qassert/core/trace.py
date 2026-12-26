@@ -149,6 +149,11 @@ def trace(
     unitary circuits, ``"branch"`` for dynamic ones; "error" with QA906 when it
     cannot handle the circuit) or ``"cross-check"``. See :mod:`qassert.engines`.
     """
+    from qassert.convert import convert_args
+
+    (circuit,), rejected = convert_args(TOOL, circuit)  # Cirq / PennyLane inputs
+    if rejected is not None:
+        return _session.no_engine(rejected, "a Cirq / PennyLane input could not be converted to a Qiskit circuit")
     return _session.run(
         TOOL,
         engine,

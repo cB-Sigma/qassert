@@ -63,9 +63,9 @@ def _load_circuit(obj: Any):
 
 
 def _input_error(tool: str, exc):
-    from qassert.result import input_error
+    from qassert.convert import error_result
 
-    return input_error(tool, exc.message, hint=exc.hint)
+    return error_result(tool, exc)  # QA904, or the code of a Cirq / PennyLane conversion error
 
 
 # ------------------------------------------------------------------ time limits

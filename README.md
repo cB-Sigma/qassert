@@ -35,6 +35,8 @@ followed exactly; nothing is sampled. See [Dynamic circuits](#dynamic-circuits).
 pip install qassert            # library, CLI, pytest plugin
 pip install "qassert[mcp]"     # plus the MCP server
 pip install "qassert[aer]"     # plus Qiskit Aer as an engine (see Engines)
+pip install "qassert[cirq]"    # accept cirq.Circuit input (see Cirq and PennyLane input)
+pip install "qassert[pennylane]"  # accept PennyLane tapes, QNodes and quantum functions
 ```
 
 Requires Python >= 3.11.5 (tested on 3.11–3.13, Linux and macOS), Qiskit 2.x,
@@ -60,9 +62,75 @@ Every front end (CLI, MCP, pytest helpers) accepts circuits as:
   `register == integer`, or gates outside `stdgates.inc` such as `sxdg`): those
   come back as an input error (QA904).
 - On the CLI and in pytest also a `QuantumCircuit`, or a Python file (see below).
+- In Python (and in `.py` files) also a `cirq.Circuit` or a PennyLane tape / QNode,
+  converted exactly to Qiskit; see [Cirq and PennyLane input](#cirq-and-pennylane-input).
 
 When file access is disabled (always, in the MCP server), only `qelib1.inc` and
 `stdgates.inc` may be included, so program text cannot make qassert read files.
+
+### Cirq and PennyLane input
+
+With the `cirq` / `pennylane` extras installed, every check (`assert_state`,
+`equiv`, `trace`, `cost`, a circuit `target`, `run_check`, the pytest helpers,
+`qassert.io.load_circuit`) accepts a `cirq.Circuit`, a PennyLane
+`QuantumScript` / tape, or a QNode that takes no arguments, and converts it with
+`qassert.convert`. Call the converters yourself to choose the qubit order or to
+pass arguments:
+
+```python
+from qassert.convert import from_cirq, from_pennylane
+
+qc = from_cirq(circuit)                                   # qiskit qubit i = i-th sorted Cirq qubit
+qc = from_cirq(circuit, qubit_order=[q2, q0, q1])        # explicit order (may list idle qubits)
+qc = from_pennylane(qnode, args=(0.3,))                   # QNode / tape / quantum function
+qc = from_pennylane(qfunc, wires=["a", "b"], big_endian=True)
+qassert.assert_state(from_cirq(circuit, big_endian=True), cirq.final_state_vector(circuit))
+```
+
+- **Exact, including global phase.** Every gate becomes Qiskit gates with
+  exactly its matrix, global phase included (`cirq.X**t` is
+  `exp(i pi t/2) RX(pi t)`; PennyLane's `GlobalPhase(phi)` is `exp(-i phi)`).
+  Every converted operation on at most 10 qubits is compared with
+  `cirq.unitary` / `qml.matrix` before it is used; a mismatch is refused, never
+  passed on.
+- **Angles.** A Cirq exponent `t` becomes the angle `math.pi * t`; for exponents
+  `m/2^k` (`0.25`, `-0.5`, `0.375`, ...) that is the float `pi m/2^k` that the
+  `exact` engine recognises, so converted Clifford+T circuits can be `proven`.
+  Whole and half turns become named gates (`Z**0.25` -> `t`, `X**0.5` -> `sx`,
+  `CNOT` -> `cx`). Radians (`cirq.rx(0.3)`, PennyLane parameters) are kept as
+  given.
+- **Qubit order.** qassert stays little-endian (Qiskit qubit `i` is bit `i` of a
+  state-vector index). Qiskit qubit `i` is the `i`-th Cirq qubit in
+  `cirq.QubitOrder.DEFAULT` order (`LineQubit(0) < LineQubit(1)`, `GridQubit`
+  row-major, `NamedQubit` by name), or of `qubit_order=`; for PennyLane the
+  `i`-th wire of `wires=`, else the device's wires (QNode), else the tape's
+  wires (sorted if all integers, else in order of first use). Cirq's
+  `final_state_vector` and PennyLane's `qml.state()` are big-endian (the first
+  qubit is the most significant bit): pass `big_endian=True` to reverse the
+  mapping so the Qiskit statevector equals theirs, or give targets in Qiskit
+  order. Only qubits the circuit uses are included unless the order lists
+  more. `qc.metadata["qassert_conversion"]` records the order.
+- **Measurements.** A Cirq measurement key becomes a classical register (bit `j`
+  = the key's `j`-th qubit; registers in order of first measurement);
+  `invert_mask` flips the recorded bit only. Classically controlled operations
+  (`KeyCondition`, `SympyCondition`) and `qml.cond` (any expression of
+  measurement values) become exact `if_test` blocks. `qml.measure` gives
+  one-bit registers `m0, m1, ...` (`reset=True` adds a reset). Terminal
+  `qml.probs` / `qml.sample` / `qml.counts` on wires add final measurements
+  (register `meas`; `measurements=False` leaves them out); `qml.state`,
+  `qml.expval` and others do not change the circuit.
+- **Refused (QA901), never guessed:** noise channels and other non-unitary
+  operations, unresolved symbols (resolve them first), measurement confusion
+  maps, a Cirq key measured twice, qudits, sum-of-products or multi-valued
+  controls, conditions on more than 10 classical bits, PennyLane
+  post-selection, broadcast (batched) parameters, `StatePrep` / `BasisState`
+  on a wire that is already in use, and an operation on more than 10 qubits
+  that has no direct Qiskit equivalent. A missing library is an input error
+  (QA904) that names the extra to install.
+
+The MCP server only accepts OpenQASM text, so these inputs are for the Python
+API, `.py` files on the CLI and pytest. Gate tables:
+[DESIGN.md](DESIGN.md#cirq-and-pennylane-conversion-convertpy).
 
 ## CLI
 
@@ -73,8 +141,10 @@ A `CIRCUIT` argument can be any of these:
 - a Python file, as `file.py` or `file.py:NAME`
 - `-` to read from stdin
 
-For a `.py` file, qassert uses the single module-level `QuantumCircuit`, or else a
-zero-argument `build()` or `circuit()` function. **Loading a `.py` file runs it.**
+For a `.py` file, qassert uses the single module-level `QuantumCircuit` (or
+`cirq.Circuit`, PennyLane tape or QNode), or else a zero-argument `build()` or
+`circuit()` function returning one, or a zero-argument PennyLane quantum function
+(the operations it records). **Loading a `.py` file runs it.**
 
 ```bash
 qassert state bell.qasm --target bell

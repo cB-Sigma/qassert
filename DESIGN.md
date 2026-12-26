@@ -40,6 +40,7 @@ src/qassert/
     exact.py         bundled engine (plugin): exact arithmetic, guarantee "proven"
   _deadline.py       run_check(): any core check under a wall-clock limit
   io.py              load_circuit(), load_target(), load_target_for()
+  convert.py         from_cirq(), from_pennylane(), to_qiskit(): exact conversion to QuantumCircuit
   cli.py             `qassert` command
   mcp_server.py      MCP server `qassert-mcp`
   pytest_plugin.py   pytest helpers / fixtures
@@ -53,6 +54,125 @@ circuit. It validates targets (format, length, finite, not all zero) and never
 changes their values: whether a norm away from 1 is acceptable is decided by
 `assert_state` alone. The CLI, the MCP server and the pytest helpers call `io`,
 then run the core check through `run_check`.
+
+### Cirq and PennyLane conversion (`convert.py`)
+
+`to_qiskit(obj)` converts a `cirq.AbstractCircuit`, a PennyLane `QuantumScript`
+or a `QNode` (called without arguments) and returns anything else unchanged.
+It is called on the circuit arguments of `assert_state` (circuit and target),
+`equiv`, `trace` and `cost` before anything else, on every argument of
+`run_check` (so the size estimate and the worker see Qiskit), and by
+`io.load_circuit_source` / `io.load_target` and the `.py` loader. Neither
+library is imported unless an object of it is passed (detection is by the
+object's module). A failure is `verdict="error"`: QA901 for an operation that
+cannot be converted exactly, QA904 for bad arguments or a missing library.
+`from_cirq(circuit, qubit_order=None, big_endian=False)` and
+`from_pennylane(obj, wires=None, big_endian=False, args=(), kwargs=None,
+measurements=True)` are the explicit forms.
+
+**Rule: exact or refused.** A converter that changes a circuit gives a wrong
+verdict, the worst failure qassert can have. Every operation is mapped to Qiskit
+gates whose product is its matrix exactly, global phase included (the phase is
+added to the circuit's `global_phase`; under controls it becomes a phase gate
+on the controls; inside a classically controlled block a `GlobalPhaseGate`).
+Every converted operation on at most `VERIFY_MAX_QUBITS` (10) qubits is then
+compared with the library's own matrix (`cirq.unitary`, `qml.matrix`) to
+1e-10, phase included; a mismatch raises (a converter bug never becomes a
+verdict). An operation with no direct mapping is converted through the
+library's decomposition (each part mapped and checked, the whole checked),
+else as a `UnitaryGate` of its matrix; above 10 qubits such an operation is
+refused, since the result could not be checked. Direct mappings (controlled X
+on 12 qubits, `MultiRZ`) are built exactly and need no matrix.
+
+**Angles.** Cirq `EigenGate`s are `exp(i pi t s) G**t` (exponent `t`, global
+shift `s`); `G**t` depends on `t` modulo the period (2; 4 for `ISWAP`), so `t`
+is reduced exactly (`math.fmod`) to `r` in `(-p/2, p/2]` and the shift phase
+`pi t s` uses the unreduced `t`. Angles are `math.pi * r`: for a dyadic
+exponent `m/2^k` this is within one ulp of `pi m/2^k`, inside the exact
+engine's 8-ulp rule, so converted Clifford+T+`pi/2^k` circuits are proven.
+`r` in `{0, ±1/4, ±1/2, 1}` gives named gates. `cirq.rx/ry/rz` use their
+radians (`_rads`) unchanged, not `pi * (rads/pi)`. PennyLane angles are radians
+and are used as given.
+
+**Qubit order.** Qiskit qubit `i` = `i`-th element of the order:
+`cirq.QubitOrder.DEFAULT.order_for(circuit.all_qubits())` or `qubit_order`
+(a `QubitOrder` or a sequence, which may add idle qubits); PennyLane `wires`,
+else the QNode device's wires (when they cover the tape), else the tape's wires
+(sorted if all `int`, else first use). `big_endian=True` maps element `i` to
+qubit `n-1-i`, which makes the Qiskit statevector equal to Cirq's
+`final_state_vector(qubit_order=order)` / PennyLane's `qml.state()` (both
+big-endian). Targets stay in qassert's little-endian convention.
+`metadata["qassert_conversion"]` = `{source, qubit_order (qiskit index ->
+name), registers (qiskit name -> key), big_endian, ignored}`.
+
+Cirq gate table (`t` exponent, `s` global shift, `r` reduced exponent,
+`phase += pi t s` for every EigenGate):
+
+| Cirq | Qiskit |
+|---|---|
+| `X/Y/Z/H**t`, `r = 1` | `x` / `y` / `z` / `h` |
+| `Z**t`, `r = ±1/2, ±1/4`; other `r` | `s`/`sdg`/`t`/`tdg`; `p(pi r)` |
+| `X**t`, `r = ±1/2`; other `r` | `sx`/`sxdg`; `rx(pi r)`, phase `+pi r/2` |
+| `Y**t` (`r != 1`) | `ry(pi r)`, phase `+pi r/2` |
+| `H**t` (`r != 1`) | `ry(-pi/4) p(pi r) ry(pi/4)` |
+| `rx/ry/rz(rads)` | `rx/ry/rz(rads)` |
+| `PhasedXPowGate(p, t, s)` | `Z**-p`, `X**t` (shift `s`), `Z**p` |
+| `PhasedXZGate(x, z, a)` | `Z**-a`, `X**x`, `Z**a`, `Z**z` |
+| `CZ**t`, `r = 1, ±1/2`; other | `cz`, `cs`/`csdg`; `cp(pi r)` |
+| `CNOT**t`, `r = 1`; other | `cx`; controlled `X**r` (`crx(pi r)` + `p(pi r/2)` on the control) |
+| `SWAP**t`, `r = 1`; other | `swap`; `cx(1,0) C(X**r)(0,1) cx(1,0)` |
+| `ISWAP**t`, `r = 1`; other | `iswap`; `xx_plus_yy(-pi r)` |
+| `FSimGate(theta, phi)` | `xx_plus_yy(2 theta)`, `cp(-phi)` |
+| `CCZ**t` / `CCX**t` / `CSWAP` | `ccz` / `mcphase(pi r)`; `ccx` / controlled `X**r`; `cswap` |
+| `ControlledGate` / `ControlledOperation` | sub-operation's gates each `.control(n, ctrl_state)`, phase -> `p` / `mcphase` on the controls |
+| `MatrixGate`, unknown unitary gates | decomposition (checked) or `UnitaryGate` (qubits reversed: Cirq's first qubit is its most significant) |
+| `GlobalPhaseGate(c)` | `global_phase += arg c` (`1j` -> `pi/2` exactly) |
+| `I`, `IdentityGate`, `WaitGate` | nothing |
+| `measure(key, invert_mask)` | register `key`; inverted bit: `x, measure, x` |
+| `ResetChannel` | `reset` |
+| `ClassicallyControlledOperation` | `if_test` (tabulated condition, see below) |
+| `CircuitOperation` | flattened (`cirq.unroll_circuit_op(deep=True)`) |
+
+PennyLane gate table:
+
+| PennyLane | Qiskit |
+|---|---|
+| `PauliX/Y/Z, Hadamard, S, T, SX` | `x y z h s t sx` |
+| `CNOT CZ CY CH SWAP ISWAP ECR CSWAP Toffoli CCZ` | `cx cz cy ch swap iswap ecr cswap ccx ccz` |
+| `RX RY RZ PhaseShift/U1 U2 U3` | `rx ry rz p u2 u` |
+| `Rot(phi, theta, omega)` | `rz(phi) ry(theta) rz(omega)` (`CRot`: the controlled forms) |
+| `CRX CRY CRZ ControlledPhaseShift` | `crx cry crz cp` |
+| `IsingXX/YY/ZZ`, `IsingXY(phi)`, `SISWAP` | `rxx/ryy/rzz`, `xx_plus_yy(-phi)`, `xx_plus_yy(-pi/2)` |
+| `MultiRZ`, `PauliRot` | basis change, CX ladder, `rz` (exact, any width) |
+| `QubitUnitary`, `DiagonalQubitUnitary` | `UnitaryGate` (wires reversed) |
+| `ControlledQubitUnitary`, `MultiControlledX`, `qml.ctrl(op)` | base op's gates under controls, open controls as `ctrl_state` (work wires ignored) |
+| `qml.adjoint(op)` | inverse of the base op's gates, phase negated |
+| `qml.pow(op, n)`, integer `0 <= n <= 64` | `n` copies (other powers: decomposition or matrix) |
+| `GlobalPhase(phi)` | `global_phase -= phi` (its matrix is `exp(-i phi)`) |
+| `BasisState`, `StatePrep` on untouched wires | `x` gates; `StatePreparation` (checked) |
+| `Identity`, `Snapshot`; `Barrier` | nothing; `barrier` |
+| `qml.measure(w, reset)` | one-bit register `mK`; `reset` |
+| `qml.cond(expr, op)` | `if_test` |
+| other operations (`QFT`, excitations, templates) | decomposition (checked) or `UnitaryGate` |
+
+**Conditions.** A classical condition (Cirq `KeyCondition`: key value non-zero;
+`SympyCondition`: the sympy expression with each key's big-endian integer
+value; PennyLane: the `MeasurementValue`'s branch table) is tabulated over
+all values of the classical bits it uses (at most `MAX_CONDITION_BITS` = 10)
+and written as a Qiskit condition: `(clbit, value)` for one bit, else an
+OR of AND terms of bit literals (or its negation, whichever is shorter), so it
+is exact for every outcome. Always-true conditions apply the operation
+unconditionally, never-true ones drop it.
+
+**Refused** (QA901): non-unitary operations other than measurement and reset
+(noise channels, `PauliMeasurementGate`, `QubitDensityMatrix`), unresolved
+parameters, confusion maps, a Cirq key measured twice (Cirq keeps every
+record, Qiskit bits only the last), conditions on an earlier record or a key
+not measured yet, classically controlled measurement / reset / state
+preparation, qudits, sum-of-products and multi-valued controls, post-selection,
+broadcasting, complex or non-scalar parameters, state preparation on a wire
+already in use, unchecked operations above 10 qubits. Any unexpected exception
+in a converter is turned into a QA901 refusal.
 
 ### run_check(name, *args, timeout=None, **kwargs) -> CheckResult
 `_deadline.run_check` runs core check `name` (`"assert_state"`, `"equiv"`,
