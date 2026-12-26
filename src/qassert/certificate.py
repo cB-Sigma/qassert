@@ -39,6 +39,7 @@ import hashlib
 import json
 import math
 import os
+import secrets
 import struct
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -56,6 +57,7 @@ __all__ = [
     "check_limits",
     "dumps",
     "estimated_work",
+    "integer_value",
     "ring_order",
     "sha256",
     "shift_bound",
@@ -82,6 +84,7 @@ _MAX_QUBITS = 64
 _MAX_SAFE = 2**53
 _MAX_INTEGER_CHARS = 5000
 _MAX_EXPONENT = 2**20
+_MAX_K = 24
 
 #: The defaults of section 11: the limits a conformant checker enforces at least. qassert emits no certificate
 #: that exceeds one, so every certificate it issues is checkable with a checker's default limits.
@@ -159,13 +162,65 @@ def dumps(certificate: dict[str, Any]) -> str:
 
 
 def write(certificate: dict[str, Any], path: Any) -> None:
-    """Write ``certificate`` to ``path`` (UTF-8, no byte-order mark)."""
+    """Write ``certificate`` to ``path`` (UTF-8, no byte-order mark).
+
+    The file appears complete or not at all: the text is written to a
+    temporary file in the same directory, which then replaces ``path``. A
+    failure (a full disk, a check that is stopped at its time limit) leaves
+    neither a truncated certificate nor a damaged earlier file behind.
+    """
     data = dumps(certificate).encode("utf-8")
-    with open(os.fspath(path), "wb") as handle:
-        handle.write(data)
+    path = os.fspath(path)
+    directory, base = os.path.split(path)
+    temporary = os.path.join(directory, f".{base}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    # (created like any new file, so the permissions are the ones a plain open() would give)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
 
 
 # --------------------------------------------------------------------------- numbers
+
+
+_CHUNK = 1000  # decimal digits converted at a time: str() and int() refuse very long numbers
+
+
+def _decimal(value: int) -> str:
+    """``str(value)`` for an integer of any size (Python limits the digits of a direct conversion)."""
+    sign, value = ("-" if value < 0 else ""), abs(value)
+    parts = []
+    while True:
+        value, low = divmod(value, 10**_CHUNK)
+        if not value:
+            parts.append(str(low))
+            break
+        parts.append(str(low).zfill(_CHUNK))
+    return sign + "".join(reversed(parts))
+
+
+def integer_value(value: Any) -> int:
+    """The integer an Integer of the format stands for (a JSON integer or a decimal string of any length)."""
+    if isinstance(value, int):
+        return value
+    text = str(value)
+    sign, digits = (-1, text[1:]) if text.startswith("-") else (1, text)
+    if not digits.isascii() or not digits.isdigit():
+        raise ValueError(f"not a decimal integer: {text[:40]!r}")
+    result = 0
+    for start in range(0, len(digits), _CHUNK):
+        chunk = digits[start : start + _CHUNK]
+        result = result * 10 ** len(chunk) + int(chunk)
+    return sign * result
 
 
 def _integer(value: Any) -> Any:
@@ -173,7 +228,10 @@ def _integer(value: Any) -> Any:
     value = int(value)
     if abs(value) < _MAX_SAFE:
         return value
-    text = str(value)
+    # 10**5000 has 16610 bits: anything longer cannot fit, and is not converted at all
+    if value.bit_length() > 16610:
+        raise NoCertificate(f"a number of the certificate has more than {_MAX_INTEGER_CHARS} digits")
+    text = _decimal(value)
     if len(text) > _MAX_INTEGER_CHARS:
         raise NoCertificate(f"a number of the certificate has more than {_MAX_INTEGER_CHARS} digits")
     return text
@@ -382,8 +440,11 @@ def _check_gates(lowering: Any, what: str) -> tuple[int, list[dict[str, Any]], i
         if angles:
             for angle in angles:
                 m, k = int(angle[0]), int(angle[1])
-                if not (0 <= k <= max_k and (m % 2 == 1 or k == 0) and abs(m) < 2**63):
-                    raise NoCertificate(f"an angle of {what} is not pi*m/2^k in lowest terms with k <= {max_k}")
+                # max_k bounds the angles read from floats (section 5); an angle without a float
+                # (the pi/2 of a u2) is exact and only has to fit the format (k <= 24)
+                limit = max_k if len(angle) > 2 else _MAX_K
+                if not (0 <= k <= limit and (m % 2 == 1 or k == 0) and abs(m) < 2**63):
+                    raise NoCertificate(f"an angle of {what} is not pi*m/2^k in lowest terms with k <= {limit}")
                 angle[0], angle[1] = _integer(m), k
             entry["a"] = angles
         out.append(entry)
@@ -440,7 +501,8 @@ def estimated_work(certificate: dict[str, Any]) -> int:
 
     ``S(c) = (g + 1) * 2^n * d * 4`` per simulation of a circuit with ``g`` gates on ``n`` wires, ``d =
     ring_order / 2``; ``W`` is ``S(circuit)`` for a state claim (plus ``S(target)`` for a circuit target,
-    plus the long-integer work ``P`` for a probabilities target), ``2^n (S(a) + S(b))`` for an equivalence
+    plus the long-integer work ``P`` for a probabilities target or ``V`` for a vector target), ``2^n (S(a)
+    + S(b))`` for an equivalence
     with evidence ``phase`` or ``row_phases`` and ``S(a) + S(b)`` with a ``witness``.
     """
     d = int(certificate["ring_order"]) // 2
@@ -453,11 +515,17 @@ def estimated_work(certificate: dict[str, Any]) -> int:
         elif target["kind"] == "probabilities":
             common = 1
             for _, (_, den) in target["entries"]:
-                den = int(den)
+                den = integer_value(den)
                 work += (common.bit_length() + den.bit_length()) // 64 + 1
                 common = lcm(common, den)
             size = common.bit_length() // 64 + 1
             work += len(target["entries"]) * size + 2 ** len(claim["qubits"]) * d * size
+        elif target["kind"] == "vector":
+            # V: the long-integer work on the coefficients of the target (0 while they fit 63 bits)
+            elements = target.get("amplitudes", {}).get("elements", ())
+            largest = max((abs(integer_value(c)) for element in elements for _, c in element), default=0)
+            size = largest.bit_length() // 64 + 1
+            work += 2 ** int(claim["logical_qubits"]) * d * d * (size * size - 1)
         return work
     a, b = circuits[claim["a"]], circuits[claim["b"]]
     work = _simulation_work(a, d) + _simulation_work(b, d)

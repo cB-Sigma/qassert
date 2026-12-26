@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import Any, Callable
 
@@ -501,6 +502,12 @@ def _after_certificate(args, result: CheckResult) -> int | None:
         return None
     reason = info.get("write_error") or info.get("reason") or "no certificate was produced"
     sys.stderr.write(f"qassert: no certificate written to {args.certificate}: {reason}\n")
+    if os.path.isfile(args.certificate):
+        # (left as it was, as documented; but it must not be taken for a certificate of this run)
+        sys.stderr.write(
+            f"qassert: warning: {args.certificate} exists and was left unchanged: it is from an earlier run, "
+            "not a certificate of this result\n"
+        )
     return EXIT_NO_CERTIFICATE if result.verdict in ("pass", "fail") else None
 
 

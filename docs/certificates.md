@@ -314,13 +314,27 @@ One fixed `N` per certificate makes ring elements written in the file
 running exponent) is exact. How a checker stores states is its business; the
 result is a well-defined element of `R_N^(2^n)`.
 
-**Fact used below.** An element of `R_N` of modulus 1 is a power of `zeta_N`.
-(It is a unit of `Z[1/2][zeta]`, hence `u (1 - zeta)^r` with `u` a unit of
-`Z[zeta]`, because `1 - zeta` generates the only prime above 2; `x conj(x) =
-1` forces `r = 0`; then every conjugate of `x` has modulus 1, and by
-Kronecker's theorem `x` is a root of unity, and the roots of unity of
-`Q(zeta_N)` are the powers of `zeta_N`.) So if two unitaries with entries in
-`R_N` are proportional, the factor is `zeta_N^j` for one `j` in `0..N-1`.
+**Fact used below.** An element `x` of `R_N` of modulus 1 is a power of
+`zeta_N`. Proof: `conj(x)` is in `R_N` and `x conj(x) = 1`, so `x` is a unit
+of `Z[1/2][zeta]`, hence `x = u (1 - zeta)^r` with `u` a unit of `Z[zeta]` and
+`r` an integer, because 2 is totally ramified in `Q(zeta_N)`: `1 - zeta`
+generates the only prime above 2. That prime is its own complex conjugate
+(`1 - zeta^-1 = -zeta^-1 (1 - zeta)`), so `x conj(x) = 1` makes
+`(1 - zeta)^(2r)` a unit of `Z[zeta]`, which forces `r = 0`: `x` is an
+algebraic integer. Every conjugate `s(x)` of `x` has modulus 1 as well,
+because the Galois group of `Q(zeta_N)` is abelian, so every automorphism `s`
+commutes with complex conjugation: `s(x) conj(s(x)) = s(x conj(x)) = 1`. By
+Kronecker's theorem an algebraic integer all of whose conjugates have modulus
+1 is a root of unity, and the roots of unity of `Q(zeta_N)` are the powers of
+`zeta_N`. (Both special properties are needed: `(3 + 4i)/5` has modulus 1 and
+is no root of unity, but its denominator is 5, which splits in `Q(i)` into two
+primes exchanged by conjugation; with denominators that are powers of 2 this
+cannot happen.) So if two unitaries with entries in `R_N` are proportional,
+`U_b = c U_a`, the factor is `zeta_N^j` for one `j` in `0..N-1`: `c` has
+modulus 1 and lies in `R_N` (it is `sum_x U_b[y, x] conj(U_a[y, x])` for any
+row `y`). The same holds row by row for `U_b = D U_a` with `D` diagonal. The
+pass tests of section 8.2 are therefore complete as well as sound: whenever
+the two unitaries are exactly proportional, some `j` passes.
 
 ## 7. Exact inequalities
 
@@ -695,7 +709,7 @@ coefficients). By claim:
 
 | claim, evidence or target | `W` |
 |---|---|
-| `state`, target `vector` | `S(circuit)` |
+| `state`, target `vector` | `S(circuit) + V` |
 | `state`, target `circuit` | `S(circuit) + S(target circuit)` |
 | `state`, target `probabilities` | `S(circuit) + P` |
 | `equivalence`, `phase` or `row_phases` | `2^n * (S(a) + S(b))`: two state simulations per column of the unitary, `n` the width of `a` and `b` |
@@ -717,11 +731,27 @@ length of an integer `z >= 1` (`bits(1) = 1`) and
 outcome of the `k` compared qubits). `P` counts toward the budget like any
 other work, and qassert's certificates respect the budget with it included.
 
+`V` is the long-integer work on a `vector` target. Its coefficients are
+Integers of up to 5000 digits, and the norm of the target and its overlap with
+the state multiply `d^2` pairs of coefficients per amplitude; without a charge
+a file of a few megabytes would cost hours under a `W` of a few hundred. With
+`c` the largest absolute value of a coefficient of the target's elements,
+`n` the claim's `logical_qubits` and `L` as above:
+
+    V = 2^n * d^2 * (L(c)^2 - 1)
+
+(a product of two `L`-word integers is charged `L^2`; the single-word part of
+the work is in `S` and in the simulation limits). `V = 0` when every
+coefficient is below `2^63` in absolute value, as for the `w` state and for
+float amplitudes such as `0.5`; then `W = S(circuit)`. qassert computes `V`
+like every other term before it emits.
+
 A checker MUST NOT refuse a certificate for work when `W` is within its
 budget, and MUST NOT return `valid` for a certificate whose `W` exceeds it:
 that is `unsupported`, `resource_limit`, unless the check has found the
 certificate `invalid` first. A checker may charge the terms of `W` as it goes,
-each `S` before its simulation (a check that ends early has done less). The
+each `S` before its simulation, `P` and `V` before the long-integer work they
+stand for (a check that ends early has done less). The
 default budget is `2^32`; qassert does not emit a certificate with
 `W > 2^32`.
 
@@ -730,8 +760,14 @@ Further points:
 - Sizes are checked before allocation: `2^n` is never computed for an
   unvalidated `n`; the ring order follows from `k <= 24` but is still subject
   to the simulation limits.
-- Coefficients grow by about one bit per non-Clifford gate; arbitrary
-  precision is required, and the work budget bounds it.
+- Coefficients grow by up to about one bit per non-Clifford gate; arbitrary
+  precision is required. `W` counts coefficient operations, not their length,
+  so the budget bounds the time of a check only up to that length: after `g`
+  gates a coefficient has at most about `g/64` machine words (`2^14` at the
+  gate limit), and a circuit built to grow them (`h t h t ...`) costs
+  correspondingly more per unit of `W` than an ordinary one. The check still
+  terminates within `W * (1 + g/64)` word operations; a checker that needs a
+  bound on wall-clock time sets one outside the check.
 - Strings in `context` and `generator` are data. A checker never evaluates,
   imports, opens or fetches anything named in a certificate. `source` is
   compared only with a file the user passes explicitly.
@@ -866,7 +902,11 @@ choice. Nothing here binds a checker.
   checked. Floats appear only as text or bit patterns.
 - **File.** UTF-8, indented, one gate per line, a final newline; the same
   input gives the same bytes. It is not the canonical form (section 2 does not
-  require that); the hashes are over the canonical form.
+  require that); the hashes are over the canonical form. The file is written
+  to a temporary name in the same directory and then moved into place, so
+  `PATH` holds a complete certificate or is untouched. When no certificate is
+  written, a file that already exists at `PATH` is left as it was; the CLI
+  says so on stderr, since it is not a certificate of that run.
 - **Self-check.** qassert does not run a checker on what it writes and call
   that verification; the point is the independent one. Its tests validate the
   structure (schema, hashes, canonical numbers, ring order) only.

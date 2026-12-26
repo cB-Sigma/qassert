@@ -1599,6 +1599,10 @@ def _exact_operator_check(
                 ))
             except _certificate.NoCertificate as exc:
                 certificate.offer(result, str(exc))
+            except Exception as exc:  # noqa: BLE001 - the verdict is proven without its certificate
+                certificate.offer(
+                    result, f"internal error while building the certificate ({type(exc).__name__}: {exc})"[:500]
+                )
     except Exception as exc:  # noqa: BLE001 - a fault here must not escape as a traceback
         raise _session.EngineFailure(choice.name, "the float-circuit bound", exc) from exc
     return result
