@@ -1097,6 +1097,7 @@ def test_pyproject_declares_the_entry_point_group(plugins):
     assert {name: value for name, value in declared.items() if name not in BUILTINS} == {
         "aer": "qassert.engines.aer:AerEngine",
         "mps": "qassert.engines.mps:MpsEngine",
+        "exact": "qassert.engines.exact:ExactEngine",
     }
     builtin_entries = {name: value for name, value in declared.items() if name in BUILTINS}
     # qassert's own entries are recognised (not loaded twice, not reported as clashes)

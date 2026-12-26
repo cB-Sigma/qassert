@@ -266,9 +266,28 @@ def render_text(result: CheckResult) -> str:
                          f"[{entry.get('source')}]")
             for cap in entry.get("capabilities", []):
                 limit = cap.get("max_qubits")
+                low = cap.get("auto_min_qubits")
+                auto = ""
+                if low:
+                    auto = " (not used by auto)" if limit is not None and low > limit else f" (auto from {low})"
                 lines.append(f"      {cap['operation']}: {cap['guarantee']}, gate set {cap['gate_set']}, "
-                             f"max qubits {'none' if limit is None else limit}"
-                             + (f" (auto from {cap['auto_min_qubits']})" if cap.get("auto_min_qubits") else ""))
+                             f"max qubits {'none' if limit is None else limit}" + auto)
+    exact = det.get("exact") if isinstance(det, dict) else None
+    if isinstance(exact, dict):
+        how = {
+            "exact_arithmetic": "decided in exact arithmetic",
+            "floating_point": "simulated exactly, compared in floating point",
+            "disagreement": "exact and floating-point comparisons disagree",
+        }.get(str(exact.get("decision")), "not decided")
+        lines.append(f"  exact: {how} ({exact.get('ring')})" + (f": {exact['reason']}" if exact.get("reason") else ""))
+        angles = exact.get("interpreted_angles") or []
+        if angles:
+            lines.append(f"  exact: {len(angles)} float angle(s) were read as multiples of pi/2^k:")
+            for note in angles[:12]:
+                lines.append(f"      [{note.get('circuit')}] {note.get('gate')} on {note.get('qubits')}: "
+                             f"{note.get('value_repr')} read as {note.get('interpreted_as')}")
+            if len(angles) > 12:
+                lines.append(f"      ... {len(angles) - 12} more (all of them are in details.exact.interpreted_angles)")
     return "\n".join(lines)
 
 

@@ -138,6 +138,9 @@ def test_adapters_are_plugins_of_the_entry_point_group():
 def test_adapters_can_be_disabled(monkeypatch):
     monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "aer, mps")
     registry.refresh()
+    assert engines.available() == ["statevector", "stabilizer", "qcec", "branch", "exact"]
+    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "aer, mps, exact")
+    registry.refresh()
     assert engines.available() == ["statevector", "stabilizer", "qcec", "branch"]
     assert all(d["status"] == "ok" for d in engines.available(details=True))
     monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "statevector")  # built-ins cannot be disabled
@@ -177,8 +180,9 @@ def test_qassert_works_without_qiskit_aer():
     assert forced["verdict"] == "error" and forced["findings"][0]["code"] == "QA904"
     assert "failed to load" in forced["findings"][0]["hint"] and "qassert[aer]" in forced["findings"][0]["hint"]
     assert out["cross"]["verdict"] == "pass"
+    # (the partner is the bundled `exact` engine, guarantee "proven", which precedes `stabilizer`)
     assert {m["name"] for m in out["cross"]["details"]["engine"]["cross_check"]["engines"]} == {"statevector",
-                                                                                               "stabilizer"}
+                                                                                               "exact"}
     assert out["wide"]["verdict"] == "pass" and out["wide"]["details"]["engine"]["name"] == "mps"
 
 
@@ -605,13 +609,21 @@ def test_query_path_rejects_bad_targets_as_input_errors(register):
 
 
 def test_cross_check_pairs_the_dense_engine_with_mps_when_aer_is_absent(monkeypatch):
-    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "aer")
+    # (`exact` would be preferred to `mps` for this Clifford+T circuit: see tests/test_exact_engine.py)
+    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "aer,exact")
     registry.refresh()
     for circuit, verdict in ((ghz_t(5), "pass"), (ghz_t(5, "s"), "fail")):
         result = qassert.assert_state(circuit, ghz_t_target(5), engine="cross-check")
         block = result.details["engine"]["cross_check"]
         assert result.verdict == verdict and block["agree"] is True, str(result)
         assert {m["name"]: m["guarantee"] for m in block["engines"]} == {"statevector": "exact", "mps": "bounded"}
+    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "aer")
+    registry.refresh()
+    for circuit, verdict in ((ghz_t(5), "pass"), (ghz_t(5, "s"), "fail")):
+        result = qassert.assert_state(circuit, ghz_t_target(5), engine="cross-check")
+        block = result.details["engine"]["cross_check"]
+        assert result.verdict == verdict and block["agree"] is True, str(result)
+        assert {m["name"]: m["guarantee"] for m in block["engines"]} == {"statevector": "exact", "exact": "proven"}
 
 
 def test_forced_mps_below_the_dense_limit_uses_a_bounded_dense_vector():

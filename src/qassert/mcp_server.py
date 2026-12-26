@@ -96,7 +96,9 @@ EngineSpec = Annotated[str | None, Field(description=(
     "Engine that does the simulation or verification. Omit (or 'auto') to let qassert choose the strongest "
     "guarantee that supports the input; 'cross-check' runs two independent engines and fails with QA907 if "
     "they disagree; or an engine name from qassert_info's `engines` (e.g. 'statevector', 'stabilizer', 'qcec', "
-    "'branch', and when installed on the server 'aer', 'mps'). An engine that cannot handle the input gives "
+    "'branch', and when installed on the server 'aer', 'mps', 'exact'; 'exact' simulates Clifford+T circuits with "
+    "angles that are multiples of pi/2^k in exact arithmetic and gives confidence 'proven', see details.exact). "
+    "An engine that cannot handle the input gives "
     "verdict 'error' with QA906, an unknown name QA904."))]
 
 TargetSpec = Annotated[Union[str, list[Any], dict[str, float]], Field(description=(
@@ -325,7 +327,8 @@ def qassert_info() -> dict[str, Any]:
             "error": "Input invalid or unsupported (QA904/QA901). Fix the input.",
         },
         "confidence": {
-            "proven": "exact arithmetic, no floating point",
+            "proven": "exact arithmetic, no floating point (engine 'exact'; details.exact lists the float angles "
+                      "that were read as multiples of pi/2^k)",
             "formal": "a decision procedure (MQT QCEC equivalent / not equivalent)",
             "exact": "an exact algorithm in floating point (dense or stabilizer simulation, Qiskit Aer)",
             "bounded": "an approximation with a rigorous error bound (matrix-product states): a pass needs "

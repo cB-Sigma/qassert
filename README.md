@@ -354,7 +354,8 @@ option listed under [Checks](#checks) works here. The plain functions
   `inconclusive` as a pass. It means the checker could not decide, for example
   because the circuit is too large or the check timed out.
 - **`confidence`**, strongest first:
-  - `proven`: exact arithmetic, no floating point (reserved; no built-in engine gives it)
+  - `proven`: decided in exact arithmetic, no floating point (the `exact` engine; `details.exact`
+    lists the float angles that were read as multiples of pi/2^k)
   - `formal`: from a decision procedure (QCEC)
   - `exact`: from exact simulation in floating point
   - `bounded`: from an approximate engine with a rigorous error bound (the `mps` engine; see
@@ -364,7 +365,7 @@ option listed under [Checks](#checks) works here. The plain functions
 - **`details.engine`**: which engine did the work (`name`, `version`,
   `guarantee`, `operation`) and why it was selected (`selection`). Every check
   takes `engine="auto"` (default), an engine name (`statevector`,
-  `stabilizer`, `qcec`, `branch`, `aer`, `mps`, or a plugin) or
+  `stabilizer`, `qcec`, `branch`, `aer`, `mps`, `exact`, or a plugin) or
   `engine="cross-check"`; see [Engines](#engines).
 - **Numbers**: complex numbers are `[re, im]`, and floats are rounded to 10
   decimal places.
@@ -667,6 +668,7 @@ strongest guarantee.
 | `branch` | dynamic circuits, every measurement outcome | exact | 24 qubits | - |
 | `aer` | dense statevectors and operators by Qiskit Aer | exact | 28 qubits, lowered to what memory holds; `QASSERT_AER_MAX_QUBITS` | `qassert[aer]` |
 | `mps` | matrix-product states with a rigorous error bound | bounded | none (bond dimension 256: `QASSERT_MPS_MAX_BOND`) | - |
+| `exact` | exact arithmetic for Clifford+T circuits with angles that are multiples of pi/2^k | proven | 14 qubits (7 for operators), fewer for fine angles | - |
 
 ```bash
 qassert engines                       # what is installed, with operations, guarantees and limits
@@ -676,6 +678,7 @@ qassert equiv a.qasm b.qasm --engine cross-check
 
 ```python
 qassert.assert_state(qc, "ghz", engine="mps")       # this engine, or verdict "error" (QA906)
+qassert.equiv(a, b, engine="exact").confidence      # "proven": decided without floating point
 qassert.engines.available(details=True)             # the same list as `qassert engines`
 ```
 
@@ -706,14 +709,48 @@ has bound 0. A highly entangled circuit with a small bond dimension is
 therefore `inconclusive`, never a `pass`. The derivations are in
 `qassert/core/_mps.py` and `qassert/core/states.py`.
 
+**Proven results.** `engine="exact"` simulates in exact arithmetic: amplitudes
+are integers over a power of two in the ring Z[1/2][e^(2 pi i/N)], and the pass
+criterion (`distance <= atol`) is decided with integers too. It covers Clifford
+gates, T, and phases and rotations by multiples of pi/2^k (`rz`, `p`, `rx`,
+`ry`, `u`, `cp`, `crz`, `ccx`, `mcx`, ..., and gates defined from them, such as
+a QFT), up to 14 qubits (7 for `equiv`).
+
+```python
+a = QuantumCircuit(3); a.ccx(0, 1, 2)
+r = qassert.equiv(a, seven_t_decomposition, engine="exact", up_to_global_phase=False)
+r.verdict, r.confidence        # ("pass", "proven")
+```
+
+- Angles are floats in Qiskit. One is read as pi*m/2^k only if it equals that
+  value at machine precision (within 8 units in the last place: `math.pi/4`,
+  `-math.pi/8`, `7*math.pi/4`). `0.3` or `pi/4 + 1e-10` make the engine decline
+  the circuit (verdict `error`, QA906, naming the angle). Angles too large for
+  that precision to single out one grid point (`|theta| >= 2^21` at the default
+  `max_k = 10`) are declined the same way. Every angle that was
+  read this way is listed in `details.exact.interpreted_angles`.
+- A gate is identified by its class, never by its name: a custom gate called
+  `h` is expanded through its own definition, and a gate given as a float
+  matrix is declined.
+- Exact targets give `proven`: named states, target circuits, and floats that
+  are exact as given (`{"00": 0.5, "11": 0.5}`, `[0.5, 0.5, 0.5, 0.5]`). A
+  rounded float target such as `[0.7071, 0, 0, 0.7071]` is compared in floating
+  point, and the result says `exact` with the reason in `details.exact.reason`.
+- `auto` does not use it (it is 10 to 1000 times slower than the dense kernel,
+  and every `auto` result stays what it was); `QASSERT_EXACT_AUTO=1` makes
+  `auto` prefer it up to 12 qubits. Details: [docs/engines.md](docs/engines.md)
+  and DESIGN.md.
+
 **Cross-check.** `engine="cross-check"` runs the two strongest *independent*
 engines (different implementations) that support the input and compares their
 verdicts; a pass against a fail is verdict `error` with QA907. With the
-adapters installed, statevector checks pair `statevector` with `aer` (or with
-`mps` without Aer), and `trace` pairs `statevector` with `aer`.
+adapters installed, statevector checks pair `statevector` with `exact` when the
+circuit is in its gate set and within its limits, otherwise with `aer` (or
+`mps` without Aer); `equiv` pairs `exact` with `qcec` in that case (and
+`qcec` with `statevector` otherwise); `trace` pairs `statevector` with `aer`.
 
 **Extras and switches.** Without `qiskit-aer`, `aer` is listed as unavailable
-and nothing else changes. `QASSERT_DISABLE_ENGINES=aer,mps` hides plugins,
+and nothing else changes. `QASSERT_DISABLE_ENGINES=aer,mps,exact` hides plugins,
 `QASSERT_ENGINE_PLUGINS=0` hides all of them, and `QASSERT_AUTO_BUDGET=<cost>`
 makes `auto` refuse engines whose estimated cost (in amplitude updates) is
 higher. Writing your own engine: [docs/engines.md](docs/engines.md).
@@ -721,8 +758,9 @@ higher. Writing your own engine: [docs/engines.md](docs/engines.md).
 ## Determinism and limits
 
 - **No sampling and no AI.** Checks use exact statevector and operator
-  simulation, exact enumeration of measurement outcomes, or a formal QCEC
-  check. For a fixed `seed`, `cost` gives the same result every time. One
+  simulation (in floating point, or in exact arithmetic with
+  `engine="exact"`), exact enumeration of measurement outcomes, or a formal
+  QCEC check. For a fixed `seed`, `cost` gives the same result every time. One
   caveat: QCEC races several checkers, so for differences close to its
   tolerance the informational `details.qcec_outcome` can vary between runs.
 - **Size limits** (details under [Checks](#checks)).

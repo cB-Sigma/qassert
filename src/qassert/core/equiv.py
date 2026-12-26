@@ -101,6 +101,8 @@ TOOL = "equiv"
 
 #: "auto" uses dense operators up to this width and QCEC above it.
 AUTO_OPERATOR_QUBITS = 10
+#: "auto" uses an exact-arithmetic engine (when one asks to be used by "auto") up to this width.
+AUTO_EXACT_QUBITS = 6
 #: Largest width for method="operator" and for exact decisions after QCEC.
 MAX_OPERATOR_QUBITS = _sim.MAX_UNITARY_QUBITS
 #: Qubit permutations (QA202) are searched exhaustively up to this width.
@@ -1190,14 +1192,19 @@ def _equiv(
     n = frame.n
 
     # ---- engine: dense operators (`auto` up to AUTO_OPERATOR_QUBITS qubits), else an equivalence checker
+    # (exact-arithmetic unitaries come first for the engines that provide them; `auto` only considers
+    # those that ask for it, see Capability.auto_min_qubits)
     strategies = []
     if method in ("auto", "operator"):
+        strategies.append(Strategy(_engines.EXACT_UNITARY, (pa, pb), auto_max_qubits=AUTO_EXACT_QUBITS))
         limit = AUTO_OPERATOR_QUBITS if method == "auto" else None
         strategies.append(Strategy(_engines.UNITARY, (pa, pb), auto_max_qubits=limit))
     if method in ("auto", "qcec"):
         strategies.append(Strategy(_engines.EQUIVALENCE, (pa, pb)))
     choice = session.select(strategies)
-    use_operator = method == "operator" if choice is None else choice.operation == _engines.UNITARY
+    use_operator = (
+        method == "operator" if choice is None else choice.operation in (_engines.UNITARY, _engines.EXACT_UNITARY)
+    )
     if choice is None:
         if use_operator:
             message = f"{n} qubits is too large for method='operator' (limit {MAX_OPERATOR_QUBITS})."
@@ -1227,9 +1234,14 @@ def _equiv(
     elif use_operator:
         details["method"] = "operator"
         try:
-            result = _operator_check(
-                pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info, engine=choice.engine
-            )
+            if choice.operation == _engines.EXACT_UNITARY:
+                result = _exact_operator_check(
+                    pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info, choice, session
+                )
+            else:
+                result = _operator_check(
+                    pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info, engine=choice.engine
+                )
         except _NotUnitary:
             return instrument()  # a composite instruction that resets or measures inside
     else:
@@ -1475,6 +1487,75 @@ def _operator_check(
     summary = f"The circuits are not equivalent{tail} (process fidelity {fmt(process_fidelity)})"
     summary += f"; likely cause: {findings[1].message}" if len(findings) > 1 else "."
     return done("fail", summary, findings)
+
+
+class _Matrices:
+    """Stands in for an engine in :func:`_operator_check`: hands out matrices computed beforehand."""
+
+    def __init__(self, matrices: dict[int, np.ndarray]) -> None:
+        self._matrices = matrices
+
+    def unitary(self, prepared: Prepared) -> np.ndarray:
+        return self._matrices[id(prepared)]
+
+
+def _exact_operator_check(
+    pa: Prepared,
+    pb: Prepared,
+    frame: _Frame,
+    atol: float,
+    up_to_global_phase: bool,
+    measured: bool,
+    metrics: dict[str, Any],
+    details: dict[str, Any],
+    info: list[Finding],
+    choice: Any,
+    session: _session.Session,
+) -> CheckResult:
+    """The operator check on unitaries computed in exact arithmetic.
+
+    The dense comparison (:func:`_operator_check`) runs on the exact unitaries converted to floats
+    and gives the verdict, metrics and diagnoses; the criterion is then decided again in exact
+    arithmetic (:mod:`qassert.core._exactcheck`).
+    """
+    from qassert.core import _exactcheck
+
+    exact = []
+    for label, prepared in (("a", pa), ("b", pb)):
+        try:
+            exact.append(_exactcheck.exact_unitary(choice, prepared, f"circuit {label}"))
+        except _engines.EngineUnsupported as exc:
+            problem = exc.detail if isinstance(exc.detail, Unsupported) else Unsupported(-1, "non_unitary", exc.reason)
+            raise _NotUnitary(label, problem) from exc
+    xa, xb = exact
+    floats = _Matrices({id(pa): xa.to_dense(), id(pb): xb.to_dense()})
+    result = _operator_check(pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info, engine=floats)
+    decision: str | None = None
+    reason: str | None = None
+    if result.verdict in ("pass", "fail"):
+        try:
+            decision = _exactcheck.decide_unitary(xa, xb, atol, up_to_global_phase, measured)
+        except _exactcheck.Undecided as exc:
+            reason = exc.reason
+        except ArithmeticError as exc:  # the sign of an exact number was not found within the precision limit
+            reason = str(exc)
+        except Exception as exc:  # noqa: BLE001 - a fault in the exact decision must not escape as a traceback
+            raise _session.EngineFailure(choice.name, "the exact decision", exc) from exc
+    block = _exactcheck.record(
+        max(xa.order, xb.order), _exactcheck.labelled(xa, "a") + _exactcheck.labelled(xb, "b")
+    )
+    # float distances the dense comparison measured: phase-free and measured bounds, and the strict
+    # distance |e^{i theta} - 1| of a pure global phase
+    measured_distances = [metrics.get(key) for key in (
+        "operator_distance_lower_bound", "operator_distance_upper_bound",
+        "measured_distance_lower_bound", "measured_distance_upper_bound",
+    )]
+    theta = _compare_unitaries(floats.unitary(pa), floats.unitary(pb))[1]
+    measured_distances.append(2.0 * abs(math.sin(theta / 2.0)))
+    return _exactcheck.combine(
+        result, decision, reason, block, session, what="unitaries", mismatch_code="QA201",
+        margin=_exactcheck.at_margin(atol, measured_distances),
+    )
 
 
 def _qcec_check(
