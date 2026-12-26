@@ -88,6 +88,8 @@ MAX_STABILIZER_DIAGNOSIS_QUBITS = 512
 MAX_STABILIZER_SWAP_CANDIDATES = 2000
 #: Most probability-target entries compared on the query-state (MPS) path.
 MAX_QUERY_OUTCOMES = 4096
+#: `auto` uses an exact-arithmetic engine (when one asks to be used by `auto`) up to this width.
+AUTO_EXACT_QUBITS = 12
 
 LAYOUT_APPLIED_NOTE = (
     "The circuit carries a transpiler layout, which was undone: qubit indices are those of the original "
@@ -753,7 +755,73 @@ def _assert_state(
     clbits: Sequence[int] | None,
     session: _session.Session,
 ) -> CheckResult:
-    """The check behind :func:`assert_state`; ``session`` selects the engine."""
+    """The check behind :func:`assert_state`; ``session`` selects the engine.
+
+    With an engine that simulates in exact arithmetic (operation ``exact_state``) the dense
+    comparison below runs on the exact state converted to floats, and the same criterion is then
+    decided again in exact arithmetic (:mod:`qassert.core._exactcheck`).
+    """
+    exact: dict[str, Any] = {}
+    result = _assert_state_dense(
+        circuit,
+        target,
+        atol=atol,
+        up_to_global_phase=up_to_global_phase,
+        qubits=qubits,
+        apply_layout=apply_layout,
+        per_outcome=per_outcome,
+        clbits=clbits,
+        session=session,
+        exact=exact,
+    )
+    if not exact:
+        return result
+    from qassert.core import _exactcheck
+
+    x, choice = exact["state"], exact["choice"]
+    notes = _exactcheck.labelled(x, "circuit")
+    order = x.order
+    decision: str | None = None
+    reason: str | None = None
+    source: str | None = None
+    if result.verdict in ("pass", "fail"):
+        try:
+            tgt = _exactcheck.exact_target(target, len(exact["sel"]), choice, apply_layout)
+            source = tgt.source
+            notes += tgt.interpretations
+            if tgt.state is not None:
+                order = max(order, tgt.state.order)
+            decision = _exactcheck.decide_state(x, exact["n"], exact["sel"], tgt, float(atol), bool(up_to_global_phase))
+        except _exactcheck.Undecided as exc:
+            reason = exc.reason
+        except ArithmeticError as exc:  # the sign of an exact number was not found within the precision limit
+            reason = str(exc)
+        except (_session.EngineFailure, _engines.EngineUnsupported):
+            raise
+        except Exception as exc:  # noqa: BLE001 - a fault in the exact decision must not escape as a traceback
+            raise _session.EngineFailure(choice.name, "the exact decision", exc) from exc
+    block = _exactcheck.record(order, notes, target=source)
+    measured = [session._evidence.get("distance"), result.metrics.get("trace_distance"), exact.get("leak")]
+    return _exactcheck.combine(
+        result, decision, reason, block, session, what="state", mismatch_code="QA101",
+        margin=_exactcheck.at_margin(float(atol), measured),
+    )
+
+
+def _assert_state_dense(
+    circuit: QuantumCircuit,
+    target: Any,
+    *,
+    atol: float,
+    up_to_global_phase: bool,
+    qubits: Sequence[int] | None,
+    apply_layout: bool,
+    per_outcome: bool | None,
+    clbits: Sequence[int] | None,
+    session: _session.Session,
+    exact: dict[str, Any],
+) -> CheckResult:
+    """The dense comparison. When the selected engine is an exact one, ``exact`` receives its state."""
     if isinstance(atol, bool) or not isinstance(atol, numbers.Real) or not math.isfinite(atol) or atol <= 0:
         return input_error(TOOL, f"atol must be a positive finite number, got {atol!r}")
     atol = float(atol)
@@ -845,9 +913,12 @@ def _assert_state(
             )
         )
 
-    # ---- engine: a dense statevector when one fits, else a stabilizer state, else a query state (MPS)
+    # ---- engine: a dense statevector when one fits, else a stabilizer state, else a query state (MPS).
+    # An exact-arithmetic state comes first for the engines that provide one; `auto` only considers
+    # them when they ask for it (Capability.auto_min_qubits), so by default it starts at the dense one.
     choice = session.select(
         [
+            Strategy(_engines.EXACT_STATE, (prepared,), auto_max_qubits=AUTO_EXACT_QUBITS),
             Strategy(_engines.STATEVECTOR, (prepared,)),
             Strategy(_engines.STABILIZER_STATE, (prepared,)),
             Strategy(_engines.QUERY_STATE, (prepared,)),
@@ -890,7 +961,14 @@ def _assert_state(
         )
 
     try:
-        raw = choice.engine.statevector(prepared)
+        if choice.operation == _engines.EXACT_STATE:
+            from qassert.core import _exactcheck
+
+            exact_state = _exactcheck.exact_state(choice, prepared, "the circuit")
+            raw = exact_state.to_dense()
+            exact.update(state=exact_state, choice=choice, n=n, sel=sel)
+        else:
+            raw = choice.engine.statevector(prepared)
         state, error_bound = _engines.unwrap(raw)
         if choice.guarantee == "bounded" and not isinstance(raw, _engines.Bounded):
             error_bound = None  # an approximate engine that reports no bound cannot back a verdict
@@ -924,6 +1002,8 @@ def _assert_state(
         # Ancillas are the high bits: the part of the state with every ancilla in |0> is state[:2**n].
         leak = float(np.sum(np.abs(state[2**n :]) ** 2))
         leak_norm = math.sqrt(leak)
+        if exact:
+            exact["leak"] = leak_norm
         if leak_norm > atol:
             session.evidence(atol=atol, distance=leak_norm, error_bound=error_bound)
             return _ancilla_failure(state, n, total, leak, atol, k, details, info)

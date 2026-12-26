@@ -21,7 +21,7 @@ from typing import Any, Iterator, Mapping, Sequence
 
 #: The guarantee scale, strongest first.
 #:
-#: * ``proven``    - exact arithmetic, no floating point (reserved for a future exact engine);
+#: * ``proven``    - exact arithmetic, no floating point (the ``exact`` engine, see :class:`ExactArray`);
 #: * ``formal``    - a decision procedure (e.g. QCEC "equivalent" / "not equivalent");
 #: * ``exact``     - an exact algorithm carried out in floating point, within the stated tolerance;
 #: * ``bounded``   - an approximation that comes with a rigorous, reported error bound;
@@ -65,6 +65,13 @@ DYNAMIC = "dynamic"
 #: ``query_state(prepared)``. See :class:`QueryState`.
 QUERY_STATE = "query_state"
 
+#: Final statevector of a unitary circuit in exact arithmetic: ``exact_state(prepared, initial=None)``
+#: returns an :class:`ExactArray` of shape ``(2**n,)``.
+EXACT_STATE = "exact_state"
+#: Full unitary matrix in exact arithmetic: ``exact_unitary(prepared)`` returns an
+#: :class:`ExactArray` of shape ``(2**n, 2**n)`` (rows are outputs).
+EXACT_UNITARY = "exact_unitary"
+
 OPERATIONS: tuple[str, ...] = (
     STATEVECTOR,
     TRAJECTORY,
@@ -75,11 +82,13 @@ OPERATIONS: tuple[str, ...] = (
     EQUIVALENCE,
     DYNAMIC,
     QUERY_STATE,
+    EXACT_STATE,
+    EXACT_UNITARY,
 )
 
 #: Gate sets an engine can declare. The vocabulary is open (any string is accepted); these are the
 #: ones qassert itself uses.
-GATE_SETS: tuple[str, ...] = ("any", "clifford", "clifford+t")
+GATE_SETS: tuple[str, ...] = ("any", "clifford", "clifford+t", "clifford+t+pi/2^k")
 
 #: Names that select a mode instead of an engine; no engine may use them.
 RESERVED_NAMES: tuple[str, ...] = ("auto", "cross-check")
@@ -190,6 +199,55 @@ class EquivalenceOutcome:
         return self.criterion in DECISIVE_CRITERIA
 
 
+@dataclass(frozen=True)
+class ExactArray:
+    """An array of complex numbers given exactly, as elements of ``Z[1/2][zeta]``.
+
+    ``zeta = exp(2 pi i / order)`` with ``order`` a power of two ``>= 4``.
+    Entry ``x`` of the array is::
+
+        2**-exponent * sum_j coefficients[x, j] * zeta**j        (0 <= j < order / 2)
+
+    ``coefficients`` is an integer numpy array (``int64``, or ``object`` dtype
+    holding Python integers) whose last axis has length ``order // 2``; the
+    leading axes are the shape of the array (``(2**n,)`` for a state,
+    ``(2**n, 2**n)`` for a unitary, little-endian like every other result).
+    Because ``zeta**0 .. zeta**(order/2 - 1)`` is a basis of ``Q(zeta)`` over
+    ``Q``, two arrays with the same order and exponent are equal iff their
+    coefficients are: equality needs no tolerance.
+
+    ``interpretations`` lists every float of the circuit that had to be *read*
+    as an exact number to get here (for the ``exact`` engine: each rotation
+    angle read as ``pi m / 2**k``), one dict per float with at least ``gate``,
+    ``qubits``, ``value`` and ``interpreted_as``. They are reported with the
+    result, because they are the one step of a ``proven`` verdict that is not
+    arithmetic. An engine must not return an ``ExactArray`` for a circuit
+    containing a float it cannot read exactly.
+    """
+
+    coefficients: Any
+    order: int
+    exponent: int = 0
+    interpretations: tuple[Any, ...] = ()
+
+    def __post_init__(self) -> None:
+        order, exponent = self.order, self.exponent
+        if isinstance(order, bool) or not isinstance(order, int) or order < 4 or order & (order - 1):
+            raise ValueError(f"order must be a power of two >= 4, got {order!r}")
+        if isinstance(exponent, bool) or not isinstance(exponent, int) or exponent < 0:
+            raise ValueError(f"exponent must be an integer >= 0, got {exponent!r}")
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return tuple(self.coefficients.shape[:-1])
+
+    def to_dense(self) -> Any:
+        """The array in floating point (complex numpy array): for display and diagnoses, never for a decision."""
+        from qassert.core import _cyclo
+
+        return _cyclo.to_complex(self.coefficients, self.order, self.exponent)
+
+
 class EngineUnsupported(Exception):
     """Raised by an operation when the engine cannot handle this particular input.
 
@@ -252,6 +310,15 @@ class Engine(ABC):
         try, not to succeed (see :class:`EngineUnsupported`).
         """
 
+    def explain(self, circuit: Any, operation: str, *, num_qubits: int | None = None) -> str | None:
+        """Why :meth:`estimate` returns None for this input, in one sentence (None: no specific reason).
+
+        Optional. Used for the rejection reason in ``details.engine.selection``
+        and in the QA906 message of a forced engine. Same rules as
+        :meth:`estimate`: cheap, deterministic, no side effects.
+        """
+        return None
+
     def describe(self) -> dict[str, Any]:
         """JSON-serialisable description (used by ``qassert.engines.available(details=True)``)."""
         return {
@@ -313,6 +380,16 @@ class Engine(ABC):
         """Final state from |0...0> as a :class:`QueryState` (wrapped in ``Bounded`` when approximate)."""
         raise EngineUnsupported(f"engine '{self.name}' does not implement '{QUERY_STATE}'")
 
+    def exact_state(self, prepared: Any, initial: Any = None) -> Any:
+        """Final statevector as an :class:`ExactArray` of shape ``(2**n,)``, from |0...0> or from
+        ``initial`` (an :class:`ExactArray`)."""
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{EXACT_STATE}'")
+
+    def exact_unitary(self, prepared: Any) -> Any:
+        """Full unitary as an :class:`ExactArray` of shape ``(2**n, 2**n)`` (rows are outputs), global
+        phase included."""
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{EXACT_UNITARY}'")
+
 
 class QueryState(ABC):
     """What ``Engine.query_state`` returns: a state on ``num_qubits`` qubits that answers queries.
@@ -364,6 +441,8 @@ _METHOD_OF = {
     EQUIVALENCE: "equivalence",
     DYNAMIC: "simulate_dynamic",
     QUERY_STATE: "query_state",
+    EXACT_STATE: "exact_state",
+    EXACT_UNITARY: "exact_unitary",
 }
 
 

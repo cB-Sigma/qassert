@@ -164,7 +164,7 @@ def evaluate_strategy(
                 reason = f"estimate() raised {type(exc).__name__}: {exc}"
                 break
             if cost is None:
-                reason = _unsupported_reason(cap, width)
+                reason = _explained(engine, circuit, operation, strategy.num_qubits) or _unsupported_reason(cap, width)
                 break
             if isinstance(cost, bool) or not isinstance(cost, (int, float)) or math.isnan(cost) or cost < 0 \
                     or math.isinf(cost):
@@ -179,6 +179,18 @@ def evaluate_strategy(
             builtin = registry.source(name) == "builtin" and registry.get(name) is engine
             out.candidates.append(Candidate(engine, operation, cap.guarantee, total, index, builtin))
     return out
+
+
+def _explained(engine: Engine, circuit: Any, operation: str, num_qubits: int | None) -> str | None:
+    """The engine's own reason for declining (``Engine.explain``), when it gives one."""
+    explain = getattr(engine, "explain", None)
+    if not callable(explain):
+        return None
+    try:
+        reason = explain(circuit, operation, num_qubits=num_qubits)
+    except Exception:  # noqa: BLE001 - a faulty explain() must not break the check
+        return None
+    return reason if isinstance(reason, str) and reason else None
 
 
 def _unsupported_reason(cap: Any, width: int) -> str:

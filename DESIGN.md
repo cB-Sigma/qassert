@@ -21,6 +21,9 @@ src/qassert/
     _dynstate.py     assert_state for dynamic circuits and classical distributions
     _dynequiv.py     equiv for dynamic circuits (quantum instruments)
     _mps.py          matrix-product-state simulation with a rigorous error bound (used by the mps engine)
+    _cyclo.py        exact arithmetic in Z[1/2][zeta_N]: ring elements, exact sign, angle recognition
+    _exactsim.py     exact simulation of Clifford+T+pi/2^k circuits (used by the exact engine)
+    _exactcheck.py   assert_state / equiv decided in exact arithmetic (confidence "proven")
     cost.py          cost()
   engines/           pluggable simulation / verification engines (see "Engines")
     base.py          Engine, Capability, guarantee scale, operations
@@ -34,6 +37,7 @@ src/qassert/
     branch.py        built-in: dynamic circuits (branch enumeration, density fallback)
     aer.py           bundled adapter (plugin): Qiskit Aer statevector / unitary, needs qassert[aer]
     mps.py           bundled adapter (plugin): matrix-product states, guarantee "bounded"
+    exact.py         bundled engine (plugin): exact arithmetic, guarantee "proven"
   _deadline.py       run_check(): any core check under a wall-clock limit
   io.py              load_circuit(), load_target(), load_target_for()
   cli.py             `qassert` command
@@ -436,6 +440,7 @@ class Engine(ABC):
     capabilities: Mapping[str, Capability]          # {operation: Capability}
 
     def estimate(self, circuit, operation, *, num_qubits=None) -> float | None
+    def explain(self, circuit, operation, *, num_qubits=None) -> str | None   # optional: why estimate is None
     def supports(self, operation) -> bool
     def guarantee(self, operation) -> str | None
     def describe(self) -> dict
@@ -450,6 +455,8 @@ class Engine(ABC):
     def equivalence(self, a, b, *, atol, timeout, tolerance_factor=1.0) -> EquivalenceOutcome
     def simulate_dynamic(self, circuit, **options) -> Ensemble
     def query_state(self, prepared) -> QueryState
+    def exact_state(self, prepared, initial=None) -> ExactArray
+    def exact_unitary(self, prepared) -> ExactArray
 
 @dataclass(frozen=True)
 class Capability:
@@ -469,7 +476,14 @@ class Capability:
   circuit), `query_state` (final state of a unitary circuit as an object that
   answers `norm_squared`, `overlap`, `difference_norm` (no cancellation),
   `probabilities` of chosen outcomes and `project_zero`, for widths no dense
-  simulation reaches; `qassert.engines.QueryState`).
+  simulation reaches; `qassert.engines.QueryState`), `exact_state` and
+  `exact_unitary` (the final state / the unitary in exact arithmetic, as a
+  `qassert.engines.ExactArray`; see "Exact arithmetic").
+- **`explain`** (optional) returns the reason `estimate` is None for an input
+  in one sentence; it becomes the rejection reason in
+  `details.engine.selection.rejected` and the QA906 message of a forced
+  engine. Without it the reason is derived from the capability (width limit,
+  gate set).
 - **`auto_min_qubits`** on a capability: `engine="auto"` does not consider the
   engine for that operation below that width (it is neither a candidate nor
   listed as rejected); forced engines and cross-check ignore it. It lets an
@@ -550,6 +564,8 @@ built-ins: they lose exact ties to built-ins and can be switched off with
 | | | unitary | any | 12 qubits | exact | never (auto's operator limit is 10) |
 | `mps` | `qassert-mps` | query_state | any | none (bond dimension `QASSERT_MPS_MAX_BOND`, 256) | bounded | from 25 qubits |
 | | | statevector | any | 24 qubits | bounded | never |
+| `exact` | `qassert-exact` | exact_state | clifford+t+pi/2^k | 14 qubits, less for large rings | proven | never (opt-in: `QASSERT_EXACT_AUTO=1`, then up to 12 qubits) |
+| | | exact_unitary | clifford+t+pi/2^k | 7 qubits, less for large rings | proven | never (opt-in, then up to 6 qubits) |
 
 `aer` needs `qiskit-aer` (`qassert[aer]`); without it the registry lists it as
 a plugin that failed to load. `mps` is numpy only (`core._mps`); its error
@@ -558,6 +574,7 @@ weight, which bounds the 2-norm error of the final state (derivation in
 `core/_mps.py`: each split is an orthogonal projection in canonical form with
 error exactly `sqrt(delta_t)`, and the triangle inequality accumulates them
 through unitary gates). A run whose bound exceeds 1 stops and is inconclusive.
+`exact` is pure Python and numpy; it is described under "Exact arithmetic".
 
 ### Guarantee scale and confidence
 
@@ -565,7 +582,7 @@ Ordered, strongest first:
 
 | guarantee | meaning | `confidence` of a pass / fail it backs |
 |---|---|---|
-| `proven` | exact arithmetic, no floating point (reserved: no built-in engine) | `proven` |
+| `proven` | exact arithmetic, no floating point (the `exact` engine) | `proven` |
 | `formal` | a decision procedure (QCEC equivalent / not equivalent) | `formal` |
 | `exact` | an exact algorithm in floating point, within the stated tolerance | `exact` |
 | `bounded` | an approximation with a rigorous, reported error bound | `bounded` |
@@ -576,13 +593,16 @@ pass or fail: `confidence = weaker(claim, guarantee)`, where `guarantee` is the
 guarantee of the engine result the verdict rests on and `claim` is what the
 check itself states (default `exact`: checks compare in floating point, so a
 `proven` or `formal` object compared densely is `exact`; the QCEC path claims
-`formal`). For inconclusive and error results the confidence is the check's
+`formal`; the exact-arithmetic path claims `proven` only for a verdict that an
+exact decision procedure confirmed). For inconclusive and error results the confidence is the check's
 own (`none`, or `heuristic` / `formal` where the check knows something), capped
 at the guarantee. `Confidence` gained `"proven"` and `"bounded"`; `exact`,
 `formal`, `heuristic` and `none` keep their meaning.
 
 The guarantee a verdict rests on is normally the selected engine's declared
-guarantee for the operation. A check overrides it with `Session.back(...)` in
+guarantee for the operation. On the exact-arithmetic path a check lowers it to
+`exact` with `Session.back(...)` when the comparison had to be done in floating
+point (see "Exact arithmetic"). Otherwise a check overrides it in
 three places, all in `equiv`: a QCEC answer that is not decisive (`heuristic`);
 a fail decided by exact simulation of probe inputs, or a pass decided by the
 dense comparison, after QCEC (`exact`, `details.engine.backed_by` says so); a
@@ -632,6 +652,155 @@ an MPS never truncates (`eps_t = 0`). Reduced states of a strict subset and
 statevector targets wider than 24 qubits are inconclusive there. `equiv` and
 `trace` report none; a bounded engine used there yields inconclusive.
 
+### Exact arithmetic (the `exact` engine, guarantee `proven`)
+
+`engines/exact.py` simulates in the ring `Z[1/2][zeta_N]`, `zeta_N =
+exp(2 pi i / N)`, `N` a power of two: every amplitude is `2^-e sum_j c_j
+zeta_N^j` with Python integers `c_j` (`0 <= j < N/2`, a basis of `Q(zeta_N)`,
+so a number has exactly one such form and equality needs no tolerance).
+`sqrt(2) = zeta_8 - zeta_8^3` is in the ring, so `1/sqrt(2) = sqrt(2)/2` needs
+nothing extra. `core/_cyclo.py` is the arithmetic, `core/_exactsim.py` the
+simulator, `core/_exactcheck.py` the exact decisions. No float takes part in
+the simulation or in a decision.
+
+**Result type.** `ExactArray(coefficients, order, exponent, interpretations)`:
+an integer numpy array whose last axis has length `order / 2` (`int64` while a
+bound on the largest coefficient proves that the next gate cannot overflow,
+Python integers from then on), the ring order `N` and the common denominator
+`2^exponent`. `exact_state` returns shape `(2^n,)`, `exact_unitary`
+`(2^n, 2^n)`; `to_dense()` converts to floats for display.
+
+**Gate set** (`clifford+t+pi/2^k`). Clifford gates, T, and phases / rotations
+by multiples of `pi/2^k`, `k <= max_k` (10; `QASSERT_EXACT_MAX_K`):
+`p u1 rz rx ry r u u2 u3 rzz`, their controlled forms (`cx ccx mcx cp crz cu
+cswap mcphase ...`, open controls), and everything whose definition reduces to
+these (`rxx`, `ecr`, `QFTGate`, user-defined gates). The ring order is the
+smallest that holds the circuit's phases: 8 for Clifford+T, `2^(k+1)` for
+`p(pi/2^k)`, `2^(k+2)` for `rz(pi/2^k)` (half angles).
+
+**How an operation is read: by class, never by name.** A Qiskit standard gate
+(`_sim.is_standard_gate`: the class that owns the name) with a matrix written
+out in `_exactsim` is applied from that matrix; a standard controlled gate is
+its base gate under controls (`CUGate` adds its fourth parameter as a phase).
+Any other standard gate and any gate without a matrix of its own (a
+user-defined gate, `qc.to_gate()`, a gate from an OpenQASM file) is expanded
+through its `definition`, the definition's global phase included (under
+controls it becomes a controlled phase). So a user-defined gate *called* `h`
+whose definition is an X is an X. A gate defined by a float matrix that is not
+a standard gate (`UnitaryGate`, a custom class with `__array__`, a standard
+gate that was renamed) is declined: its entries are floats.
+
+**The one interpretation step: angles.** Qiskit stores angles as floats, and
+no non-zero float is a rational multiple of pi. `_cyclo.recognise_angle` reads
+a float `theta` as `pi m / 2^k` only when `|theta - pi m / 2^k| <= 8 ulp(theta)`
+(decided with rational arithmetic and 150-digit bounds on pi; 8 units in the
+last place is what `3*pi/4 - pi` and similar one- or two-step float
+expressions need). `0.0` is exactly 0; a tiny non-zero gate angle is never 0.
+For a *global phase* (of the circuit or of a definition) the tolerance is 8
+ulps of `2 pi` (7.1e-15) in absolute terms, because Qiskit itself keeps global
+phases modulo `2 pi` in floating point (`qc.compose(qc.inverse())` has a phase
+like `4e-16`). Any other angle (`0.3`, `pi/4 + 1e-10`, `pi/3`, a finer grid than
+`max_k`, a symbolic parameter) makes the engine decline the whole circuit:
+`estimate` returns None, `explain` names the angle, a forced engine gives
+QA906, and `auto` / cross-check simply do not use it. Every angle that was read
+this way is in `details.exact.interpreted_angles` (`circuit`, `instruction`,
+`gate` with the path through definitions, `qubits`, `parameter`, `value`,
+`value_repr` (all digits), `interpreted_as`, `m`, `k`), together with
+`angle_rule`. "Proven" therefore means: proven for the circuit with those
+angles read as stated; nothing else is assumed.
+
+**What the checks do with it** (`core/_exactcheck.py`). With an engine chosen
+for `exact_state` / `exact_unitary`, `assert_state` and `equiv` (operator
+method)
+
+1. convert the exact result to floats and run the ordinary dense comparison:
+   verdict, metrics, diagnoses and JSON are those of the dense path;
+2. decide the same pass criterion again in exact arithmetic. `atol` is a
+   float, i.e. an exact binary rational, and is used as that number. Signs of
+   real ring elements (`x <= atol^2` and the like) are decided by integer
+   interval arithmetic with certified bounds on `cos(2 pi j / N)`, the
+   precision doubling until the interval excludes 0 (zero itself is recognised
+   exactly first);
+3. combine: equal verdicts give the dense result with confidence `proven`; no
+   exact decision gives the dense result with confidence `exact`
+   (`details.engine.guarantee = "exact"`, `backed_by = "floating-point
+   comparison of the exactly simulated state"`, `details.exact.reason`);
+   different verdicts where the dense comparison measured a distance within
+   rounding error of `atol` (1e-12 + 1e-9 atol) give the exact verdict with
+   confidence `proven` and a summary that says so; different verdicts anywhere
+   else mean one of the two comparisons is wrong and give verdict **error**
+   (QA907), never a verdict.
+
+Exact decisions (`a` is the state with ancillas projected on |0>, `t` the
+target, both exact):
+
+| comparison | decided exactly as |
+|---|---|
+| ancillas returned to \|0> | `leak^2 <= atol^2` |
+| state, all qubits, up to global phase | `(\|\|a\|\|^2 - atol^2) \|\|t\|\|^2 <= \|<t\|a>\|^2` |
+| state, all qubits, with the phase | `(\|\|a\|\|^2 + 1 - atol^2) \|\|t\|\| <= 2 Re<t\|a>` (squared with the signs taken into account, so `\|\|t\|\| = sqrt(3)` of a W state is no obstacle) |
+| probabilities | `1/2 sum_i \|p_i - q_i\| <= atol`, each sign exact |
+| state on a subset of qubits | pass if `sqrt(1 - F) <= atol`, fail if `1 - F > atol` (`1 - F <= D <= sqrt(1 - F)` for a pure target), undecided in between |
+| `equiv`, `U_b = c U_a` exactly | phase-free distance 0; strict distance `\|c - 1\| <= atol` |
+| `equiv`, not proportional | fail if `sqrt(2 - 2 \|<psi\|U_a^dagger U_b\|psi>\|) > atol` for a witness `psi` (a basis state, or `(\|x> + i^s \|y>)/sqrt(2)`) picked from the float matrices and then evaluated exactly; undecided otherwise |
+| `equiv`, `compare="measured"` | pass if every row of `U_b` is an exact multiple of the row of `U_a`; undecided otherwise |
+
+**Targets, and the rule for float targets.** A target is *exact* when nothing
+about it was rounded or renormalised:
+
+- a named state (the same Clifford circuit as the dense path, simulated
+  exactly; W on more than two qubits as an integer vector with its norm
+  `sqrt(k)` handled exactly);
+- a target circuit the engine can simulate (its angles are listed too);
+- a `{bitstring: probability}` dict whose values, taken as the exact numbers
+  they are (an `int`, a `Fraction`, or a float as the binary rational it is),
+  sum to exactly 1: `{"00": 0.5, "11": 0.5}`;
+- a float statevector whose entries, as binary rationals, have squared norm
+  exactly 1: `[0.5, 0.5, 0.5, 0.5]`, `[0, 1j]`.
+
+Any other float target (`[0.7071067811865476, 0, 0, 0.7071067811865476]`,
+`{"0": 1/3, "1": 2/3}`) is a floating-point object that the check renormalises
+in floating point. The state is still simulated exactly, but the comparison
+with such a target is a floating-point comparison, so the result is confidence
+`exact`, not `proven`. Considered and rejected: comparing the exact state with
+the float target read as exact rationals and calling that `proven` (it would
+be a proof about numbers the user did not mean, a rounded `1/sqrt(2)`), and
+guessing the intended exact value of each float entry (a second interpretation
+step, much less clear-cut than the one for angles).
+
+**Tripwire.** Every `ExactArray` an engine returns is validated (type, shape,
+integers), must have exact unit norm (columns of a unitary), and is compared
+with the dense float kernel (`1e-8`). A failure is an `EngineFailure` (verdict
+"error", QA906). These checks can only turn a result into an error; they never
+contribute to a pass or fail.
+
+**Limits.** `exact_state` up to 14 qubits, `exact_unitary` up to 7; with
+`d = N/2` integers per amplitude, `entries * d <= 2^22` and `entries * d^2 <=
+2^26` (the work of an exact norm or overlap). So Clifford+T (`d = 4`) reaches
+the width limits; a QFT on `n` qubits (`d = 2^(n-1)`) is checked as a state up
+to 9 qubits and as a unitary up to 7; `p(pi/1024)` (`d = 1024`) up to 6 qubits
+as a state. Speed: about 1 ms per gate at 14 qubits while the coefficients fit
+`int64`, 10-100 times slower once they do not (long non-Clifford sequences:
+the coefficients grow by about one bit per two T gates). Not offered: `trace`,
+dynamic circuits, `method="qcec"` (QA906 when forced).
+
+**Selection: `auto` does not use `exact` unless asked.** The capabilities set
+`auto_min_qubits` above their own width limit, so with default settings the
+engine is neither a candidate nor listed as rejected under `engine="auto"`:
+every `auto` result is byte-for-byte what it is without the engine (tested).
+It is used with `engine="exact"` and as the strongest candidate of
+`engine="cross-check"`. `QASSERT_EXACT_AUTO=1` (or `ExactEngine(auto=True)`)
+makes `auto` prefer it where it applies (up to 12 qubits for states, 6 for
+unitaries): the results are then the dense ones with confidence `proven`
+instead of `exact`, `details.engine` naming `exact`, plus `details.exact`.
+Reasons for the default: (1) every existing output stays as it is, which is
+the rule the adapters already follow (`auto_min_qubits`); (2) the engine is
+pure Python, 10 to 1000 times slower than the dense kernel, and `auto` has no
+time budget for `assert_state`; (3) `proven` rests on the angle
+interpretation, which a user should opt into knowingly rather than get from a
+default; (4) the dense verdict and the exact verdict differ only within
+rounding error of `atol`, so for a yes/no answer `auto` loses nothing.
+
 ### Selection (`qassert.engines.select`, `Session.select`)
 
 A check describes what it could use as an ordered list of *strategies*, most
@@ -639,9 +808,9 @@ informative first; a strategy is one operation on one or more circuits:
 
 | check | strategies, in order |
 |---|---|
-| `assert_state`, unitary circuit | `statevector`; `stabilizer_state`; `query_state` |
+| `assert_state`, unitary circuit | `exact_state` (`auto`: only for engines that opt in, up to 12 qubits); `statevector`; `stabilizer_state`; `query_state` |
 | `assert_state`, dynamic circuit or `clbits=` | `dynamic` |
-| `equiv`, unitary circuits | `unitary` (`auto`: only up to 10 qubits; `method="qcec"` omits it); `equivalence` (`method="operator"` omits it) |
+| `equiv`, unitary circuits | `exact_unitary` (`auto`: only for engines that opt in, up to 6 qubits; `method="qcec"` omits it); `unitary` (`auto`: only up to 10 qubits; `method="qcec"` omits it); `equivalence` (`method="operator"` omits it) |
 | `equiv`, instruments | `dynamic` |
 | `trace` | `trajectory`, or `dynamic` for a dynamic circuit |
 
@@ -719,7 +888,15 @@ Dynamic circuits and `trace` have a single engine. With the bundled adapters:
 `statevector` + `aer` for `assert_state` up to 24 qubits and for `trace`
 (`aer` is exact, so it precedes `stabilizer`), `statevector` + `mps`
 (bounded) without Aer for non-Clifford circuits, and still `qcec` +
-`statevector` for `equiv` (formal comes first). Caveat: the QCEC method's
+`statevector` for `equiv` (formal comes first). With `exact` enabled (the
+default installation) and a circuit in its gate set and within its limits,
+`exact` (proven) is the strongest candidate: `assert_state` pairs
+`statevector` + `exact` and reports the `statevector` result as before
+(`auto`'s engine; same verdict, same confidence `exact`, the partner in the
+record is `exact` instead of `stabilizer` / `aer` / `mps`), and `equiv` pairs
+`exact` + `qcec` and reports the `exact` result (confidence `proven` instead
+of `exact`). The exact engine's float tripwire uses the dense kernel, but its
+verdict does not. Caveat: the QCEC method's
 exact post-checks (probe inputs; the dense decision up to 12 qubits when QCEC
 says "not equivalent") use the built-in dense kernel whatever engine was
 selected, so in an `equiv` cross-check the QCEC side is independent for its
@@ -745,7 +922,7 @@ and summaries that name it ("(engine 'x')"), while the QCEC engine keeps
   It never affects a check. `QASSERT_ENGINE_PLUGINS=0` disables discovery;
   `QASSERT_DISABLE_ENGINES=a,b` skips the named plugins (not loaded, not
   reported; built-ins cannot be disabled). The test suite runs with
-  `aer,mps` disabled except in the adapters' own tests, so it pins the
+  `aer,mps,exact` disabled except in the adapters' own tests, so it pins the
   behaviour of the built-in engines.
 - Built-in names and `auto` / `cross-check` cannot be registered or replaced.
 - Third-party engines run behind a proxy: an exception in an operation (other
@@ -773,8 +950,10 @@ A third-party engine must:
    for an exact algorithm whose floating-point error is far below any `atol` a
    user would pass; `bounded` when the result is approximate, returning
    `Bounded(value, error_bound)` with a rigorous bound; `formal` only for a
-   decision procedure; `proven` only for exact arithmetic; `heuristic`
-   otherwise;
+   decision procedure; `proven` only for exact arithmetic, returned as an
+   `ExactArray` from `exact_state` / `exact_unitary`, with every float that
+   had to be read as an exact number listed in `interpretations`;
+   `heuristic` otherwise;
 3. follow Qiskit conventions: little-endian statevectors, gate matrix bit `j`
    on `qubits[j]`, global phase included in `statevector` / `unitary`;
 4. be deterministic (fixed seeds, no dependence on thread timing) and free of
@@ -789,7 +968,7 @@ A third-party engine must:
 ## Determinism
 
 Simulation is exact (statevector, operator, branch enumeration over measurement
-outcomes) or formally checked (QCEC). Engine selection is deterministic (fixed
+outcomes; in exact arithmetic with the `exact` engine) or formally checked (QCEC). Engine selection is deterministic (fixed
 strategy order, guarantee, cost, built-in first, name) and recorded in `details.engine`. No sampling: measurements are never drawn
 at random, every outcome is followed; the probe inputs `equiv` simulates after QCEC are a fixed, seeded list
 and each is simulated exactly. `seed` fixes transpiler randomness in `cost`. Same
@@ -835,5 +1014,5 @@ to 10 decimal places.
 | QA904 | Invalid input (could not parse circuit or target, width mismatch, etc.) |
 | QA905 | A while_loop was still running with non-negligible probability at the iteration bound |
 | QA906 | Engine cannot handle this input: a forced engine does not support it (data lists the engines that can), or a third-party engine raised / returned nonsense |
-| QA907 | Engines disagree: a cross-check got "pass" from one engine and "fail" from the other (both results in data); a bug in qassert or an engine |
+| QA907 | Engines disagree: a cross-check got "pass" from one engine and "fail" from the other (both results in data), or the exact-arithmetic decision and the floating-point comparison of the same exact result disagree away from `atol`; a bug in qassert or an engine |
 | QA908 | Engine result cannot decide the check: the verdict rule turned a pass/fail into "inconclusive" (heuristic result, insufficient error bound), or a cross-check could not be completed |
