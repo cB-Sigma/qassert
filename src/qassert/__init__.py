@@ -10,13 +10,14 @@ from typing import Any
 
 from qassert._version import __version__
 
-__all__ = ["__version__", "assert_state", "trace", "equiv", "cost", "CheckResult", "Finding"]
+__all__ = ["__version__", "assert_state", "trace", "equiv", "cost", "assert_function", "CheckResult", "Finding"]
 
 _LAZY = {
     "assert_state": ("qassert.core.states", "assert_state"),
     "trace": ("qassert.core.trace", "trace"),
     "equiv": ("qassert.core.equiv", "equiv"),
     "cost": ("qassert.core.cost", "cost"),
+    "assert_function": ("qassert.core.function", "assert_function"),
     "run_check": ("qassert._deadline", "run_check"),
     "CheckResult": ("qassert.result", "CheckResult"),
     "Finding": ("qassert.result", "Finding"),

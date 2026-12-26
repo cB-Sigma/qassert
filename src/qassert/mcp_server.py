@@ -54,6 +54,8 @@ Use it to verify quantum code you write before claiming it works:
 - check_equivalence: does my rewritten/optimised/transpiled circuit still do the same thing?
 - trace_circuit: show the state after every gate, to find where a circuit goes wrong.
 - circuit_cost: gate counts and depth after transpiling to a hardware-like target.
+- assert_function: does this oracle / adder / comparator compute the classical function I intended, for
+  every input, with clean ancillas and without input-dependent phases?
 - qassert_info: finding codes, conventions and the available engines.
 Check tools take an optional `engine`: 'auto' (default), 'cross-check' (two independent engines must
 agree) or an engine name listed by qassert_info.
@@ -333,6 +335,79 @@ def circuit_cost(
     return _guard("cost", run)
 
 
+def assert_function(
+    circuit: QasmText,
+    inputs: Annotated[Union[list[int], list[list[int]], dict[str, list[int]]], Field(description=(
+        "Qubits that hold the input x. One register: [0, 1, 2] (the FIRST listed qubit is the least significant "
+        "bit of x). Several registers: [[0, 1], [2, 3]] (named x0, x1) or {\"a\": [0, 1], \"b\": [2, 3]}; the "
+        "function then takes one integer per register."))],
+    kind: Annotated[str, Field(description=(
+        "'xor' (default): bit-flip oracle |x>|y> -> |x>|y XOR f(x)>, checked for EVERY y, not only y = 0; "
+        "'compute': |x>|0> -> |x>|f(x)> (output register starts in |0>); 'permutation': in place, "
+        "|x> -> |f(x)> on the input qubits (f must be injective; an adder is {a, b} -> (a, (a + b) % 2**n)); "
+        "'phase': |x> -> (-1)^f(x) |x> (f(x) = 1 marks x, e.g. a Grover oracle)."))] = "xor",
+    outputs: Annotated[Union[list[int], list[list[int]], dict[str, list[int]], None], Field(description=(
+        "Qubits that receive f(x) (kinds 'xor' and 'compute'), same forms as `inputs`. Omit for 'permutation' "
+        "and 'phase'."))] = None,
+    truth_table: Annotated[Union[dict[str, Any], list[Any], None], Field(description=(
+        "The function as a table: an object {x: f(x)} or an array whose entry x is f(x). Keys and string values "
+        "are binary numerals of exactly the register's width, most significant bit first ('011' = 3), or decimal "
+        "numbers ('3'); with several registers give one value per register separated by commas ('3,5' / [3, 5]). "
+        "null = don't-care input. For kind 'phase' the values are 0 / 1. Give exactly one of `truth_table` and "
+        "`expression`."))] = None,
+    expression: Annotated[str | None, Field(description=(
+        "The function as an integer expression over the input register names (default name x; x0, x1, ... for "
+        "unnamed registers): + - * // % **, << >> & | ^ ~, comparisons, and / or / not, 'a if c else b', x[i] "
+        "(bit i of x), popcount(x), parity(x), min, max, abs; a tuple for several output registers; None for a "
+        "don't-care input. Examples: 'x == 5', '(a + b) % 16', 'x[0] ^ x[1]', '(a, (a + b) % 8)'. A value that "
+        "does not fit the output register is an error (reduce it with %), never truncated."))] = None,
+    ancillas: Annotated[list[int] | None, Field(description=(
+        "Qubits that start in |0> and must be returned to |0> (QA503 if not). Default: every qubit without "
+        "another role."))] = None,
+    borrowed: Annotated[list[int] | None, Field(description=(
+        "'Dirty' ancillas: qubits that may start in any state and must be returned unchanged; the oracle is "
+        "checked for every value of them."))] = None,
+    garbage: Annotated[list[int] | None, Field(description=(
+        "Qubits that start in |0> and may end in anything. They stay entangled with the input, so phases are "
+        "not compared; such an oracle cannot be used where interference between inputs matters."))] = None,
+    bit_order: Annotated[Union[str, dict[str, str], None], Field(description=(
+        "'little' (default: the first listed qubit of a register is its least significant bit, as in Qiskit) or "
+        "'big', for all registers or per register name, e.g. {\"a\": \"big\"}."))] = None,
+    atol: Annotated[float, Field(description=(
+        "Tolerance on the operator-norm distance between the circuit and the oracle on the input subspace "
+        "(largest error over all superpositions of inputs); at most 0.5."))] = 1e-8,
+    up_to_global_phase: Annotated[bool, Field(description=(
+        "If true (default) one global phase is ignored (for 'phase' this includes -1, i.e. the oracle of 1 - f; "
+        "QA508 info says so). Phases that depend on the input always fail (QA504)."))] = True,
+    method: Annotated[str, Field(description=(
+        "'auto' (default): circuits of X / CX / CCX / MCX / SWAP and diagonal gates are simulated on "
+        "bitstrings at any width, others by an engine; 'bitstring' or 'simulate' force one."))] = "auto",
+    max_basis_states: Annotated[int | None, Field(description=(
+        "Every basis input is checked up to this many (default 2**24). Above it a fixed sample is simulated: a "
+        "counterexample is a definite 'fail', none found is 'inconclusive' (QA509), never 'pass'."))] = None,
+    engine: EngineSpec = None,
+    timeout: Timeout = None,
+    certificate: CertificateFlag = None,
+) -> dict[str, Any]:
+    def run():
+        if (truth_table is None) == (expression is None):
+            return input_error("assert_function", "give exactly one of truth_table and expression")
+        kw: dict[str, Any] = {}
+        for name, value in (("outputs", outputs), ("ancillas", ancillas), ("borrowed", borrowed),
+                            ("garbage", garbage), ("bit_order", bit_order), ("max_basis_states", max_basis_states),
+                            ("engine", engine)):
+            if value is not None:
+                kw[name] = value
+        sources: dict[str, Any] = {}
+        circ = _circ(circuit, "circuit", sources, "circuit")
+        _certificate("assert_function", certificate, engine, sources, kw)
+        function = expression if expression is not None else truth_table
+        # every basis input is simulated: the time limit is enforced by a worker from 9 qubits on
+        return _run("assert_function", timeout, circ, function, inputs=inputs, kind=kind, atol=atol,
+                    up_to_global_phase=up_to_global_phase, method=method, inline_max_qubits=8, **kw)
+    return _guard("assert_function", run)
+
+
 def _engines() -> list[dict[str, Any]]:
     try:
         from qassert.engines import registry
@@ -432,6 +507,25 @@ _DESCRIPTIONS = {
         "output_qubits / output_clbits to compare e.g. teleportation with a swap. 'inconclusive' "
         "(QA902/QA903/QA905) = could not be decided: not a pass. " + VERDICTS
     ),
+    "assert_function": (
+        "Check that an OpenQASM circuit implements a classical function as an oracle: a bit-flip (XOR) oracle "
+        "|x>|y> -> |x>|y XOR f(x)> (checked for every y), |x>|0> -> |x>|f(x)>, an in-place map |x> -> |f(x)> "
+        "(adders, increments, permutations) or a phase oracle |x> -> (-1)^f(x)|x> (Grover). Use it for every "
+        "oracle, adder, comparator or arithmetic circuit you write. The function is a truth table or an "
+        "expression; qubits are given by role (inputs, outputs, ancillas that must return to |0>, borrowed, "
+        "garbage). EVERY basis input is simulated: circuits of X / CX / CCX / MCX / SWAP and phase gates on "
+        "bitstrings (exact, any width, e.g. 40 qubits), others by an engine (statevector, or 'exact' for "
+        "confidence 'proven'). The pass criterion is an operator-norm distance on the whole input subspace, so "
+        "the oracle must also be right on superpositions: phases that depend on the input fail. Findings on "
+        "'fail', each with concrete counterexamples (input, expected, observed): QA501 wrong output (or a "
+        "phase oracle marking the wrong inputs); QA502 input qubits changed; QA503 ancilla / work qubits not "
+        "returned to |0> (uncompute them); QA504 input-dependent phase (e.g. a relative-phase Toffoli, a "
+        "leftover CZ / S / T); QA505 right for y = 0 but not a XOR for other y; QA506 right with the opposite "
+        "bit order or exchanged registers (endianness: the first listed qubit is the least significant bit); "
+        "QA507 right up to a constant (inverted output bit, off-by-one); QA508 only a global phase differs "
+        "(info on a pass). With more than max_basis_states inputs only a sample is simulated: 'fail' if a "
+        "counterexample is found, else 'inconclusive' (QA509). " + BIT_ORDER + " " + VERDICTS
+    ),
     "circuit_cost": (
         "Transpile an OpenQASM circuit to a hardware-like target and report qubits, depth, size, "
         "two-qubit gate count and per-gate counts before and after (metrics *_before / *_after, details "
@@ -450,6 +544,7 @@ TOOLS: dict[str, Callable[..., dict[str, Any]]] = {
     "trace_circuit": trace_circuit,
     "check_equivalence": check_equivalence,
     "circuit_cost": circuit_cost,
+    "assert_function": assert_function,
     "qassert_info": qassert_info,
 }
 

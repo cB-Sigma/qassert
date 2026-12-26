@@ -27,6 +27,9 @@ CERTIFICATE_HELP = ("write a proof certificate of the verdict to PATH (qcert for
                     "fail but no certificate can be written, nothing is written to PATH, the reason goes to "
                     "stderr (and details.certificate) and the exit code is 4")
 
+#: `function` simulates every basis input: with --timeout, circuits above this width run in a worker.
+FUNCTION_INLINE_QUBITS = 8
+
 ENGINE_HELP = ("engine that does the work: auto (default: the strongest guarantee that supports the input), "
                "cross-check (two independent engines must agree), or an engine name; `qassert engines` lists "
                "them with their guarantees (proven, formal, exact, bounded, heuristic)")
@@ -187,6 +190,33 @@ def _cmd_equiv(args) -> CheckResult:
     return _call("equiv", run)
 
 
+def _cmd_function(args) -> CheckResult:
+    def run():
+        from qassert import _function_io as fio
+        from qassert.io import load_circuit_source
+
+        if (args.truth_table is None) == (args.expr is None):
+            raise_input("give exactly one of --truth-table and --expr")
+        sources: dict[str, Any] = {}
+        circ, sources["circuit"] = load_circuit_source(_read_arg(args.circuit))
+        function = args.expr if args.expr is not None else fio.load_truth_table(args.truth_table)
+        kw: dict[str, Any] = {}
+        _certificate_request(args, "assert_function", sources, kw)
+        for name, value in (
+            ("outputs", fio.registers(args.outputs, "--outputs")), ("ancillas", fio.flat(args.ancillas, "--ancillas")),
+            ("borrowed", fio.flat(args.borrowed, "--borrowed")), ("garbage", fio.flat(args.garbage, "--garbage")),
+            ("bit_order", fio.bit_order(args.bit_order)), ("max_basis_states", args.max_basis_states),
+            ("apply_layout", False if args.no_apply_layout else None), ("engine", args.engine),
+        ):
+            if value is not None:
+                kw[name] = value
+        # every basis input is simulated, so the time limit is enforced by a worker from 9 qubits on
+        return _check("assert_function", args, circ, function, inputs=fio.registers(args.inputs, "--inputs"),
+                      kind=args.kind, atol=args.atol, up_to_global_phase=not args.exact_phase, method=args.method,
+                      inline_max_qubits=FUNCTION_INLINE_QUBITS, **kw)
+    return _call("assert_function", run)
+
+
 def _cmd_cost(args) -> CheckResult:
     def run():
         from qassert.io import load_circuit
@@ -256,7 +286,7 @@ def render_text(result: CheckResult) -> str:
         lines.append("  metrics: " + ", ".join(f"{k}={_fmt(v)}" for k, v in d["metrics"].items()))
     for f in d["findings"]:
         data = f.get("data") or {}
-        for key in ("diffs", "top_diffs", "counterexample"):
+        for key in ("diffs", "top_diffs", "counterexample", "counterexamples", "inputs_with_other_phase"):
             if key in data:
                 lines.append(f"    {f['code']} {key}: {json.dumps(data[key])[:400]}")
     det = d["details"]
@@ -430,6 +460,47 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
     e.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
     e.set_defaults(func=_cmd_equiv)
+
+    f = sub.add_parser("function", parents=[common, timed],
+                       help="check that a circuit implements a classical function as an oracle (bit-flip, "
+                            "compute, in-place or phase oracle)")
+    f.add_argument("circuit")
+    f.add_argument("--truth-table", default=None, metavar="JSON",
+                   help="the function as JSON text or a .json file: an object {x: f(x)} or an array with entry "
+                        "x = f(x). Keys and values are binary numerals of the register's width ('011') or decimal "
+                        "numbers; null marks a don't-care input")
+    f.add_argument("--expr", default=None, metavar="EXPRESSION",
+                   help="the function as an expression over the input registers (default name: x), e.g. "
+                        "'x == 5', '(a + b) %% 16', 'x[0] ^ x[1]', 'popcount(x) >= 2'")
+    f.add_argument("--kind", choices=["xor", "compute", "permutation", "phase"], default="xor",
+                   help="xor: |x>|y> -> |x>|y XOR f(x)> for every y (default); compute: |x>|0> -> |x>|f(x)>; "
+                        "permutation: |x> -> |f(x)> in place; phase: |x> -> (-1)^f(x)|x>")
+    f.add_argument("--inputs", action="append", required=True, metavar="QUBITS",
+                   help="input register: qubits like 0-3 or 0,1,5 (first = least significant bit), NAME=0-3, or the "
+                        "name of a register of the circuit; repeat for several registers")
+    f.add_argument("--outputs", action="append", default=None, metavar="QUBITS",
+                   help="output register(s), same forms (kinds xor and compute)")
+    f.add_argument("--ancillas", action="append", default=None, metavar="QUBITS",
+                   help="qubits that start in |0> and must end in |0> (default: every qubit without a role)")
+    f.add_argument("--borrowed", action="append", default=None, metavar="QUBITS",
+                   help="qubits that may start in any state and must be returned unchanged")
+    f.add_argument("--garbage", action="append", default=None, metavar="QUBITS",
+                   help="qubits that start in |0> and are not checked afterwards (phases are then not compared)")
+    f.add_argument("--bit-order", default=None, metavar="ORDER",
+                   help="little (default: the first listed qubit is the least significant bit), big, or per "
+                        "register: a=big,b=little")
+    f.add_argument("--atol", type=float, default=1e-8)
+    f.add_argument("--exact-phase", action="store_true", help="do not ignore a global phase")
+    f.add_argument("--method", choices=["auto", "bitstring", "simulate"], default="auto",
+                   help="bitstring: classical reversible / phase gates only, any width; simulate: an engine")
+    f.add_argument("--max-basis-states", type=_nonneg_int, default=None, metavar="N",
+                   help="check every basis input up to N of them (default 2**24); above, a sample is simulated, "
+                        "which can fail but never pass")
+    f.add_argument("--no-apply-layout", action="store_true",
+                   help="for a transpiled circuit, address its physical qubits instead of undoing its layout")
+    f.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
+    f.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
+    f.set_defaults(func=_cmd_function)
 
     c = sub.add_parser("cost", parents=[common, timed], help="gate counts and depth before/after transpiling")
     c.add_argument("circuit")

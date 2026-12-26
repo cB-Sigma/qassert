@@ -25,6 +25,9 @@ src/qassert/
     _exactsim.py     exact simulation of Clifford+T+pi/2^k circuits (used by the exact engine)
     _exactcheck.py   assert_state / equiv decided in exact arithmetic (confidence "proven")
     cost.py          cost()
+    function.py      assert_function(): a circuit against a classical function (oracles)
+    _funcspec.py     assert_function's registers, truth tables and the expression evaluator
+    _bitsim.py       bit-sliced simulation of monomial circuits (classical reversible + phase gates)
   engines/           pluggable simulation / verification engines (see "Engines")
     base.py          Engine, Capability, guarantee scale, operations
     verdict.py       decide(): the verdict rule
@@ -40,6 +43,7 @@ src/qassert/
     exact.py         bundled engine (plugin): exact arithmetic, guarantee "proven"
   _deadline.py       run_check(): any core check under a wall-clock limit
   io.py              load_circuit(), load_target(), load_target_for()
+  _function_io.py    text forms of assert_function's arguments for the CLI (qubit ranges, truth-table JSON)
   cli.py             `qassert` command
   mcp_server.py      MCP server `qassert-mcp`
   pytest_plugin.py   pytest helpers / fixtures
@@ -56,7 +60,7 @@ then run the core check through `run_check`.
 
 ### run_check(name, *args, timeout=None, **kwargs) -> CheckResult
 `_deadline.run_check` runs core check `name` (`"assert_state"`, `"equiv"`,
-`"trace"`, `"cost"`) with `args` / `kwargs` passed through unchanged, so every
+`"trace"`, `"cost"`, `"assert_function"`) with `args` / `kwargs` passed through unchanged, so every
 option of a core function is available to every front end. With a `timeout`,
 inputs above 14 qubits or 2,000 instructions run in a fresh worker process
 (`python -m qassert._deadline`) that is killed at the limit; the result is then
@@ -414,6 +418,196 @@ never reach QCEC).
   effect.
 - Limits: (compared qubits) + (input qubits) <= 16 simulated wires, plus the
   simulator's limits; beyond them "inconclusive" QA902. Loops: QA905.
+
+### assert_function(circuit, function, *, inputs, outputs=None, kind="xor", ancillas=None, borrowed=None, garbage=None, bit_order="little", atol=1e-8, up_to_global_phase=True, method="auto", max_basis_states=None, apply_layout=True, engine="auto", certificate=False) -> CheckResult
+
+Does a circuit implement a classical function as an oracle? `run_check` name
+`"assert_function"` (alias `"function"`). Code: `core/function.py`.
+
+**Roles.** Every qubit has one: *input* registers hold `x`; *output* registers
+receive the value; *ancillas* start in |0> and must end in |0>; *borrowed*
+qubits may start in any basis state `b` and must be returned unchanged;
+*garbage* qubits start in |0> and are not looked at afterwards. A qubit that
+is not listed is an ancilla (`details.registers.implicit_ancillas`), and so
+are the ancillas of a transpiler layout, which is undone as in `assert_state`.
+A register is a list of qubits; `bit_order` "little" (default) puts the least
+significant bit of its value on the first listed qubit, "big" on the last.
+
+**Claim.** `S` is the span of the basis inputs listed below, `W` the circuit
+restricted to `S`, `V` the wanted map on `S`:
+
+| kind | basis inputs of `S` | `V` |
+|---|---|---|
+| `xor` | every `x`, every `y`, every `b` | `\|x>\|y>\|0>\|b> -> \|x>\|y XOR f(x)>\|0>\|b>` |
+| `compute` | every `x`, `b` (outputs in \|0>) | `\|x>\|0>\|0>\|b> -> \|x>\|f(x)>\|0>\|b>` |
+| `permutation` | every `x`, `b` | `\|x>\|0>\|b> -> \|f(x)>\|0>\|b>` (`f` injective, else QA904) |
+| `phase` | every `x`, `b` | `\|x>\|0>\|b> -> (-1)^f(x) \|x>\|0>\|b>` |
+
+The circuit implements the oracle iff
+`d = min_theta ||W - e^{i theta} V||_op <= atol` (`up_to_global_phase=False`:
+`theta = 0`). This is `equiv`'s distance restricted to the subspace where the
+ancillas start in |0>: the largest distance between the two outputs over all
+normalised *superpositions* of inputs. Consequences, all intended:
+
+- `xor` must hold for every `y`, not only `y = 0` (phase kickback uses
+  `y = |->`). `compute` is the weaker claim for a register known to start
+  in |0>.
+- Phases that depend on `x` fail although every basis state maps correctly:
+  for phases spread over an arc `a`, `d = 2 sin(a / 4)`. A single global phase
+  is allowed by default. For `phase` that includes -1, i.e. the oracle of
+  `1 - f` passes (QA508 info says so); `up_to_global_phase=False` separates
+  the two.
+- `f(x) = None` is a don't-care input: `x` is left out of `S`.
+- With `garbage` qubits listed, the claim is weaker and stated as such
+  (`details.phases_compared: false`, and in the summary): for every basis
+  input, the state of all qubits except the garbage must be the expected basis
+  state (total weight elsewhere `<= atol**2`). Phases between inputs are not
+  compared, because whatever they are they can be attributed to the unknown
+  garbage states. This depends only on the roles, not on what the circuit does
+  with the garbage qubits.
+
+**The function.** `_funcspec.Spec` evaluates one input at a time: a callable
+(one integer per input register), a truth table (dict, or list indexed by the
+flat input with register 0 in the lowest bits) or an expression. Every value
+is type- and range-checked; nothing is truncated (QA904). Text in a table is
+exactly `width` binary digits or a canonical decimal / `0b` / `0x` number: the
+two readings cannot both apply to one string except for a 1-bit register, where
+they agree (a decimal of `width >= 2` digits without leading zero is
+`>= 2**width`). Expressions are parsed with `ast` and evaluated by a tree walk
+over a closed set of integer operations (`_funcspec.Expression`); no `eval`,
+no attribute access, bounded shifts and powers, so the MCP server can take
+them from an agent.
+
+**Deciding it.** For every basis input `s` the output is summarised by the
+most probable basis state `j` of the qubits that are not garbage, its
+amplitude `z_s` and the squared norm `r_s` of the rest (with garbage: `z_s = 1`,
+`r_s` the weight outside `j`'s block). Input `s` is *wrong* when `j` is not the
+expected state `t`; then at most half the weight is on `t`, so its column of
+`W - cV` has norm `>= sqrt(1/2)` for every `c`. Otherwise the column for phase
+`c` has norm exactly `sqrt(r_s + |z_s - c|**2)`. So
+
+- `lower = max(sqrt(1/2) if some input is wrong, max_s sqrt(r_s + (1 - |z_s|)**2), |z_s - z_t| / 2)`
+  for a pair `s, t` found greedily (largest column of an operator from below,
+  and `max(|z_s - c|, |z_t - c|) >= |z_s - z_t| / 2`);
+- `upper = sqrt(sum_s r_s + |z_s - c|**2)` with `c` the phase of `sum_s z_s`
+  and 4 for a wrong input (Frobenius norm from above; any `c` gives a bound).
+
+`lower <= d <= upper`. Verdict: `upper <= atol` pass; `lower > atol` fail;
+otherwise inconclusive (QA903). `atol <= 0.5` is required so that one wrong
+input always fails. The band between the bounds is at most a factor
+`2 sqrt(inputs)` wide; it is only met when the error is comparable to `atol`
+(for an exactly right circuit `upper` is rounding noise, about
+`1e-15 sqrt(inputs)`). Considered and not done: the exact value of `d` (a
+numerical-range computation on the `inputs x inputs` matrix `V^dagger W`), which
+would need every pair of columns. `metrics`: `num_basis_inputs`,
+`num_basis_inputs_checked`, `num_failing_inputs`,
+`operator_distance_lower_bound`, `operator_distance_upper_bound`,
+`global_phase`.
+
+**Methods** (`details.method`).
+
+- `bitstring` (`core/_bitsim.py`; no engine). A gate is *monomial* when its
+  matrix has one non-zero entry of modulus 1 (within 1e-14) per column and
+  exact zeros elsewhere: a permutation of basis states times phases. A circuit
+  of such gates maps a basis input to one bitstring and one phase, so all
+  inputs are simulated at once: wire `q` is a packed bit-vector with one bit
+  per input, a Toffoli is `t ^= c1 & c2` on whole vectors, phases are one
+  float per input. Cost: (gates) x (inputs / 8) bytes of bitwise work, whatever
+  the width. Gates are read by the rule of the dense kernel
+  (`_sim.apply_operation`), so both methods see the same circuit: up to 3
+  qubits the matrix `Operator(op)`; `MCXGate` / `C3XGate` / `C4XGate` /
+  `MCPhaseGate` objects (by class, never by name, open controls included) as
+  an X or phase under controls; 4-12 qubits with a matrix of their own, that
+  matrix (monomial, at most 6 qubits); otherwise the definition, recursively.
+  One operation that does not fit sends the whole circuit to an engine. The
+  bits are exact integer work; phases are float sums. The result is reported
+  with confidence `exact` (not `proven`: that name is kept for results of the
+  `exact` engine, which a certificate can carry), `details.engine.name` null
+  and `backed_by` naming the bitstring simulation.
+- engine. The circuit is restricted to the qubits some gate touches plus the
+  role qubits and simulated from every basis input: strategies `exact_state`
+  (only engines that opt in under `auto`, up to 12 qubits) then `statevector`.
+  The built-in dense kernel takes the inputs as a batch of columns; any other
+  engine gets the circuit preceded by X gates. A `bounded` engine reports
+  `sqrt(sum_s eps_s**2)` as its error bound next to `upper` (pass) or `lower`
+  (fail), which the verdict rule then applies. Work budget:
+  `inputs x (gates + 1) x 2**qubits <= 2**32` amplitude updates.
+- `method="auto"` uses bitstrings when the circuit is monomial and no engine
+  was asked for; `engine="<name>"` and `engine="cross-check"` always use
+  engines (a cross-check therefore needs a circuit within their reach);
+  `method="bitstring"` / `"simulate"` force one (QA904 when it cannot apply).
+
+**Exact arithmetic.** With an `exact_state` engine every output state is an
+`ExactArray` (validated and compared with the dense kernel as for
+`assert_state`). The float decision above runs on their float values; then
+`_decide_exact` decides again without floats, by sufficient conditions:
+pass iff every output is exactly `v` times its expected basis state with one
+ring element `v` for all inputs (`v = 1` with the global phase; with garbage:
+all weight exactly inside the expected block), which is `d = 0`; fail iff one
+exact number proves `d > atol`: `1 - w_s > atol**2` for the weight `w_s` of
+one input on its expected state, `|v_s - v_t|**2 > 4 atol**2` for two inputs,
+or `|v_s - 1|**2 > atol**2` with the global phase. The candidates are the
+inputs the float analysis found worst. `_exactcheck.combine` merges the two as
+for the other checks (`proven`, or `exact` with
+`details.exact.decision = "floating_point"` when neither condition holds, or
+QA907 on a disagreement away from `atol`). `details.exact.float_circuit` is
+not computed for this check.
+
+**Too many inputs.** Every input is checked when there are at most
+`max_basis_states` (default 2**24; 2**22 when the bitstring path has to keep a
+phase per input), the function can be tabulated (2**24 evaluations) and, on
+the engine path, the work budget allows. Otherwise `details.exhaustive` is
+false and a fixed list of inputs is simulated (4096 on bitstrings, up to 256
+with an engine): all zeros, all ones, every register at its boundary values
+alone and in pairs, single bits, then `random.Random(0x5EED)`. A wrong input
+or a phase difference among them is a fail (it is a rigorous lower bound on
+`d`). Otherwise the verdict is inconclusive with confidence `heuristic` and
+QA509; `upper` is infinite, so a sample can never pass. This is the one place
+in qassert where "not every case was looked at" can occur, and it cannot
+produce a pass.
+
+**Findings.** QA501 (wrong output; also "the most probable output is right
+but not certain", and a phase oracle whose signs are on the wrong inputs),
+QA502 (input or borrowed qubits changed; a phase oracle that is not diagonal),
+QA503 (ancillas not |0>), QA504 (input-dependent phase), QA508 (only the
+global phase; error with `up_to_global_phase=False`, info on a pass). Each
+carries up to 4 counterexamples `{input, input_bits, output_register_before,
+borrowed_before, f, expected, wrong, observed: [{probability, inputs,
+outputs, ancillas, ancilla_qubits_not_zero, borrowed}]}`. Diagnoses, tried
+when every input was checked, there are at most 2**16 values of `x`, 2**20
+inputs and no don't-cares; each is a function `g` for which the *same
+observation* passes the full criterion above, so it is verified:
+
+- QA505 (`xor`): every wrong input has `y != 0`;
+- QA506: `g` = `f` with the bits of one register (each alone, all inputs, all
+  outputs, everything) reversed, or with two input registers of equal width
+  exchanged; `data.bit_order` / `data.swap_registers` is the fix;
+- QA507: `g = f XOR mask` (inverted output bits), `g = f + c` per result
+  register (mod its size), or `g(x) = f(x +- 1)` for a single input register.
+
+**Certificates.** qcert 1.0 has two claims: a state, and the equivalence of
+two circuits. The oracle claim is about a subspace (ancillas in |0>), which
+neither expresses, except when the subspace is the whole space: kinds `xor`
+and `phase`, every gate-touched qubit an input, output or borrowed qubit, no
+don't-cares, no layout. Then the claim *is* `equiv(circuit, reference)` with
+the same `atol` and phase convention, `reference` being the truth table written
+out (`function.reference_circuit`: one X on output bit `j` controlled on the
+inputs holding `x` for every `x` and set bit `j` of `f(x)`; for `phase` one
+multi-controlled Z per marked `x`). For a `proven` result with
+`certificate=`, `assert_function` runs that `equiv` with the `exact` engine
+and attaches its certificate if it states the same verdict;
+`details.certificate` adds `claim` (in words) and `truth_table`. The
+certificate proves the equivalence; that circuit `b` is the truth table is
+for the reader to check (it is a list of multi-controlled X / Z gates).
+Everything else (`permutation`, `compute`, ancillas, garbage, don't-cares) has
+`emitted: false` with the reason; the format is not extended.
+
+Limits: unitary circuits only (QA901 for mid-circuit measurement, reset,
+classical control; a leading reset is not accepted either, since the oracle
+must work for every `y`); 24 active qubits on the engine path (QA902); no
+width limit on the bitstring path. With a `timeout`, the CLI, the MCP tool and
+the pytest helper run circuits above 8 qubits in the worker process (every
+basis input is simulated, so "small circuit" does not mean "fast").
 
 ### cost(circuit, *, backend=None, optimization_level=2, seed=0) -> CheckResult
 Counts before and after transpilation: depth, size, two-qubit gate count, gate
@@ -875,6 +1069,7 @@ informative first; a strategy is one operation on one or more circuits:
 | `equiv`, unitary circuits | `exact_unitary` (`auto`: only for engines that opt in, up to 6 qubits; `method="qcec"` omits it); `unitary` (`auto`: only up to 10 qubits; `method="qcec"` omits it); `equivalence` (`method="operator"` omits it) |
 | `equiv`, instruments | `dynamic` |
 | `trace` | `trajectory`, or `dynamic` for a dynamic circuit |
+| `assert_function`, circuit that is not monomial (or an engine was asked for) | `exact_state` (`auto`: only for engines that opt in, up to 12 qubits); `statevector`. One selection, then one simulation per basis input |
 
 Every registered engine that declares a strategy's operation is asked for
 `estimate` (summed over the strategy's circuits). A cost makes it a
@@ -1031,9 +1226,10 @@ A third-party engine must:
 
 Simulation is exact (statevector, operator, branch enumeration over measurement
 outcomes; in exact arithmetic with the `exact` engine) or formally checked (QCEC). Engine selection is deterministic (fixed
-strategy order, guarantee, cost, built-in first, name) and recorded in `details.engine`. No sampling: measurements are never drawn
+strategy order, guarantee, cost, built-in first, name) and recorded in `details.engine`. No sampling of outcomes: measurements are never drawn
 at random, every outcome is followed; the probe inputs `equiv` simulates after QCEC are a fixed, seeded list
-and each is simulated exactly. `seed` fixes transpiler randomness in `cost`. Same
+and each is simulated exactly; likewise the fixed input list `assert_function` falls back to above
+`max_basis_states` inputs, which can fail but never pass. `seed` fixes transpiler randomness in `cost`. Same
 input, same JSON output (one caveat: QCEC runs its checkers in parallel, so the
 informational `details.qcec_outcome` can vary for differences near its tolerance).
 
@@ -1070,6 +1266,15 @@ to 10 decimal places.
 | QA208 | Same quantum channel once the classical bits are ignored; only the classical outcomes differ |
 | QA301 | Trace stopped early at an unsupported construct |
 | QA401 | Cost budget exceeded |
+| QA501 | Function mismatch: wrong output for some basis input (counterexamples: input, expected, observed), an output that is right but not certain, or a phase oracle with signs on the wrong inputs |
+| QA502 | Input or borrowed qubits not preserved; a phase oracle that is not diagonal |
+| QA503 | Work qubits (ancillas, listed or implicit) not returned to \|0> |
+| QA504 | Input-dependent phase: every basis output is right, the phases are not one common phase |
+| QA505 | Bit-flip oracle right when the output register starts in \|0>, wrong for other values of it |
+| QA506 | The function is implemented with the opposite bit order of a register, or with two registers exchanged (verified) |
+| QA507 | The function is implemented up to a constant: inverted output bits, a constant added to a result register, an input off by one (verified) |
+| QA508 | Differs from the oracle only by a global phase (error with `up_to_global_phase=False`, info on a pass) |
+| QA509 | Too many inputs: a fixed sample was simulated without finding a counterexample (inconclusive, confidence heuristic) |
 | QA901 | Unsupported circuit feature (e.g. input variables, an operation without a unitary or a definition) |
 | QA902 | Too large for exact checking |
 | QA903 | Checker timed out or returned no information |

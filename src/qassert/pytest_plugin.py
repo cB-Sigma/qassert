@@ -31,7 +31,7 @@ from typing import Any
 
 import pytest
 
-__all__ = ["assert_state_ok", "assert_equiv_ok", "assert_cost_ok", "QAssertHelpers", "qassert", "DEFAULT_TIMEOUT"]
+__all__ = ["assert_state_ok", "assert_equiv_ok", "assert_cost_ok", "assert_function_ok", "QAssertHelpers", "qassert", "DEFAULT_TIMEOUT"]
 
 
 def _failure_message(result, max_findings: int = 5) -> str:
@@ -176,6 +176,27 @@ def assert_equiv_ok(a: Any, b: Any, *, allow_inconclusive: bool = False, timeout
     return _check(_run("equiv", timeout, ca, cb, **kw), allow_inconclusive)
 
 
+def assert_function_ok(circuit: Any, function: Any, *, allow_inconclusive: bool = False, timeout: Any = _UNSET,
+                       engine: str | None = None, **kw: Any):
+    """Assert ``circuit`` implements the classical ``function`` as an oracle (see
+    qassert.core.function.assert_function): ``inputs=``, ``outputs=``, ``kind=`` ("xor", "compute",
+    "permutation", "phase"), ``ancillas=``, ``borrowed=``, ``garbage=``, ``bit_order=``, ...
+
+    ``function`` is a callable, a truth table or an expression string. A check of sampled inputs
+    only (too many inputs) is "inconclusive" and fails the assertion unless ``allow_inconclusive=True``.
+    """
+    __tracebackhide__ = True
+    from qassert.io import QAssertInputError
+
+    _with_engine(kw, engine)
+    try:
+        circ = _load_circuit(circuit)
+    except QAssertInputError as exc:
+        return _check(_input_error("assert_function", exc), allow_inconclusive)
+    kw.setdefault("inline_max_qubits", 8)  # every basis input is simulated: enforce a timeout from 9 qubits on
+    return _check(_run("assert_function", timeout, circ, function, **kw), allow_inconclusive)
+
+
 def assert_cost_ok(circuit: Any, *, budget: dict[str, int], timeout: Any = _UNSET, **kw: Any):
     """Assert the transpiled circuit stays within ``budget`` (see qassert.core.cost.cost)."""
     __tracebackhide__ = True
@@ -194,6 +215,7 @@ class QAssertHelpers:
     assert_state_ok = staticmethod(assert_state_ok)
     assert_equiv_ok = staticmethod(assert_equiv_ok)
     assert_cost_ok = staticmethod(assert_cost_ok)
+    assert_function_ok = staticmethod(assert_function_ok)
 
     @staticmethod
     def state(circuit: Any, target: Any, *, timeout: Any = _UNSET, engine: str | None = None, **kw: Any):
@@ -213,6 +235,13 @@ class QAssertHelpers:
         """Run trace; returns the CheckResult."""
         _with_engine(kw, engine)
         return _run("trace", timeout, _load_circuit(circuit), **kw)
+
+    @staticmethod
+    def function(circuit: Any, function: Any, *, timeout: Any = _UNSET, engine: str | None = None, **kw: Any):
+        """Run assert_function without asserting; returns the CheckResult."""
+        _with_engine(kw, engine)
+        kw.setdefault("inline_max_qubits", 8)
+        return _run("assert_function", timeout, _load_circuit(circuit), function, **kw)
 
     @staticmethod
     def cost(circuit: Any, *, timeout: Any = _UNSET, **kw: Any):
