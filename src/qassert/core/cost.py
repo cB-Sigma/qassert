@@ -49,6 +49,8 @@ GENERIC_NAMES = [
     "all-to-all-N",
 ]
 BUDGET_KEYS = ("two_qubit_gates", "depth", "size")
+#: Budget keys judged on the circuit as given (see :mod:`qassert.core._tcount`), not on the transpiled one.
+T_BUDGET_KEYS = ("t_count", "t_depth")
 _MAX_GENERIC_QUBITS = 1000
 
 
@@ -207,27 +209,54 @@ def circuit_stats(circuit) -> dict[str, Any]:
 
 
 def cost(circuit, *, backend: str | None = None, optimization_level: int = 2, seed: int = 0,
-         budget: dict[str, int] | None = None) -> CheckResult:
+         budget: dict[str, int] | None = None, bindings: Any = None,
+         synthesis_epsilon: float | None = None) -> CheckResult:
     """Transpile ``circuit`` to ``backend`` and report counts before and after.
 
     Verdict is "pass" unless the input is invalid ("error", QA904) or a
-    ``budget`` (keys: two_qubit_gates, depth, size; compared against the
-    transpiled circuit) is exceeded ("fail", QA401).
+    ``budget`` is exceeded ("fail", QA401). Budget keys ``two_qubit_gates``,
+    ``depth`` and ``size`` are compared against the transpiled circuit.
+
+    T-count and T-depth (:mod:`qassert.core._tcount` has the exact
+    definitions) are reported for the circuit as given (``metrics.t_count``,
+    ``metrics.t_depth``, ``details.t.before``) and for the transpiled circuit
+    (``details.t.after``). Budget keys ``t_count`` and ``t_depth`` are judged
+    on the circuit **as given**: "fail" (QA401) when the T gates that are
+    there already exceed the budget; "pass" only when the circuit is a
+    Clifford+T circuit within it; "inconclusive" (QA402) when the budget is
+    not exceeded by the T gates but the circuit also has rotations by other
+    angles, unbound parameters or gates that cannot be expanded, whose T cost
+    is not a count. ``synthesis_epsilon`` adds a labelled *estimate* of the
+    T-count after approximating every rotation to that accuracy
+    (``details.t.before.synthesis_estimate``); it never enters a verdict.
+
+    ``bindings`` (a ``{parameter or name: number}`` dict, or a list of them)
+    binds a parameterised circuit first; see :mod:`qassert.core._params`.
 
     No simulation engine is involved (the numbers are gate counts), so there is
     no ``engine`` argument; ``details.engine`` says so.
     """
     from qassert.engines.session import no_engine
 
-    return no_engine(
-        _cost(circuit, backend=backend, optimization_level=optimization_level, seed=seed, budget=budget),
-        "cost counts the gates of the transpiled circuit; no simulation engine is involved",
-    )
+    def run(bound):
+        return no_engine(
+            _cost(bound, backend=backend, optimization_level=optimization_level, seed=seed, budget=budget,
+                  synthesis_epsilon=synthesis_epsilon),
+            "cost counts the gates of the transpiled circuit; no simulation engine is involved",
+        )
+
+    if bindings is not None:
+        from qassert.core import _params
+
+        return _params.with_bindings(TOOL, run, [circuit], bindings)
+    return run(circuit)
 
 
 def _cost(circuit, *, backend: str | None, optimization_level: int, seed: int,
-          budget: dict[str, int] | None) -> CheckResult:
+          budget: dict[str, int] | None, synthesis_epsilon: float | None = None) -> CheckResult:
     from qiskit import QuantumCircuit, transpile
+
+    from qassert.core import _tcount
 
     if not isinstance(circuit, QuantumCircuit):
         return input_error(TOOL, f"expected a QuantumCircuit, got {type(circuit).__name__}")
@@ -238,12 +267,16 @@ def _cost(circuit, *, backend: str | None, optimization_level: int, seed: int,
     if budget is not None:
         if not isinstance(budget, dict):
             return input_error(TOOL, "budget must be a dict like {\"two_qubit_gates\": 20, \"depth\": 50}")
-        bad = [k for k in budget if k not in BUDGET_KEYS]
+        bad = [k for k in budget if k not in BUDGET_KEYS + T_BUDGET_KEYS]
         if bad:
-            return input_error(TOOL, f"unknown budget keys {bad}; valid keys: {list(BUDGET_KEYS)}")
+            return input_error(TOOL, f"unknown budget keys {bad}; valid keys: {list(BUDGET_KEYS + T_BUDGET_KEYS)}")
         for k, v in budget.items():
             if not isinstance(v, int) or isinstance(v, bool) or v < 0:
                 return input_error(TOOL, f"budget[{k!r}] must be a non-negative integer, got {v!r}")
+    if synthesis_epsilon is not None:
+        if (isinstance(synthesis_epsilon, bool) or not isinstance(synthesis_epsilon, (int, float))
+                or not 0 < float(synthesis_epsilon) < 1):
+            return input_error(TOOL, f"synthesis_epsilon must be a number in (0, 1), got {synthesis_epsilon!r}")
 
     try:
         be, info = resolve_backend(backend, circuit.num_qubits, seed)
@@ -267,6 +300,10 @@ def _cost(circuit, *, backend: str | None, optimization_level: int, seed: int,
     except Exception as exc:  # transpiler rejects some inputs (e.g. unsupported ops)
         return input_error(TOOL, f"transpilation failed: {type(exc).__name__}: {exc}")
     after = circuit_stats(out)
+    t_before, t_after = _tcount.analyse(circuit), _tcount.analyse(out)
+    if synthesis_epsilon is not None:
+        t_before["synthesis_estimate"] = _tcount.synthesis_estimate(t_before, float(synthesis_epsilon))
+        t_after["synthesis_estimate"] = _tcount.synthesis_estimate(t_after, float(synthesis_epsilon))
 
     layout: dict[str, Any] | None = None
     if out.layout is not None:
@@ -290,6 +327,13 @@ def _cost(circuit, *, backend: str | None, optimization_level: int, seed: int,
         "two_qubit_gates_after": after["two_qubit_gates"],
         "two_qubit_depth_after": after["two_qubit_depth"],
         "active_qubits_after": after["active_qubits"],
+        "t_count": t_before["t_count"],
+        "t_depth": t_before["t_depth"],
+        "rotation_count": t_before["rotation_count"],
+        "parameterized_rotation_count": t_before["parameterized_rotation_count"],
+        "t_count_after": t_after["t_count"],
+        "t_depth_after": t_after["t_depth"],
+        "rotation_count_after": t_after["rotation_count"],
     }
 
     findings: list[Finding] = []
@@ -305,6 +349,50 @@ def _cost(circuit, *, backend: str | None, optimization_level: int, seed: int,
                 data={"metric": key, "actual": after[key], "budget": budget[key]},
             ))
 
+    undecided = []
+    for key in T_BUDGET_KEYS:
+        if not budget or key not in budget:
+            continue
+        known = t_before[key + "_lower_bound"]
+        data = {"metric": key, "actual": t_before[key], "lower_bound": known, "budget": budget[key],
+                "circuit": "as given", "clifford_plus_t": t_before["clifford_plus_t"],
+                "rotation_count": t_before["rotation_count"],
+                "parameterized_rotation_count": t_before["parameterized_rotation_count"],
+                "unknown_gates": t_before["unknown_gates"]}
+        label = "T-count" if key == "t_count" else "T-depth"
+        if known > budget[key]:
+            exceeded.append(key)
+            findings.append(Finding(
+                "QA401",
+                f"{label} of the circuit as given is "
+                + (f"{known}" if t_before["clifford_plus_t"] else f"at least {known}")
+                + f", budget is {budget[key]}",
+                hint="Remove T gates (cancel adjacent t/tdg, merge rotations, use a decomposition with fewer T "
+                     "gates), or raise the budget if it was too strict. details.t.before.by_gate shows where "
+                     "they come from.",
+                data=data,
+            ))
+        elif not t_before["clifford_plus_t"]:
+            undecided.append(key)
+            parts = []
+            if t_before["rotation_count"]:
+                parts.append(f"{t_before['rotation_count']} rotation(s) by angles that are not multiples of pi/4")
+            if t_before["parameterized_rotation_count"]:
+                parts.append(f"{t_before['parameterized_rotation_count']} rotation(s) by unbound parameters")
+            if t_before["unknown_gates"]:
+                parts.append(f"{t_before['unknown_gates']} gate(s) that cannot be expanded")
+            have = (f"its T gates give T-depth {known}" if key == "t_depth" else f"the circuit has {known} T gate(s)")
+            findings.append(Finding(
+                "QA402",
+                f"{label} budget {budget[key]} cannot be decided: {have}, within the budget, "
+                + "but also " + ", ".join(parts) + ", whose T cost is not a count",
+                severity="warning",
+                hint="Synthesise the rotations into Clifford+T first (their T cost depends on the accuracy; "
+                     "synthesis_epsilon gives an estimate), bind the parameters with bindings=, or replace "
+                     "the gates without a definition.",
+                data=data,
+            ))
+
     details = {
         "backend": info,
         "optimization_level": optimization_level,
@@ -313,6 +401,7 @@ def _cost(circuit, *, backend: str | None, optimization_level: int, seed: int,
         "after": after,
         "layout": layout,
         "budget": budget,
+        "t": {"semantics": _tcount.SEMANTICS, "before": t_before, "after": t_after},
         "notes": "Barriers are excluded from size, depth and two-qubit counts but listed in count_ops. "
                  "two_qubit_gates excludes measure/reset; gates on 3+ qubits are counted in multi_qubit_gates.",
     }
@@ -323,5 +412,9 @@ def _cost(circuit, *, backend: str | None, optimization_level: int, seed: int,
     if exceeded:
         return CheckResult(TOOL, "fail", "budget exceeded (" + ", ".join(exceeded) + ") " + summ,
                            confidence="exact", metrics=metrics, findings=findings, details=details)
+    if undecided:
+        return CheckResult(TOOL, "inconclusive",
+                           "budget not decided (" + ", ".join(undecided) + ": the circuit is not Clifford+T) " + summ,
+                           confidence="none", metrics=metrics, findings=findings, details=details)
     return CheckResult(TOOL, "pass", summ, confidence="exact", metrics=metrics, findings=findings,
                        details=details)

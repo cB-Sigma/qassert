@@ -1019,8 +1019,16 @@ def equiv(
     output_clbits: Sequence[int] | None = None,
     engine: str = "auto",
     certificate: Any = False,
+    bindings: Any = None,
 ) -> CheckResult:
     """Check whether circuits ``a`` and ``b`` are equivalent.
+
+    Parameterised circuits (:mod:`qassert.core._params`): with ``bindings`` (a
+    ``{parameter or name: number}`` dict, or a list of them) the circuits are
+    compared at those parameter values. Without ``bindings``, circuits with
+    unbound parameters are compared for **all** parameter values: "pass" only
+    with a proof (confidence "proven"), "fail" with a concrete binding (QA209),
+    "inconclusive" (QA210) otherwise.
 
     Dynamic circuits (mid-circuit measurement, reset, classical control), and any
     comparison that passes ``input_qubits``, ``output_qubits`` or
@@ -1057,6 +1065,31 @@ def equiv(
     """
     from qassert import certificate as _certificate
 
+    if bindings is not None or any(getattr(c, "parameters", None) for c in (a, b)):
+        from qassert.core import _params
+
+        if bindings is not None or _params.has_parameters(a, b):
+            if certificate not in (False, None):
+                return _session.no_engine(
+                    input_error(TOOL, "certificate cannot be combined with bindings or with unbound parameters",
+                                hint="Bind the parameters with circuit.assign_parameters({...}) and ask for the "
+                                     "certificate of that circuit."),
+                    "the certificate argument was rejected",
+                )
+
+            def plain(x: Any, y: Any) -> CheckResult:
+                return equiv(
+                    x, y, up_to_global_phase=up_to_global_phase, method=method, timeout=timeout, atol=atol,
+                    compare=compare, input_qubits=input_qubits, output_qubits=output_qubits,
+                    output_clbits=output_clbits, engine=engine,
+                )
+
+            if bindings is not None:
+                return _params.with_bindings(TOOL, plain, [a, b], bindings, ["circuit a", "circuit b"])
+            return _params.symbolic_equiv(
+                a, b, plain, up_to_global_phase=bool(up_to_global_phase),
+                instrument=any(x is not None for x in (input_qubits, output_qubits, output_clbits)),
+            )
     try:
         request = _certificate.parse_request(certificate)
     except ValueError as exc:

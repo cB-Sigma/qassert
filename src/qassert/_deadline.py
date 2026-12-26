@@ -115,6 +115,20 @@ def is_small(args: tuple, kwargs: dict, *, max_qubits: int = INLINE_MAX_QUBITS,
     return width <= max_qubits and ops <= max_ops
 
 
+def _many_checks(tool: str, args: tuple, kwargs: dict) -> bool:
+    """True when one call runs many checks, so that a small circuit does not mean a short run:
+    a long list of ``bindings``, or an ``equiv`` of parameterised circuits for all parameter values."""
+    bindings = kwargs.get("bindings")
+    if isinstance(bindings, (list, tuple)):
+        return len(bindings) > 16
+    if bindings is not None or tool != "equiv":
+        return False
+    try:
+        return any(bool(getattr(value, "parameters", None)) for value in args)
+    except Exception:
+        return False
+
+
 # ------------------------------------------------------------ results
 
 def _fmt_seconds(t: float) -> str:
@@ -454,8 +468,10 @@ def run_check(name: str, *args: Any, timeout: float | None = None, timeout_sourc
             rejected.details["engine"] = _no_engine("the timeout argument was rejected before the check ran")
             return rejected
         timeout = float(timeout)
-    if timeout is None or not sys.executable or is_small(args, kwargs, max_qubits=inline_max_qubits,
-                                                         max_ops=inline_max_ops):
+    if timeout is None or not sys.executable or (
+        is_small(args, kwargs, max_qubits=inline_max_qubits, max_ops=inline_max_ops)
+        and not _many_checks(tool, args, kwargs)
+    ):
         return _call_inline(name, args, kwargs)
 
     reason = None

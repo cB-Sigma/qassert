@@ -119,6 +119,32 @@ def _optional(name: str, flag: str, kwarg: str, value: Any, kw: dict[str, Any]) 
     kw[kwarg] = value
 
 
+BINDINGS_HELP = ("values for the parameters of a parameterised circuit (OpenQASM 3 `input float theta;`, or a "
+                 "Qiskit circuit with Parameters), as JSON or a .json file: one object like "
+                 "'{\"theta\": 0.5, \"phi\": \"pi/4\"}', or a list of objects for one check per object (fail if "
+                 "any fails, pass only if all pass, else inconclusive)")
+
+
+def _bindings(args, name: str, kw: dict[str, Any]) -> None:
+    """``--bindings JSON|FILE``: parameter values, passed to the core as ``bindings=``."""
+    raw = getattr(args, "bindings", None)
+    if raw is None:
+        return
+    text = raw
+    if not raw.lstrip().startswith(("{", "[")) and os.path.isfile(raw):
+        try:
+            with open(raw, encoding="utf-8") as handle:
+                text = handle.read()
+        except OSError as exc:
+            raise_input(f"--bindings: cannot read {raw!r}: {exc}")
+    try:
+        value = json.loads(text)
+    except ValueError as exc:
+        raise_input(f"--bindings is not valid JSON ({exc})",
+                    hint="Example: --bindings '{\"theta\": 0.5, \"phi\": \"pi/4\"}'")
+    _optional(name, "--bindings", "bindings", value, kw)
+
+
 def _certificate_request(args, name: str, sources: dict[str, Any], kw: dict[str, Any]) -> None:
     """``--certificate PATH``: pass the request to the core; the engine defaults to ``exact``."""
     if getattr(args, "certificate", None) is None:
@@ -149,6 +175,7 @@ def _cmd_state(args) -> CheckResult:
         _optional("assert_state", "--clbits", "clbits", args.clbits, kw)
         _optional("assert_state", "--average-outcomes", "per_outcome", False if args.average_outcomes else None, kw)
         _optional("assert_state", "--engine", "engine", args.engine, kw)
+        _bindings(args, "assert_state", kw)
         return _check("assert_state", args, circ, target, atol=args.atol,
                       up_to_global_phase=not args.exact_phase, qubits=args.qubits, **kw)
     return _call("assert_state", run)
@@ -162,6 +189,7 @@ def _cmd_trace(args) -> CheckResult:
         _optional("trace", "--no-apply-layout", "apply_layout", False if args.no_apply_layout else None, kw)
         _optional("trace", "--max-branches", "max_branches", args.max_branches, kw)
         _optional("trace", "--engine", "engine", args.engine, kw)
+        _bindings(args, "trace", kw)
         return _check("trace", args, load_circuit(_read_arg(args.circuit)), max_qubits=args.max_qubits,
                       top_k=args.top_k, **kw)
     return _call("trace", run)
@@ -183,6 +211,7 @@ def _cmd_equiv(args) -> CheckResult:
         _optional("equiv", "--output-qubits", "output_qubits", args.output_qubits, kw)
         _optional("equiv", "--output-clbits", "output_clbits", args.output_clbits, kw)
         _optional("equiv", "--engine", "engine", args.engine, kw)
+        _bindings(args, "equiv", kw)
         return _check("equiv", args, a, b, up_to_global_phase=not args.exact_phase, method=args.method, **kw)
     return _call("equiv", run)
 
@@ -198,8 +227,15 @@ def _cmd_cost(args) -> CheckResult:
             budget["depth"] = args.max_depth
         if args.max_size is not None:
             budget["size"] = args.max_size
+        if args.max_t_count is not None:
+            budget["t_count"] = args.max_t_count
+        if args.max_t_depth is not None:
+            budget["t_depth"] = args.max_t_depth
+        kw: dict[str, Any] = {}
+        _optional("cost", "--synthesis-epsilon", "synthesis_epsilon", args.synthesis_epsilon, kw)
+        _bindings(args, "cost", kw)
         return _check("cost", args, load_circuit(_read_arg(args.circuit)), backend=args.backend,
-                      optimization_level=args.opt_level, seed=args.seed, budget=budget or None)
+                      optimization_level=args.opt_level, seed=args.seed, budget=budget or None, **kw)
     return _call("cost", run)
 
 
@@ -286,6 +322,21 @@ def render_text(result: CheckResult) -> str:
                      f"basis {det['backend']['basis_gates']})")
         lines.append(f"  ops before: {det['before']['count_ops']}")
         lines.append(f"  ops after:  {det['after']['count_ops']}")
+        t = (det.get("t") or {}).get("before")
+        if isinstance(t, dict):
+            known = t["unknown_gates"] == 0
+            lines.append(
+                f"  T (circuit as given): T-count {t['t_count'] if known else '>= ' + str(t['t_count_lower_bound'])}, "
+                f"T-depth {t['t_depth'] if known else '>= ' + str(t['t_depth_lower_bound'])}"
+                + (f", {t['rotation_count']} rotation(s) not in Clifford+T" if t["rotation_count"] else "")
+                + (f", {t['parameterized_rotation_count']} parameterised rotation(s)"
+                   if t["parameterized_rotation_count"] else "")
+                + (f", {t['unknown_gates']} gate(s) that cannot be expanded" if t["unknown_gates"] else "")
+            )
+            estimate = t.get("synthesis_estimate")
+            if isinstance(estimate, dict):
+                lines.append(f"  T estimate (NOT a count): about {estimate['t_count_estimate']} with every rotation "
+                             f"approximated to {estimate['epsilon_per_rotation']:g}")
     elif result.tool == "backends":
         lines.extend(f"  {n}" for n in det["backends"])
     elif result.tool == "codes":
@@ -305,6 +356,21 @@ def render_text(result: CheckResult) -> str:
                     auto = " (not used by auto)" if limit is not None and low > limit else f" (auto from {low})"
                 lines.append(f"      {cap['operation']}: {cap['guarantee']}, gate set {cap['gate_set']}, "
                              f"max qubits {'none' if limit is None else limit}" + auto)
+    sym = det.get("symbolic") if isinstance(det, dict) else None
+    if isinstance(sym, dict):
+        lines.append(f"  parameters: {', '.join(sym.get('parameters') or [])}")
+        if sym.get("decided_by") == "proof":
+            lines.append(f"  proof: {sym.get('grid_points')} exact grid evaluation(s): "
+                         + ", ".join(f"{g['parameter']} x{g['points']}" for g in sym.get("grid", [])))
+        elif sym.get("counterexample") is not None:
+            lines.append(f"  counterexample bindings: {json.dumps(sym['counterexample'])}")
+        elif sym.get("not_proven_because"):
+            lines.append(f"  not proven: {sym['not_proven_because']}")
+    agg = det.get("aggregate") if isinstance(det, dict) else None
+    if isinstance(agg, dict) and isinstance(det.get("results"), list):
+        for member in det["results"]:
+            lines.append(f"  bindings[{member.get('index')}] {json.dumps(member.get('bindings'))}: "
+                         f"{member.get('verdict')}: {str(member.get('summary'))[:200]}")
     cert = det.get("certificate") if isinstance(det, dict) else None
     if isinstance(cert, dict):
         if cert.get("path"):
@@ -395,6 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "outcomes to match (default: every outcome must match)")
     s.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
     s.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
+    s.add_argument("--bindings", default=None, metavar="JSON", help=BINDINGS_HELP)
     s.set_defaults(func=_cmd_state)
 
     t = sub.add_parser("trace", parents=[common, timed], help="step-by-step state after each gate")
@@ -406,6 +473,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--max-branches", type=_nonneg_int, default=None,
                    help="dynamic circuits: measurement branches listed per step (default 8)")
     t.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
+    t.add_argument("--bindings", default=None, metavar="JSON", help=BINDINGS_HELP)
     t.set_defaults(func=_cmd_trace)
 
     e = sub.add_parser("equiv", parents=[common, timed],
@@ -429,6 +497,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "classical bits). Default: all")
     e.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
     e.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
+    e.add_argument("--bindings", default=None, metavar="JSON",
+                   help=BINDINGS_HELP + ". Without it, circuits with unbound parameters are compared for ALL "
+                        "parameter values: pass only with a proof, fail with a concrete binding (QA209), else "
+                        "inconclusive (QA210)")
     e.set_defaults(func=_cmd_equiv)
 
     c = sub.add_parser("cost", parents=[common, timed], help="gate counts and depth before/after transpiling")
@@ -440,6 +512,15 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--max-2q", type=_nonneg_int, default=None, help="fail if transpiled 2q gate count exceeds N")
     c.add_argument("--max-depth", type=_nonneg_int, default=None, help="fail if transpiled depth exceeds N")
     c.add_argument("--max-size", type=_nonneg_int, default=None, help="fail if transpiled gate count exceeds N")
+    c.add_argument("--max-t-count", type=_nonneg_int, default=None,
+                   help="fail if the circuit AS GIVEN has more than N T gates (ccx = 7); inconclusive (QA402) "
+                        "when it is within N but not a Clifford+T circuit (other rotations, unbound parameters)")
+    c.add_argument("--max-t-depth", type=_nonneg_int, default=None,
+                   help="fail if the T-depth of the circuit as given exceeds N (same rules as --max-t-count)")
+    c.add_argument("--synthesis-epsilon", type=float, default=None, metavar="EPS",
+                   help="also report an ESTIMATE of the T-count with every non-Clifford+T rotation approximated "
+                        "to accuracy EPS (3*log2(1/EPS) T per rotation); never used for a verdict")
+    c.add_argument("--bindings", default=None, metavar="JSON", help=BINDINGS_HELP)
     c.set_defaults(func=_cmd_cost)
 
     b = sub.add_parser("backends", parents=[common], help="list backend names accepted by `cost`")

@@ -699,8 +699,14 @@ def assert_state(
     clbits: Sequence[int] | None = None,
     engine: str = "auto",
     certificate: Any = False,
+    bindings: Any = None,
 ) -> CheckResult:
     """Check that ``circuit`` prepares ``target`` from |0...0>.
+
+    ``bindings`` (a ``{parameter or name: number}`` dict, or a list of them: one
+    check per dict and an aggregate verdict) binds the parameters of a
+    parameterised circuit, and of a target circuit, first; see
+    :mod:`qassert.core._params`.
 
     ``target`` is a statevector (array-like or ``Statevector``, little-endian), a
     ``{bitstring: probability}`` dict (probabilities only), a ``QuantumCircuit``
@@ -735,6 +741,28 @@ def assert_state(
     """
     from qassert import certificate as _certificate
 
+    if bindings is not None:
+        from qassert.core import _params
+
+        if certificate not in (False, None):
+            return _session.no_engine(
+                input_error(TOOL, "certificate cannot be combined with bindings",
+                            hint="Bind the parameters with circuit.assign_parameters({...}) and ask for the "
+                                 "certificate of that circuit."),
+                "the certificate argument was rejected",
+            )
+        target_is_circuit = isinstance(target, QuantumCircuit)
+
+        def plain(bound: Any, *bound_target: Any) -> CheckResult:
+            return assert_state(
+                bound, bound_target[0] if bound_target else target, atol=atol,
+                up_to_global_phase=up_to_global_phase, qubits=qubits, apply_layout=apply_layout,
+                per_outcome=per_outcome, clbits=clbits, engine=engine,
+            )
+
+        return _params.with_bindings(
+            TOOL, plain, [circuit, target] if target_is_circuit else [circuit], bindings, ["circuit", "target"]
+        )
     try:
         request = _certificate.parse_request(certificate)
     except ValueError as exc:

@@ -122,8 +122,13 @@ def trace(
     apply_layout: bool = True,
     max_branches: int = 8,
     engine: str = "auto",
+    bindings: Any = None,
 ) -> CheckResult:
     """Record the exact state after each instruction of ``circuit``.
+
+    ``bindings`` (a ``{parameter or name: number}`` dict, or a list of them: one
+    trace per dict, in ``details.results``) binds the parameters of a
+    parameterised circuit first; see :mod:`qassert.core._params`.
 
     ``details.steps[i]`` is ``{index, gate, qubits, params, top_states,
     qubit_marginals, entangled_pairs}`` where ``index`` is the instruction's
@@ -149,6 +154,15 @@ def trace(
     unitary circuits, ``"branch"`` for dynamic ones; "error" with QA906 when it
     cannot handle the circuit) or ``"cross-check"``. See :mod:`qassert.engines`.
     """
+    if bindings is not None:
+        from qassert.core import _params
+
+        return _params.with_bindings(
+            TOOL,
+            lambda bound: trace(bound, max_qubits=max_qubits, top_k=top_k, apply_layout=apply_layout,
+                                max_branches=max_branches, engine=engine),
+            [circuit], bindings,
+        )
     return _session.run(
         TOOL,
         engine,
