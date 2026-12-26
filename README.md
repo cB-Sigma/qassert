@@ -36,7 +36,7 @@ pip install qassert            # library, CLI, pytest plugin
 pip install "qassert[mcp]"     # plus the MCP server
 ```
 
-Requires Python >= 3.10 (tested on 3.10–3.13, Linux and macOS), Qiskit 2.x,
+Requires Python >= 3.11.5 (tested on 3.11–3.13, Linux and macOS), Qiskit 2.x,
 mqt.qcec 3.x and `qiskit_qasm3_import` (the OpenQASM 3 parser, installed
 automatically). One package is optional:
 

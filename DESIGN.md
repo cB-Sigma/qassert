@@ -4,7 +4,7 @@ qassert is a deterministic checker for quantum circuits. It never calls an LLM.
 Its main users are AI coding agents (via MCP and the CLI) and CI (via pytest), so
 every result is structured JSON first and readable text second.
 
-Target stack: Python >= 3.10, Qiskit 2.x, mqt.qcec 3.x, mcp (Python SDK) 2.x.
+Target stack: Python >= 3.11.5, Qiskit 2.x, mqt.qcec >= 3.12, mcp (Python SDK) 2.x.
 
 ## Package layout
 
