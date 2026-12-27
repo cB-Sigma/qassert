@@ -605,6 +605,11 @@ r.details["proof"]               # {"evidence": "zx-rewrite", "format": "qucert 
   differ, may be equal only approximately (`rz(0.1) rz(0.2)` against
   `rz(0.3)`; a circuit whose single-qubit runs an optimiser re-synthesised
   to `1e-12`), or may be equal in a way the simplification does not find.
+  One family is known to have no derivation under the seven rules at all
+  (section 37 of the format): a gate that is its own inverse against itself
+  when it is `x`, `y`, `z` or `h` with three or more controls, or `swap` or
+  `iswap` with two or more. What is left of such a pair is a "spider nest"
+  of phases that are not multiples of `pi/2`, each on its own set of wires.
   The engine never reports a fail.
 - *Out of scope* (QA906 when forced): `up_to_global_phase=False`,
   `compare="measured"`, `assert_state`, and what is out of scope for every
@@ -625,7 +630,10 @@ r.details["proof"]               # {"evidence": "zx-rewrite", "format": "qucert 
   derivation it found (a checker for 1.0 or 1.1 answers `unsupported` for
   such a file). The derivation is replayed from the gate lists before it is
   returned, and one that would be beyond the limits of the format (work,
-  file size) is reported as "not decided".
+  file size, and the size of a diagram: at most `2**22` spiders and `2**22`
+  edges at any time, section 34) is reported as "not decided". The search
+  leaves diagrams of up to about `n**2` edges on `n` qubits for dense
+  circuits, so the limit on edges is met at about 2000 qubits by those.
 
 ## Checklist
 

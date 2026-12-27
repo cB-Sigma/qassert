@@ -12,6 +12,8 @@ from __future__ import annotations
 from fractions import Fraction
 
 PLAIN, HADAMARD = 0, 1
+MAX_SPIDERS = 2**22  # 34: spiders of a diagram at any time
+MAX_EDGES = 2**22  # 34: edges of a diagram, after a primitive and after a step
 
 
 class Invalid(Exception):
@@ -143,9 +145,14 @@ class Translation:
 
     def _new(self, phase=(Fraction(0), Fraction(0))) -> int:
         self.made += 1
-        if self.made > 2**22:
+        if len(self.d.phase) >= MAX_SPIDERS:  # 34: not made when the diagram has that many spiders
             raise Unsupported("resource_limit")
         return self.d.new_vertex(phase)
+
+    def _size(self) -> None:
+        """34: the number of edges after a primitive is carried out, and after the completion."""
+        if len(self.d.edge) > MAX_EDGES:
+            raise Unsupported("resource_limit")
 
     def SPIDER(self, q):
         d = self.d
@@ -164,12 +171,14 @@ class Translation:
         self.d.charge(1)
         v = self.SPIDER(q)
         self.d.phase[v] = add(self.d.phase[v], as_phase(alpha))
+        self._size()
 
     def CZ(self, p, q):
         self.d.charge(1)
         u = self.SPIDER(p)
         v = self.SPIDER(q)
         self.d.toggle(u, v)
+        self._size()
 
     def SWAP(self, p, q):
         self.d.charge(1)
@@ -188,6 +197,7 @@ class Translation:
         self.d.add_edge(h, g, HADAMARD)
         for w in legs:
             self.d.add_edge(h, w, HADAMARD)
+        self._size()
 
     def CX(self, c, t):
         self.H(t)
@@ -294,6 +304,7 @@ class Translation:
     def finish(self) -> Diagram:
         for q in range(self.d.n):
             self.d.add_edge(self.end[q], self.d.n + q, self.had[q])
+        self._size()
         return self.d
 
 
@@ -325,14 +336,26 @@ def inverse(gate):
     return [{"g": name, "q": q, **controls, "a": new}]
 
 
+def largest_product(gate) -> int:
+    """31.3: the number of wires of the largest phase product a gate leads to."""
+    controls = len(gate.get("c", ()))
+    if gate["g"] == "gphase":
+        return controls
+    return controls + (2 if gate["g"] in ("swap", "iswap") else 1)
+
+
 def translate(n, ga, gb, budget: int = 2**32) -> Diagram:
-    """33, points 4 and 5: the diagram of "a, then the inverse of b"."""
-    t = Translation(n, budget)
-    for gate in ga:
-        t.gate(gate)
+    """33, points 4 and 5: the diagram of "a, then the inverse of b". The gate set is decided for the whole
+    gate list before anything is translated or charged."""
+    gates = list(ga)
     for gate in reversed(gb):
-        for back in inverse(gate):
-            t.gate(back)
+        gates.extend(inverse(gate))
+    for gate in gates:
+        if largest_product(gate) > 6:
+            raise Invalid("gate_set")
+    t = Translation(n, budget)
+    for gate in gates:
+        t.gate(gate)
     return t.finish()
 
 
@@ -397,7 +420,14 @@ def fuse(d: Diagram, a, b) -> None:
     d.remove_spider(b)
 
 
+def size(after: int) -> None:
+    """34: a step that would leave the diagram with more than the limit of edges is not applied."""
+    if after > MAX_EDGES:
+        raise Unsupported("resource_limit")
+
+
 def apply(d: Diagram, step) -> None:
+    """32, and the tests of 34 in their order: the condition, the work, the size, the effect."""
     name = step[0]
     if name == "id":
         v = step[1]
@@ -410,12 +440,8 @@ def apply(d: Diagram, step) -> None:
         d.remove_spider(v)
         if both:
             fuse(d, a, b)
-        elif d.is_boundary(a) and d.is_boundary(b):
+        else:  # one boundary vertex or two: `s XOR t` (next to a spider the edge of `v` is a Hadamard edge)
             d.add_edge(a, b, s ^ t)
-        elif d.is_boundary(a):
-            d.add_edge(a, b, s ^ 1)
-        else:
-            d.add_edge(a, b, t ^ 1)
     elif name == "lc":
         u = step[1]
         if not d.is_spider(u) or not d.interior(u) or d.phase[u] not in ((0, Fraction(1, 2)), (0, Fraction(3, 2))):
@@ -423,6 +449,8 @@ def apply(d: Diagram, step) -> None:
         around = sorted(d.neighbours(u))
         k = len(around)
         d.charge(1 + k + k * (k - 1) // 2)
+        m = sum(1 for i, a in enumerate(around) for b in around[i + 1:] if d.joined(a, b))
+        size(len(d.edge) - k + k * (k - 1) // 2 - 2 * m)
         for i, a in enumerate(around):
             for b in around[i + 1:]:
                 d.toggle(a, b)
@@ -436,7 +464,10 @@ def apply(d: Diagram, step) -> None:
             raise bad()
         nu, nv = d.neighbours(u), d.neighbours(v)
         A, B, C = nu - nv - {v}, nv - nu - {u}, nu & nv
-        d.charge(1 + len(nu) + len(nv) + len(A) * len(B) + len(A) * len(C) + len(B) * len(C))
+        pairs = len(A) * len(B) + len(A) * len(C) + len(B) * len(C)
+        d.charge(1 + len(nu) + len(nv) + pairs)
+        m = sum(1 for left, right in ((A, B), (A, C), (B, C)) for x in left for y in right if d.joined(x, y))
+        size(len(d.edge) - len(nu) - len(nv) + 1 + pairs - 2 * m)
         for left, right in ((A, B), (A, C), (B, C)):
             for x in left:
                 for y in right:
@@ -455,6 +486,9 @@ def apply(d: Diagram, step) -> None:
         if not d.is_spider(v) or not all(d.joined(v, s) for s in moved):
             raise bad()
         d.charge(1 + len(moved))
+        if len(d.phase) + 2 > MAX_SPIDERS:
+            raise Unsupported("resource_limit")
+        size(len(d.edge) + 2)
         x = d.new_vertex()
         w = d.new_vertex()
         if f == 1:

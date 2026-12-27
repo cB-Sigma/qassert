@@ -254,8 +254,11 @@ def prove(n: int, ga: Sequence[dict[str, Any]], gb: Sequence[dict[str, Any]], *,
     search = Search(diagram, max_steps)
     try:
         done = search.run()
-    except _zx.Over:
-        info["reason"] = f"the search for a derivation went over its work limit of {budget}"
+    except _zx.Over as exc:
+        if diagram.work > budget:
+            info["reason"] = f"the search for a derivation went over its work limit of {budget}"
+        else:  # a limit on the size of a diagram (section 34): a checker would refuse the derivation
+            info["reason"] = f"the search for a derivation stopped at a limit of the format: {exc}"
         return None, info
     except _Stop:
         info["reason"] = f"the search for a derivation went over its limit of {max_steps} steps"

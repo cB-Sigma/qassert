@@ -25,6 +25,7 @@ import math
 import os
 import random
 import sys
+import time
 from fractions import Fraction as F
 from pathlib import Path
 
@@ -265,6 +266,7 @@ def test_translation_of_every_gate_is_the_gate_up_to_a_factor(name, gate, contro
 
 
 def _state(diagram):
+    assert diagram.size == len(diagram.edges())  # the count of edges that section 34 limits is kept exactly
     return (diagram.n, diagram.next, dict(diagram.phase), diagram.edges(), diagram.work)
 
 
@@ -379,6 +381,7 @@ def random_diagram(rng, gadgets=0):
         if bs and rng.random() < 0.1:
             c, kind = bs.pop(), rng.randint(0, 1)
             d.bnd[b], d.bnd[c] = (c, kind), (b, kind)
+            d.size += 1
         else:
             d._attach(b, rng.choice(vs), rng.randint(0, 1))
     return d
@@ -488,6 +491,7 @@ def test_no_rule_applies_to_a_spider_that_is_the_number_zero():
     """A spider with phase pi and no neighbour has the value ``1 + e^(i pi) = 0``. No step removes it."""
     d = _zx.Diagram(1)
     d.bnd[0], d.bnd[1] = (1, 0), (0, 0)
+    d.size = 1
     lone = d._new(_zx.PI)
     assert np.linalg.norm(zxref.tensor(d)) < 1e-12
     for step in candidate_steps(d):
@@ -1386,6 +1390,316 @@ def test_run_check_runs_the_engine_in_a_worker_under_a_time_limit():
     assert _deadline._slow_proof("equiv", (a, a), {"engine": "zx"}) is True
     result = qassert.run_check("equiv", a, a.copy(), engine="zx", timeout=60)
     assert result.verdict == "pass" and result.confidence == "proven"
+
+
+# --------------------------------------------------------------------------- clarifications within 1.2 (38)
+
+
+def handmade(n, ga, gb, steps, version="1.2", requires=None, claim=None):
+    """A certificate with evidence ``zx-rewrite`` for gate lists in the certificate vocabulary."""
+    used = {"zx-rewrite"} | ({"wide"} if n > 64 else set())
+    certificate = {
+        "qucert_version": version, "requires": sorted(used) if requires is None else requires,
+        "angle_rule": {"name": "ulp8-grid20", "max_k": 10}, "ring_order": fmt.ring_order(ga, gb),
+        "circuits": {"a": {"num_qubits": n, "gates": ga}, "b": {"num_qubits": n, "gates": gb}},
+        "claim": {"type": "equivalence", "verdict": "pass", "scope": "interpreted", "atol": [0, 1], "a": "a",
+                  "b": "b", "compare": "unitary", "up_to_global_phase": True, **(claim or {})},
+        "evidence": {"type": "zx-rewrite", "steps": steps},
+    }
+    return rehash(certificate)
+
+
+def _knows_38() -> bool:
+    """The importable qucert reads version 1.2 with the clarifications of section 38."""
+    return qucert is not None and hasattr(qucert.Limits(), "max_zx_edges")
+
+
+def decided(certificate, expected, failed_step=None, **limits):
+    """The reference checker answers ``expected`` (status, reason), and so does qucert when it is there."""
+    result = _zxcheck.check_bytes(json.dumps(certificate).encode("utf-8"), **limits)
+    assert (result.status, result.reason) == expected, (result.status, result.reason, result.message)
+    assert result.report.get("failed_step") == failed_step
+    if _knows_38():
+        other = qucert.check(certificate, **({"limits": qucert.Limits(work_budget=limits["budget"])} if limits else {}))
+        assert (other.status, other.reason) == expected, (other.status, other.reason, other.message)
+        assert other.report.get("failed_step") == failed_step
+        if "work" in result.report:
+            assert other.report.get("work") == result.report["work"]
+        CHECKED["agreed"] = CHECKED.get("agreed", 0) + 1
+    return result
+
+
+def _star(k):
+    """A spider of phase pi/2 with ``k`` neighbours of which no two are joined: ``lc`` on it (vertex 5)
+    makes ``k (k - 1) / 2`` edges for ``k`` gates (the hostile certificate of section 34)."""
+    one, rzz = (lambda name: {"g": name, "q": [0]}), {"g": "rzz", "q": [0, 1], "a": [[1, 3]]}
+    return [one("z"), one("h"), one("s")] + [rzz] * k + [one("h"), one("z")]
+
+
+def test_the_size_of_a_diagram_is_limited_before_a_step_allocates():
+    assert (_zx.MAX_EDGES, _zx.MAX_SPIDERS) == (2**22, 2**22) == (zxspec.MAX_EDGES, zxspec.MAX_SPIDERS)
+    ga = _star(2900)
+    diagram = _zx.translate(2, ga)
+    k = len(diagram.adj[5])  # the 2900 hubs and the two spiders of the wire next to it
+    assert k == 2902 and diagram.phase[5] == (F(0), F(1, 2)) and diagram.interior(5)
+    assert diagram.size - k + k * (k - 1) // 2 > 2**22 > diagram.size  # (no two neighbours are joined)
+    before, work = _state(diagram), diagram.work
+    started = time.perf_counter()
+    with pytest.raises(_zx.Over, match="edges"):
+        diagram.rule_lc(5)
+    assert time.perf_counter() - started < 1.0
+    after = _state(diagram)
+    assert after[:4] == before[:4] and diagram.work == work + 1 + k + k * (k - 1) // 2  # charged, not applied
+    refused = decided(handmade(2, ga, [], [["lc", 5]]), ("unsupported", "resource_limit"), failed_step=0)
+    assert refused.report["work"] == diagram.work
+    assert decided(handmade(2, _star(40), [], [["lc", 5]]), ("invalid", "not_proven")).report["work"] > 40 * 39 // 2
+    # a pivot of the same shape: two joined spiders of phase 0 with 2052 neighbours of their own each
+    one = lambda name, q: {"g": name, "q": [q]}  # noqa: E731
+    rzz = lambda p, q: {"g": "rzz", "q": [p, q], "a": [[1, 3]]}  # noqa: E731
+    fan = ([one("z", 0), one("h", 0), one("z", 1), one("h", 1), {"g": "z", "q": [1], "c": [[0, 1]]}]
+           + [rzz(0, 2)] * 2050 + [rzz(1, 2)] * 2050 + [one("h", 0), one("z", 0), one("h", 1), one("z", 1)])
+    diagram = _zx.translate(3, fan)
+    assert 9 in diagram.adj[8] and diagram.interior(8) and diagram.interior(9) and len(diagram.adj[8]) == 2053
+    with pytest.raises(_zx.Over, match="edges"):
+        diagram.rule_pivot(8, 9)
+    decided(handmade(3, fan, [], [["pivot", 8, 9]]), ("unsupported", "resource_limit"), failed_step=0)
+
+
+def _refusals(d, mirror, step):
+    """Apply ``step`` to both implementations: the same refusal, or the same diagram."""
+    try:
+        d.apply(step)
+    except _zx.BadStep:
+        with pytest.raises(zxspec.Invalid, match="rewrite_step"):
+            zxspec.apply(mirror, step)
+        return "bad"
+    except _zx.Over:
+        with pytest.raises(zxspec.Unsupported, match="resource_limit"):
+            zxspec.apply(mirror, step)
+        return "over"
+    zxspec.apply(mirror, step)
+    return "applied"
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_size_limits_agree_with_the_second_implementation(seed, monkeypatch):
+    """With the limits set just above the size of a diagram, both implementations refuse the same steps, with
+    the same work, and a refused step changes nothing. (A step that is refused has had its work charged.)"""
+    rng = random.Random(3400 + seed)
+    outcomes = dict.fromkeys(("bad", "over", "applied"), 0)
+    for _ in range(30):
+        d = random_diagram(rng, gadgets=rng.choice([0, 1, 2]))
+        monkeypatch.setattr(_zx, "MAX_EDGES", d.size + rng.randint(0, 3))
+        monkeypatch.setattr(zxspec, "MAX_EDGES", _zx.MAX_EDGES)
+        monkeypatch.setattr(_zx, "MAX_SPIDERS", len(d.phase) + rng.choice([0, 1, 2, 4, 8]))
+        monkeypatch.setattr(zxspec, "MAX_SPIDERS", _zx.MAX_SPIDERS)
+        for step in candidate_steps(d, rng):
+            after, mirror = d.copy(), spec_copy(d)
+            outcome = _refusals(after, mirror, step)
+            outcomes[outcome] += 1
+            assert mirror.state() == _state(after), (step, outcome)
+            if outcome == "over":
+                assert _state(after)[:4] == _state(d)[:4] and after.work > d.work
+            assert after.size <= _zx.MAX_EDGES and len(after.phase) <= _zx.MAX_SPIDERS
+    assert outcomes["over"] > 20 and outcomes["applied"] > 100, outcomes
+
+
+def test_size_limits_in_the_translation_and_in_the_search(monkeypatch):
+    rng = random.Random(34)
+    a = clifford_t(rng, 6, 60)
+    b = rearranged(rng, a, 120)
+    (_, ga), (_, gb) = lowered(a), lowered(b)
+    full = _zx.translate(6, _zx.composed(ga, gb))
+    steps, info = _zxprove.prove(6, ga, gb)
+    assert steps is not None
+    for name, exact in (("MAX_EDGES", full.size), ("MAX_SPIDERS", len(full.phase))):
+        monkeypatch.setattr(_zx, name, exact)  # the diagram of the circuits fits exactly
+        monkeypatch.setattr(zxspec, name, exact)
+        assert _state(_zx.translate(6, _zx.composed(ga, gb))) == zxspec.translate(6, ga, gb).state()
+        monkeypatch.setattr(_zx, name, exact - 1)
+        monkeypatch.setattr(zxspec, name, exact - 1)
+        with pytest.raises(_zx.Over, match="edges|spiders"):
+            _zx.translate(6, _zx.composed(ga, gb))
+        with pytest.raises(zxspec.Unsupported, match="resource_limit"):
+            zxspec.translate(6, ga, gb)
+        none, why = _zxprove.prove(6, ga, gb)
+        assert none is None and why["reason"]
+        monkeypatch.undo()
+    # a search that would need a diagram above a limit stops there and hands out nothing; the derivation it
+    # finds within the limits is one that replays within them
+    peak = 0
+    d = _zx.translate(6, _zx.composed(ga, gb))
+    for step in steps:
+        d.apply(step)
+        peak = max(peak, d.size)
+    assert peak > full.size  # (this derivation makes the diagram larger on its way)
+    monkeypatch.setattr(_zx, "MAX_EDGES", peak - 1)
+    monkeypatch.setattr(zxspec, "MAX_EDGES", peak - 1)
+    found, why = _zxprove.prove(6, ga, gb)
+    if found is None:
+        assert "limit of the format" in why["reason"]
+    else:  # another way round, which a checker replays under the same limit
+        assert _zx.replay(6, ga, gb, found)[0] and zxspec.check(6, ga, gb, found)[0] == "valid"
+    with pytest.raises(_zx.Over) as refused:
+        _zx.replay(6, ga, gb, steps)
+    assert refused.value.index is not None and refused.value.work > 0
+    assert zxspec.check(6, ga, gb, steps)[:2] == ("unsupported", "resource_limit")
+
+
+def test_gf_on_two_spiders_that_are_each_others_hub():
+    """32.5: an isolated pair of spiders of phase 0 is two gadgets without legs; ``gf`` removes both."""
+    d = _zx.Diagram(0)
+    a, b = d._new(), d._new()
+    d._toggle(a, b)
+    assert abs(zxref.tensor(d) - math.sqrt(2)) < 1e-12  # the value of the pair, the factor of the rule
+    mirror = spec_copy(d)
+    d.apply(["gf", a, b])
+    zxspec.apply(mirror, ["gf", a, b])
+    assert d.is_identity() and mirror.state() == _state(d) and d.work == 3
+    assert abs(zxref.tensor(d) - 1) < 1e-12
+    d = _zx.Diagram(0)
+    a, b = d._new(_zx.PI), d._new()
+    d._toggle(a, b)
+    with pytest.raises(_zx.BadStep):  # (a phase on one of them: it is a hub with a phase)
+        d.apply(["gf", a, b])
+    # in a certificate: `s` against `s` is one spider of phase 0 on the wire; three `unfuse` and two `pivot`
+    # leave the pair 6-8 beside it
+    gate = {"g": "s", "q": [0]}
+    steps = [["unfuse", 2, [], 1], ["unfuse", 3, [], 0], ["unfuse", 5, [], 1], ["pivot", 5, 7], ["pivot", 4, 3]]
+    replayed = _zx.translate(1, _zx.composed([gate], [gate]))
+    for step in steps:
+        replayed.apply(step)
+    assert sorted(replayed.phase) == [2, 6, 8] and replayed.adj[6] == {8} and replayed.adj[8] == {6}
+    certificate = handmade(1, [gate], [gate], steps + [["gf", 6, 8], ["id", 2]])
+    assert decided(certificate, ("valid", None)).report["work"] == spec_result(certificate)[2]
+    decided(handmade(1, [gate], [gate], steps + [["id", 2]]), ("invalid", "not_proven"))
+
+
+def test_the_gate_set_is_decided_before_the_translation():
+    """33, point 5: ``gate_set`` wins over a limit that the translation would meet before the gate."""
+    one = {"g": "h", "q": [0]}
+    six = {"g": "x", "q": [0], "c": [[w, 1] for w in range(1, 7)]}
+    certificate = handmade(7, [one] * 50 + [six], [], [])
+    assert decided(certificate, ("invalid", "gate_set")).report["work"] == 0
+    decided(certificate, ("invalid", "gate_set"), budget=40)  # the 50 h alone are over this budget
+    assert zxspec.check(7, [one] * 50 + [six], [], [], budget=40)[:2] == ("invalid", "gate_set")
+    decided(handmade(7, [one] * 50, [], []), ("unsupported", "resource_limit"), budget=40)
+    with pytest.raises(_zx.GateSet):
+        _zx.translate(7, [one] * 50 + [six], budget=40)
+    with pytest.raises(_zx.GateSet):
+        _zxprove.prove(7, [one] * 50 + [six], [], budget=40)
+    # after the tolerance (point 3), and in the inverse of b as well
+    decided(handmade(7, [], [six], [], claim={"scope": "interpreted"}), ("invalid", "gate_set"))
+    decided(handmade(7, [], [{"g": "iswap", "q": [0, 1], "c": [[w, 1] for w in range(2, 7)]}], []),
+            ("invalid", "gate_set"))
+
+
+def test_the_order_of_checks_before_the_evidence():
+    """29.1, (a) to (h): a file that is wrong in two places gets the result of the first."""
+    t = {"g": "t", "q": [0]}
+    base = handmade(1, [t], [t], [["id", 2]])
+    decided(base, ("valid", None))
+    # an unknown member of the evidence and a wrong hash: the hash (b) comes before the evidence (h)
+    wrong = copy.deepcopy(base)
+    wrong["evidence"]["hint"] = 1
+    decided(rehash(copy.deepcopy(wrong)), ("unsupported", "unknown_member"))
+    wrong["sha256"] = "0" * 64
+    decided(wrong, ("invalid", "hash_mismatch"))
+    # a 1.1 file with this evidence: the circuits and `requires` (d) come before the evidence
+    wide = handmade(100, [t], [t], [["id", 200]], version="1.1", requires=[])
+    decided(wide, ("invalid", "malformed"))
+    decided(handmade(100, [t], [t], [["id", 200]], version="1.1", requires=["wide"]),
+            ("unsupported", "evidence_type"))
+    decided(handmade(100, [t], [t], [["id", 200]]), ("valid", None))
+    decided(handmade(1, [t], [t], [["id", 2]], version="1.1", requires=[]), ("unsupported", "evidence_type"))
+    decided(handmade(1, [t], [t], [["id", 2]], version="1.1"), ("unsupported", "feature"))
+    # `requires` names zx-rewrite and the evidence is of another type, and the reverse: malformed in (d)
+    other = copy.deepcopy(base)
+    other["evidence"] = {"type": "phase-polynomial"}
+    decided(rehash(other), ("invalid", "malformed"))
+    decided(handmade(1, [t], [t], [["id", 2]], requires=[]), ("invalid", "malformed"))
+    # an angle that fails the angle rule (e) in one gate and a malformed gate after it (d): malformed
+    bad_float = {"g": "rz", "q": [0], "a": [[1, 2, "3ff0000000000000"]]}
+    mixed = handmade(1, [t], [t], [["id", 2]])
+    mixed["circuits"]["a"]["gates"] = [bad_float, {"g": "t", "q": [5]}]
+    decided(rehash(mixed), ("invalid", "malformed"))
+    mixed["circuits"]["a"]["gates"] = [bad_float]
+    decided(rehash(mixed), ("invalid", "angle_rule"))
+    # the ring order (f) before the claim (h)
+    late = copy.deepcopy(base)
+    late["ring_order"], late["claim"]["verdict"] = 16, "fail"
+    decided(rehash(late), ("invalid", "ring_order"))
+
+
+def test_the_reference_checker_replays_rewrite_proofs_only():
+    """A file that passes every check before the claim and has evidence of another type of parts I and II
+    is ``unsupported`` (``evidence_type``) for ``_zxcheck``; a full checker decides it (35, 38)."""
+    a = QuantumCircuit(2)
+    a.cx(0, 1)
+    a.t(1)
+    other = qassert.equiv(a, a.copy(), engine="phasepoly", certificate=True).certificate
+    assert other["evidence"]["type"] == "phase-polynomial" and other["qucert_version"] == "1.1"
+    assert _check(other) == ("unsupported", "evidence_type")
+    if qucert is not None:
+        assert qucert.check(other).status == "valid"
+    broken = copy.deepcopy(other)
+    broken["circuits"]["a"]["sha256"] = "0" * 64
+    assert _check(rehash_top(broken)) == ("invalid", "hash_mismatch")  # the checks before the claim are made
+
+
+def rehash_top(certificate):
+    certificate.pop("sha256", None)
+    certificate["sha256"] = fmt.sha256(certificate)
+    return certificate
+
+
+def test_reports_of_a_replay_that_stops(toffoli, monkeypatch):
+    """33: the work charged and the index of the step, for ``rewrite_step`` and for ``resource_limit``."""
+    work = _zxcheck.check(toffoli).report["work"]
+    steps = toffoli["evidence"]["steps"]
+    a, b = toffoli["circuits"]["a"], toffoli["circuits"]["b"]
+    start = _zx.translate(a["num_qubits"], _zx.composed(a["gates"], b["gates"])).work
+    stopped = decided(toffoli, ("unsupported", "resource_limit"), failed_step=len(steps) - 1, budget=work - 1)
+    assert stopped.report["work"] == work and stopped.report["steps"] == len(steps)
+    early = decided(toffoli, ("unsupported", "resource_limit"), failed_step=0, budget=start)
+    assert early.report["work"] > start
+    in_translation = decided(toffoli, ("unsupported", "resource_limit"), budget=start - 1)
+    assert "failed_step" not in in_translation.report and in_translation.report["work"] == start
+    tampered = copy.deepcopy(toffoli)
+    tampered["evidence"]["steps"] = steps[:5] + [["id", 10**6]] + steps[5:]
+    broken = decided(rehash(tampered), ("invalid", "rewrite_step"), failed_step=5)
+    assert start < broken.report["work"] < work
+    short = copy.deepcopy(toffoli)
+    short["evidence"]["steps"] = steps[:-1]
+    assert decided(rehash(short), ("invalid", "not_proven")).report["work"] < work
+
+    def no_memory(*args, **kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(_zx, "replay", no_memory)
+    out = _zxcheck.check(toffoli)
+    assert (out.status, out.reason) == ("unsupported", "internal_error")
+
+
+def test_a_self_inverse_gate_with_a_product_of_four_wires_has_no_derivation():
+    """37: what is left of ``g`` against ``g`` is a spider-nest identity; the seven rules do not remove it."""
+    for name, targets, controls, proves in (("x", 1, 2, True), ("x", 1, 3, False), ("z", 1, 3, False),
+                                            ("swap", 2, 1, True), ("swap", 2, 2, False), ("rz", 1, 4, True)):
+        gate = {"g": name, "q": list(range(targets)), "c": [[w, 1] for w in range(targets, targets + controls)]}
+        if name == "rz":
+            gate["a"] = [[1, 3]]
+        n = targets + controls
+        steps, info = _zxprove.prove(n, [gate], [gate])
+        assert (steps is not None) == proves, (name, controls, info)
+        if proves:
+            continue
+        # every phase that is left is on a spider of its own set of wires and is not a multiple of pi/2
+        d = _zx.translate(n, _zx.composed([gate], [gate]))
+        _zxprove.Search(d).run()
+        leaves = [v for v in d.phase if len(d.adj[v]) == 1 and v not in d.ends]
+        sets = {frozenset(d.adj[next(iter(d.adj[v]))] - {v}) for v in leaves}
+        assert len(sets) == len(leaves) == 2**4 - 1 - 4
+        assert all(d.phase[v][1].denominator == 4 for v in leaves)
 
 
 def test_certificates_were_checked():

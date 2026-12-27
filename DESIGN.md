@@ -1983,9 +1983,50 @@ one boundary neighbour `b` (the boundary pivot: one vertex fewer); `neg`,
 `_zx.Diagram`, which test the condition first, so a step is recorded only if
 a checker accepts it, and the finished derivation is replayed from the gate
 lists (`_zx.replay`) before it is returned. The search stops at a work limit
-(the work of section 34, which it accumulates as it goes) and at `2^22`
-steps. It is a heuristic and not complete: when it ends without the identity
-nothing is known. It never reports a fail.
+(the work of section 34, which it accumulates as it goes), at `2^22` steps,
+and at the two limits on the size of a diagram (`2^22` spiders, `2^22`
+edges), which the rule methods test before they change anything: the count
+of edges is kept by every change (`Diagram.size`), and for `lc` and `pivot`
+the number a step would leave is computed from set intersections only when
+the bound without them is above the limit, so the limit costs nothing on
+the way. It is a heuristic and not complete: when it ends without the
+identity nothing is known. It never reports a fail.
+
+**Why the size of a diagram is limited** (section 34, added as a
+clarification within 1.2). The work bounds time, not memory: `lc` on a
+spider with `k` neighbours makes up to `k (k - 1) / 2` edges, for `k` gates
+and a work of `k^2 / 2`. A certificate of 137 kB (4000 `rzz` on one spider of
+phase `pi/2`, then `["lc", 5]`) made 8 million edges and took 0.6 GB in both
+checkers; one of 1.4 MB would have asked for 800 million within the budget.
+With the limit, a step that would leave more than `2^22` edges is refused
+before anything is allocated (the 137 kB file: `unsupported` in 0.1 s with
+36 MB; a diagram at both limits needs a file of 45 MB and takes 2.3 GB, which
+is linear in the file). The
+value is the smallest power of two that leaves the benchmark below a wide
+margin (its largest diagram has 167601 edges, a 25th); what it costs is
+width for dense diagrams: the search leaves about `n^2` edges on `n` qubits
+for the circuits of the benchmark, so those are refused from about 2000
+qubits on, where the work is still near `10^8`. Raising it later is
+compatible (a checker with the old limit answers `unsupported`); lowering it
+would not be.
+
+**What the rules cannot prove.** Self-equivalence of `x`, `y`, `z`, `h` with
+three or more controls and of `swap`, `iswap` with two or more fails, and
+not for want of a better search. "`g`, then `g`" leaves `PHASE(2 pi; Q)` on
+four or more wires: `2^m - 1` gadgets with phases `+-pi/2^(m-2)` on
+different sets of wires, a spider-nest identity. The rules treat a phase
+that is not a multiple of `pi/2` as an atom: they add multiples of `pi/2` to
+it, negate it, move it, add two of them (`FUSE`, `gf`), or drop a hub under
+a leaf of phase 0 or `pi`. Every rule is sound for all values of the phases
+it does not test, so a derivation that added two such phases, or dropped
+one, would prove that the map depends on the two only through their sum, or
+not on the one. For a diagonal circuit `e^(i f(x))` with `f` the sum of the
+phases on the sets of odd parity in `x`, phases on different sets never
+enter through a sum alone. So only phases on the same set are ever added,
+and 15 phases `+-pi/4` on 15 different sets stay. (Measured: 235 of 271
+gate-against-itself pairs over the vocabulary with 0 to 5 controls are
+proven; the 36 that are not are exactly this family.) Proving them needs a
+rule that the format does not have; that is a matter for a minor version.
 
 **Selection: a last resort.** The engine declares
 `Capability(auto_last_resort=True)`, a new capability flag: `auto` does not

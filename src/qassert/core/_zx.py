@@ -26,14 +26,16 @@ from typing import Any, Iterable, Sequence
 
 from qassert.core import _certprove as _prove
 
-__all__ = ["BadStep", "Diagram", "GateSet", "MAX_FACTORS", "MAX_SPIDERS", "MAX_STEPS", "Malformed", "Over",
-           "RULES", "UnknownRule", "WORK_BUDGET", "check_steps", "composed", "factors", "replay", "translate"]
+__all__ = ["BadStep", "Diagram", "GateSet", "MAX_EDGES", "MAX_FACTORS", "MAX_SPIDERS", "MAX_STEPS", "Malformed",
+           "Over", "RULES", "UnknownRule", "WORK_BUDGET", "check_gate_set", "check_steps", "composed", "factors",
+           "replay", "translate"]
 
 GateSet = _prove.GateSet
 
 #: Limits of section 34.
 MAX_FACTORS = 6  # wires of one phase product (controls plus target)
-MAX_SPIDERS = 2**22  # spiders the translation may create
+MAX_SPIDERS = 2**22  # spiders of a diagram at any time: those of the translation and those of `unfuse`
+MAX_EDGES = 2**22  # edges of a diagram: after a primitive of the translation, and after a step
 MAX_STEPS = 2**22
 WORK_BUDGET = 2**32
 
@@ -49,9 +51,11 @@ RULES = {"id": 1, "lc": 1, "pivot": 2, "unfuse": 3, "gf": 2, "neg": 1, "copy": 1
 
 class BadStep(Exception):
     """A step names a vertex that is not there, or its condition does not hold (``rewrite_step``).
-    ``index``: the position of the step in the derivation, when it is known."""
+    ``index``: the position of the step in the derivation, when it is known; ``work``: the work charged
+    up to that point, when it is known."""
 
     index: int | None = None
+    work: int | None = None
 
 
 class Malformed(Exception):
@@ -63,7 +67,12 @@ class UnknownRule(Exception):
 
 
 class Over(Exception):
-    """A limit of section 34 is exceeded (``unsupported``, ``resource_limit``)."""
+    """A limit of section 34 is exceeded (``unsupported``, ``resource_limit``). ``index``: the position of
+    the step at which the replay stopped, when it stopped at a step; ``work``: the work charged, with the
+    charge that went over the budget."""
+
+    index: int | None = None
+    work: int | None = None
 
 
 def _zero(p: Phase) -> bool:
@@ -85,9 +94,10 @@ class Diagram:
     ``ends[v]``: its boundary neighbours with the edge type (0 plain, 1 Hadamard); the key is absent
     for a spider without one. ``bnd[b]``: the single edge ``(vertex, type)`` of boundary ``b``.
     ``next``: the id the next new vertex gets. ``work``: the work charged so far (section 34).
+    ``size``: the number of edges, kept up to date by every change.
     """
 
-    __slots__ = ("n", "next", "phase", "adj", "ends", "bnd", "work", "budget")
+    __slots__ = ("n", "next", "phase", "adj", "ends", "bnd", "work", "budget", "size")
 
     def __init__(self, n: int) -> None:
         self.n = n
@@ -98,6 +108,7 @@ class Diagram:
         self.bnd: list[tuple[int, int]] = [(-1, 0)] * (2 * n)
         self.work = 0
         self.budget = WORK_BUDGET
+        self.size = 0
 
     # ---- reading
 
@@ -120,7 +131,7 @@ class Diagram:
 
     def copy(self) -> "Diagram":
         other = Diagram(self.n)
-        other.next, other.work, other.budget = self.next, self.work, self.budget
+        other.next, other.work, other.budget, other.size = self.next, self.work, self.budget, self.size
         other.phase = dict(self.phase)
         other.adj = {v: set(ws) for v, ws in self.adj.items()}
         other.ends = {v: dict(bs) for v, bs in self.ends.items()}
@@ -149,31 +160,44 @@ class Diagram:
                 d -= 2
         self.phase[v] = (r + p[0] if p[0] else r, d)
 
+    def _room(self, after: int) -> None:
+        """A step that would leave the diagram with ``after`` edges is not applied when that is above the
+        limit (section 34)."""
+        if after > MAX_EDGES:
+            raise Over(f"a diagram of the rewrite proof has more than {MAX_EDGES} edges")
+
     def _toggle(self, a: int, b: int) -> None:
         mine = self.adj[a]
         if b in mine:
             mine.remove(b)
             self.adj[b].remove(a)
+            self.size -= 1
         else:
             mine.add(b)
             self.adj[b].add(a)
+            self.size += 1
 
     def _attach(self, b: int, v: int, kind: int) -> None:
-        """The edge of boundary ``b`` goes to ``v`` (a spider or a boundary) with type ``kind``."""
+        """A new edge: boundary ``b`` to ``v`` (a spider or a boundary) with type ``kind``."""
         self.bnd[b] = (v, kind)
         if v >= 2 * self.n:
             self.ends.setdefault(v, {})[b] = kind
+        self.size += 1
 
     def _detach(self, b: int, v: int) -> None:
+        """The edge between boundary ``b`` and spider ``v`` is removed (``bnd[b]`` is set by the caller)."""
         mine = self.ends[v]
         del mine[b]
         if not mine:
             del self.ends[v]
+        self.size -= 1
 
     def _remove(self, v: int) -> None:
         """Remove spider ``v`` and its Hadamard edges (it has no boundary edge any more)."""
-        for w in self.adj.pop(v):
+        gone = self.adj.pop(v)
+        for w in gone:
             self.adj[w].remove(v)
+        self.size -= len(gone)
         del self.phase[v]
 
     def _spider(self, v: Any, what: str = "vertex") -> int:
@@ -213,10 +237,12 @@ class Diagram:
             self._remove(v)
             self.bnd[b1] = (b2, t1 ^ t2)
             self.bnd[b2] = (b1, t1 ^ t2)
+            self.size -= 1  # two edges for one
             return
         (b, t), = ends.items()
         w = next(iter(self.adj[v]))
         del self.ends[v]
+        self.size -= 1
         self._remove(v)
         self._attach(b, w, t ^ 1)
 
@@ -226,7 +252,9 @@ class Diagram:
         others = self.adj[b]
         if a in others:
             self._add(a, PI)
-        for b_end, kind in self.ends.pop(b, _NO_EDGES).items():
+        moved = self.ends.pop(b, _NO_EDGES)
+        self.size -= len(moved)
+        for b_end, kind in moved.items():
             self._attach(b_end, a, kind)
         self._remove(b)
         for w in others:
@@ -241,15 +269,22 @@ class Diagram:
         around = sorted(self.adj[u])
         d = len(around)
         self._charge(1 + d + d * (d - 1) // 2)
-        back = (_F0, 2 - p[1])
-        self._remove(u)
         adj = self.adj
         ring = set(around)
+        most = self.size - d + d * (d - 1) // 2  # the edges after the step, if no pair is joined now
+        if most > MAX_EDGES:
+            self._room(most - sum(len(adj[a] & ring) for a in around))  # a joined pair: two edges fewer
+        back = (_F0, 2 - p[1])
+        self._remove(u)
+        change = 0
         for a in around:  # every pair of neighbours is toggled: once from each side
             self._add(a, back)
             mine = adj[a]
+            change -= len(mine)
             mine ^= ring
             mine.remove(a)
+            change += len(mine)
+        self.size += change // 2
 
     def rule_pivot(self, u: int, v: int) -> None:
         self._spider(u)
@@ -264,7 +299,15 @@ class Diagram:
         only_v = sorted(nv - common - {u})
         shared = sorted(common)
         ka, kb, kc = len(only_u), len(only_v), len(shared)
-        self._charge(1 + len(nu) + len(nv) + ka * kb + ka * kc + kb * kc)
+        pairs = ka * kb + ka * kc + kb * kc
+        self._charge(1 + len(nu) + len(nv) + pairs)
+        adj = self.adj
+        sa, sb, sc = set(only_u), set(only_v), set(shared)
+        most = self.size - len(nu) - len(nv) + 1 + pairs  # the edges after the step, if no pair is joined now
+        if most > MAX_EDGES:
+            joined = (sum(len(adj[a] & sb) + len(adj[a] & sc) for a in only_u)
+                      + sum(len(adj[b] & sc) for b in only_v))
+            self._room(most - 2 * joined)
         self._remove(u)
         self._remove(v)
         both = (_F0, (pu[1] + pv[1] + 1) % 2)
@@ -274,11 +317,14 @@ class Diagram:
             self._add(b, pu)
         for c in shared:
             self._add(c, both)
-        adj = self.adj
-        sa, sb, sc = set(only_u), set(only_v), set(shared)
+        change = 0
         for group, other in ((only_u, sb | sc), (only_v, sa | sc), (shared, sa | sb)):
             for a in group:  # every pair across two of the three sets is toggled: once from each side
-                adj[a] ^= other
+                mine = adj[a]
+                change -= len(mine)
+                mine ^= other
+                change += len(mine)
+        self.size += change // 2
 
     def rule_unfuse(self, v: int, moved: Sequence[int], flag: int) -> None:
         self._spider(v)
@@ -287,6 +333,9 @@ class Diagram:
             if s not in near and s not in ends:
                 raise BadStep(f"unfuse: vertex {s} is not a neighbour of {v}")
         self._charge(1 + len(moved))
+        if len(self.phase) + 2 > MAX_SPIDERS:
+            raise Over(f"a diagram of the rewrite proof has more than {MAX_SPIDERS} spiders")
+        self._room(self.size + 2)
         x = self._new()
         w = self._new(self.phase[v] if flag else ZERO)
         if flag:
@@ -395,7 +444,7 @@ class _Builder:
             return v
         self.spiders += 1
         if self.spiders > MAX_SPIDERS:
-            raise Over(f"the translation creates more than {MAX_SPIDERS} spiders")
+            raise Over(f"a diagram of the rewrite proof has more than {MAX_SPIDERS} spiders")
         new = d._new()
         if v < 2 * d.n:
             d._attach(v, new, self.had[q])
@@ -412,12 +461,14 @@ class _Builder:
         self.d._charge(1)
         v = self.spider(q)
         self.d._add(v, (alpha[0], alpha[1] % 2))
+        self.d._room(self.d.size)
 
     def cz(self, p: int, q: int) -> None:
         self.d._charge(1)
         u = self.spider(p)
         v = self.spider(q)
         self.d._toggle(u, v)
+        self.d._room(self.d.size)
 
     def swap(self, p: int, q: int) -> None:
         self.d._charge(1)
@@ -433,12 +484,13 @@ class _Builder:
         legs = [self.spider(q) for q in wires]
         self.spiders += 2
         if self.spiders > MAX_SPIDERS:
-            raise Over(f"the translation creates more than {MAX_SPIDERS} spiders")
+            raise Over(f"a diagram of the rewrite proof has more than {MAX_SPIDERS} spiders")
         hub = d._new()
         leaf = d._new((beta[0], beta[1] % 2))
         d._toggle(hub, leaf)
         for v in legs:
             d._toggle(hub, v)
+        d._room(d.size)
 
     # ---- derived
 
@@ -464,6 +516,7 @@ class _Builder:
             d._attach(n + q, self.end[q], self.had[q])
             if self.end[q] < n:
                 d.bnd[self.end[q]] = (n + q, self.had[q])
+        d._room(d.size)
         return d
 
     # ---- gates
@@ -566,15 +619,35 @@ def factors(gate: dict[str, Any]) -> int:
     return controls + {"gphase": 0, "swap": 2, "iswap": 2}.get(gate["g"], 1)
 
 
+def check_gate_set(gates: Iterable[dict[str, Any]]) -> None:
+    """:class:`GateSet` when a gate of the list is outside the gate set (section 31.3). This is decided for
+    the whole list before anything is translated or charged (section 33, point 5)."""
+    for gate in gates:
+        name = gate["g"]
+        if (name not in _TARGETS or len(gate["q"]) != _TARGETS[name]
+                or len(gate.get("a", ())) != _ANGLES.get(name, 0)):
+            raise GateSet(f"gate '{name}' is not in the gate set of a rewrite proof")
+        if factors(gate) > MAX_FACTORS:
+            raise GateSet(f"gate '{name}' with {len(gate.get('c', ()))} control(s) needs a phase product of more "
+                          f"than {MAX_FACTORS} wires")
+
+
 def translate(n: int, gates: Iterable[dict[str, Any]], budget: int = WORK_BUDGET) -> Diagram:
     """The diagram of a gate list on ``n`` wires (section 31). :class:`GateSet` for a gate outside the gate
-    set, :class:`Over` beyond the limits. The work of the translation is charged to the diagram."""
+    set, decided for the whole list first; :class:`Over` beyond the limits, with the work charged up to
+    there. The work of the translation is charged to the diagram."""
+    gates = list(gates)
+    check_gate_set(gates)
     builder = _Builder(n)
     builder.d.budget = budget
-    builder.d._charge(2 * n)
-    for gate in gates:
-        builder.gate(gate)
-    return builder.finish()
+    try:
+        builder.d._charge(2 * n)
+        for gate in gates:
+            builder.gate(gate)
+        return builder.finish()
+    except Over as exc:
+        exc.work = builder.d.work
+        raise
 
 
 def composed(ga: Sequence[dict[str, Any]], gb: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -611,13 +684,15 @@ def replay(n: int, ga: Sequence[dict[str, Any]], gb: Sequence[dict[str, Any]], s
     """Replay the derivation ``steps`` on the diagram of "``a``, then the inverse of ``b``".
 
     Returns ``(the final diagram is the identity, the diagram)``. Raises :class:`GateSet`, :class:`Malformed`,
-    :class:`UnknownRule`, :class:`BadStep` or :class:`Over` as section 33 says."""
+    :class:`UnknownRule`, :class:`BadStep` or :class:`Over` as section 33 says; a :class:`BadStep` and an
+    :class:`Over` of the replay carry the index of the step and the work charged."""
     check_steps(steps)
     diagram = translate(n, composed(ga, gb), budget)
     for index, step in enumerate(steps):
         try:
             getattr(diagram, "rule_" + step[0])(*step[1:])
-        except BadStep as exc:
+        except (BadStep, Over) as exc:
             exc.index = index
+            exc.work = diagram.work
             raise
     return diagram.is_identity(), diagram

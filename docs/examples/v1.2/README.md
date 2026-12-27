@@ -17,8 +17,10 @@ derivation in the ZX calculus that the checker replays.
 `python docs/examples/v1.2/generate.py` regenerates all of them byte for byte
 (`tests/test_zx.py` requires that). All valid files fit
 `schemas/qucert-v1.2.schema.json`. A 1.0 checker answers `unsupported`
-(`unknown_member`: `requires`) and a 1.1 checker `unsupported` (`feature`:
-`zx-rewrite`) for every file here.
+(`unknown_member`: `requires`) for every file here. A 1.1 checker answers
+`unsupported` (`feature`: `zx-rewrite`) for every file but
+`invalid/missing-feature.json`, whose `requires` names no feature it could
+refuse: for that one it answers `unsupported` (`evidence_type`).
 
 | file | claim | rules used | steps | work `W` |
 |---|---|---|---|---|

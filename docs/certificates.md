@@ -28,7 +28,7 @@ Clifford circuits and CNOT+phase circuits of any width, and the text of the
 source program, from which a checker derives the gate list itself. A 1.0
 certificate is a valid 1.1 input and means what it meant; a 1.0 checker
 answers `unsupported`, never `valid` or `invalid`, for a file that uses
-anything of part II (16.1). Part III (sections 29 to 37) is version 1.2,
+anything of part II (16.1). Part III (sections 29 to 38) is version 1.2,
 which adds one evidence type: `zx-rewrite`, an exact equivalence up to a
 global phase proven by a sequence of rewrite steps of the ZX calculus that
 the checker replays, for circuits of any gates and any width. Files of
@@ -47,7 +47,8 @@ hostile input · 12 versions and extensions · 13 emitting from qassert ·
 24 emitting 1.1 · 25 examples · 26 rewrite proofs (now part III) ·
 27 rationale · 28 clarifications within 1.1. Part III: 29 the 1.2 file ·
 30 diagrams · 31 the translation · 32 the rules · 33 evidence `zx-rewrite` ·
-34 limits and work · 35 emitting 1.2 · 36 examples · 37 rationale.
+34 limits and work · 35 emitting 1.2 · 36 examples · 37 rationale ·
+38 clarifications within 1.2.
 
 # Part I: version 1.0
 
@@ -2325,7 +2326,7 @@ wires of the caller's register.
 
 # Part III: version 1.2
 
-Sections 29 to 37 are version 1.2. They add to parts I and II and change
+Sections 29 to 38 are version 1.2. They add to parts I and II and change
 nothing in them: a file with `"qucert_version": "1.0"` or `"1.1"` is checked
 exactly as before, and a 1.2 checker returns for it what a 1.0 or 1.1 checker
 returns (29.1).
@@ -2355,7 +2356,7 @@ not find, is no certificate, and no statement about the circuits.
 
 Contents of part III: 29 the 1.2 file · 30 diagrams · 31 the translation ·
 32 the rules · 33 evidence `zx-rewrite` · 34 limits and work · 35 emitting
-from qassert · 36 examples · 37 rationale.
+from qassert · 36 examples · 37 rationale · 38 clarifications within 1.2.
 
 ## 29. The 1.2 file
 
@@ -2373,7 +2374,9 @@ with minor version 2 or higher, `requires` MUST be exactly the set of the
 features of both tables that the file uses (`malformed` otherwise), sorted
 by byte order (`rational-angles`, `source-text`, `wide`, `zx-rewrite`). A
 generator SHOULD write the lowest version that has everything the file uses:
-1.2 only for a file with evidence `zx-rewrite`.
+1.2 only for a file with evidence `zx-rewrite`. That is a rule for
+generators. A checker checks a file with minor version 2 and evidence of
+part I or II as it checks one with minor version 1.
 
 **Which part applies.** As in 16.1, the minor version decides, and nothing
 else:
@@ -2383,7 +2386,8 @@ else:
   minor version 1 the name `zx-rewrite` in `requires` is a name that is not
   in the table of 16.1: `unsupported` (`feature`); and evidence of type
   `zx-rewrite` (which then cannot have its feature) is `unsupported`
-  (`evidence_type`). Neither can be `valid` or `invalid`.
+  (`evidence_type`) when the file passes the checks that come before the
+  evidence (below). Neither can be `valid`.
 - minor version 2 or higher: parts I, II and III. A minor version above 2 is
   processed by the rules of 1.2; what such a file has that 1.2 does not
   define is answered member by member, as `unsupported`.
@@ -2391,6 +2395,44 @@ else:
 The order of checks of 16.1 is unchanged; in step 3 the names a 1.2 checker
 knows are the four above when the minor version is 2 or higher, and the three
 of 16.1 when it is 1.
+
+**The rest of the order.** Step 4 of 16.1 is "the rest, as in section 10",
+and section 10 recommends an order without requiring it. For a file with
+minor version 2 or higher the order is required, so that two checkers give a
+file that is wrong in two places the same result. After steps 1 to 3 of 16.1:
+
+- (a) *the top level*: every required member is there; `requires` is a
+  sorted list of distinct strings; `generator` and `context` have their form;
+  `circuits` is an object with one or two members, each with a circuit name
+  and an object as its value;
+- (b) *the hashes*: the top-level `sha256`, then that of each circuit;
+- (c) *the angle rule*: `angle_rule`, its name and `max_k`;
+- (d) *the circuits*: everything section 4 and 16.3 say of each circuit, its
+  `source` member and its gates, with `num_qubits` up to 16384; and then
+  `requires`: it is exactly the set of the features the file uses, `wide`
+  and `zx-rewrite` among them;
+- (e) *the angles read from floats* (section 5);
+- (f) *the ring order* (section 6);
+- (g) *the source texts* (section 22);
+- (h) *the claim and the evidence* (section 33 for evidence `zx-rewrite`).
+
+A file gets the result of the first of these that fails. In particular the
+"structure" that section 10 puts before the hashes is that of the top level:
+`claim` and `evidence` are objects that nothing looks into before (h), so a
+file with a member of `evidence` that this document does not define *and* a
+wrong hash is `invalid` (`hash_mismatch`), not `unsupported`
+(`unknown_member`). And `requires` is settled in (d), before any evidence is
+read: a file with evidence `zx-rewrite` and without the feature, or with the
+feature and evidence of another type, is `malformed` there.
+
+A 1.2 checker uses the same order for a file of minor version 0 or 1, for
+which it stays a recommendation (a 1.0 or 1.1 checker may answer a file that
+is wrong in two places with the other of the two results, as section 10
+allows). So for a file with minor version 1, a circuit of more than 64 wires,
+no `wide` in `requires` and evidence `zx-rewrite`, a 1.2 checker answers
+`invalid` (`malformed`), by (d); with `wide` listed it answers `unsupported`
+(`evidence_type`), by (h): the rule of 16.4 on wide circuits is about the
+evidence types of 16.2, and this is none of them in a 1.1 file.
 
 *Why a feature and not only an evidence type.* A 1.1 checker that meets the
 evidence type `zx-rewrite` answers `unsupported` (`evidence_type`) when it
@@ -2652,7 +2694,11 @@ gate's row is then applied in its place, with `K'` as its set of controls
 with `alpha = pi`, `pi/2`, `-pi/2`, `pi/4`, `-pi/4`, `l` for `z`, `s`,
 `sdg`, `t`, `tdg`, `p(l)`. `K + {t}` is the set `K` with `t` added; a
 `PHASE` sorts its set itself (31.2), so the target has no special place in
-it.
+it. The case "`z` with exactly one control" is meant wherever a row is
+applied, also for a `z` that another row leads to: the `z` of an `x` with
+one control, the last `z` of an `iswap` without controls, the `x` of a
+`swap` with one control in `K + {q0}`. Each is a `CZ`, not a `PHASE` of two
+wires (the vertex numbers depend on it).
 
 Written out, for reference (these follow from the table; `K` empty):
 `x` is `H Z(pi) H`; `y` is `Z(-pi/2) H Z(pi) H Z(pi/2)`; `sx` is
@@ -2734,7 +2780,10 @@ types of the edges from `v` to `a` and to `b`. Remove `v`. Then:
 - both `a` and `b` are spiders (then `s = t = 1`): let `a` be the one with
   the smaller number. `FUSE(a, b)`.
 - exactly one of them is a boundary vertex, say `a`: add an edge between `a`
-  and `b` of type `s XOR 1`.
+  and `b` of type `s XOR t`. (Here `s` is the type of the edge from `v` to
+  the boundary vertex and `t = 1`, the edge from `v` to the spider `b` being
+  a Hadamard edge by (G2); so the new edge is a Hadamard edge when the
+  boundary edge of `v` was plain, and plain when it was a Hadamard edge.)
 - both are boundary vertices: add an edge between `a` and `b` of type
   `s XOR t`.
 
@@ -2834,6 +2883,12 @@ different, interior, and both have phase 0; and
 
 *Factor:* `c = 2^((1 - k)/2)` with `k = deg(h1) - 1`.
 
+The condition allows `h1 = g2` and `h2 = g1`: two spiders of phase 0 that
+are joined to each other and to nothing else, each the leaf and the hub of
+the other. Both sets `N(h1) - {g1}` and `N(h2) - {g2}` are then empty, and
+the step removes both spiders (`g2` and `h2` are the two of them). This is an
+instance of the rule like any other, with `k = 0`: `c = sqrt(2)`.
+
 ### 32.6 `neg`: a hub with phase pi
 
     ["neg", g]
@@ -2920,7 +2975,10 @@ That holds for every instance, also the degenerate ones: `lc` on a spider
 without neighbours (`c = sqrt(2) e^(+-i pi/4)`, the value `1 +- i` of that
 spider), `pivot` on two spiders with no other neighbours (`c = sqrt(2)` or
 `-sqrt(2)`), `gf` and `copy` on gadgets whose hub has no other neighbour
-(`k = 0`). No rule removes a part of a diagram whose value could be zero: a
+(`k = 0`), and among them the `gf` of 32.5 on two spiders of phase 0 that are
+each other's hub: the value of that pair is
+`(1 + 1 + 1 - 1) / sqrt(2) = sqrt(2)`, which is the `c` of the rule. No rule
+removes a part of a diagram whose value could be zero: a
 spider without neighbours and with phase `pi`, whose value is
 `1 + e^(i pi) = 0`, satisfies the condition of no rule, and a diagram that
 contains one is never the identity diagram.
@@ -2953,7 +3011,8 @@ being rules of their own.
 |---|---|
 | `steps` | The derivation: a list of steps, in the order they are applied. It may be empty. |
 
-Another member is `unsupported` (`unknown_member`, 16.1). A step is a JSON
+Another member is `unsupported` (`unknown_member`, 16.1); this is decided
+when the check below starts, before its point 1. A step is a JSON
 array whose first element is the name of a rule, a string; the other
 elements are its arguments:
 
@@ -2974,12 +3033,14 @@ order (it may be empty), and `f` is the JSON integer 0 or 1.
 
 **The check.** After everything that sections 2 to 6, 16 and 22 require of
 the file (structure, hashes, `requires`, the angles and `delta`, the ring
-order, a source text), for the circuits `a` and `b` of the claim, of width
-`n`:
+order, a source text; in the order (a) to (g) of 29.1), and after the
+members of `evidence` are known to be `type` and `steps` and no other, for
+the circuits `a` and `b` of the claim, of width `n`:
 
-1. *The claim.* It is an `equivalence` claim with `verdict: "pass"`,
-   `compare: "unitary"` and `up_to_global_phase: true` (`malformed`
-   otherwise, 29.2).
+1. *The claim.* It is a claim of section 8.2 in every respect (its type, its
+   members, `atol`, the two circuits it names and their equal width), and it
+   is an `equivalence` claim with `verdict: "pass"`, `compare: "unitary"`
+   and `up_to_global_phase: true` (`malformed` otherwise, 29.2).
 2. *The form of the derivation*, in this order:
    - `steps` is present and is a JSON array (`malformed` otherwise);
    - it has at most `2^22` steps (`unsupported`, `resource_limit`,
@@ -2992,7 +3053,12 @@ order, a source text), for the circuits `a` and `b` of the claim, of width
    - every step has the number of arguments and the argument forms of the
      table (`malformed` otherwise).
 
-   All of this is decided for all steps before any step is applied.
+   All of this is decided for all steps before any step is applied, and
+   each of the five conditions for all steps before the next one: a step
+   that is not a non-empty array with a string first is `malformed` wherever
+   it stands; then an unknown rule anywhere is `unsupported`
+   (`rewrite_rule`), also when an earlier step has arguments of the wrong
+   form; then the arguments.
 3. *The tolerance.* `tau >= 0`, with `tau` as in section 8 (`atol`, or
    `atol - delta` for scope `float`). Otherwise the pass test is false:
    `invalid` (`not_proven`).
@@ -3002,10 +3068,16 @@ order, a source text), for the circuits `a` and `b` of the claim, of width
    each (in the order 20.4 lists them: for `iswap(q0, q1)` these are
    `iswap(q0, q1)`, `z(q0)`, `z(q1)`, with the controls of the gate). An
    angle is negated as an angle value: `(r, d)` becomes `(-r, -d)`.
-5. *The diagram.* `D_0 = D(C)`, the translation of `C` on `n` wires
-   (section 31). A gate outside the gate set is `invalid` (`gate_set`).
+5. *The diagram.* First the gate set: a gate of `C` outside the gate set
+   (31.3) is `invalid` (`gate_set`). That is decided for the whole of `C`,
+   from the name and the number of controls of each gate, before the
+   translation starts and before anything is charged; so a gate list with
+   such a gate is `gate_set` also when its translation would meet a limit of
+   section 34 before it came to that gate. Then `D_0 = D(C)`, the
+   translation of `C` on `n` wires (section 31).
 6. *The replay.* For each step in order: test its condition on the current
    diagram (`invalid`, `rewrite_step`, if it does not hold); charge its work
+   (section 34); test the size of the diagram that the step would leave
    (section 34); apply its effect.
 7. *The end.* The final diagram is the identity diagram (30.4). Otherwise:
    `invalid` (`not_proven`).
@@ -3051,8 +3123,12 @@ one outcome, and two checkers agree on it step by step.)
 | `unsupported` | `rewrite_rule` | A step names a rule that is not in the table of this section. |
 | `unsupported` | `resource_limit` | Also: a limit of section 34. |
 
-A checker SHOULD report the number of steps, the work `W` and, for an
-`invalid` replay, the index of the step (from 0) at which it stopped.
+A checker SHOULD report the number of steps, and the work that was charged:
+`W` for a `valid` certificate, and for any other result the work charged up
+to the point where the check ended (with the charge that went over the
+budget, when it ended there). It SHOULD report the index of the step (from 0)
+at which a replay stopped, for `invalid` (`rewrite_step`) and for
+`unsupported` (`resource_limit`) alike.
 
 **The source text.** Section 22 applies unchanged: a circuit may carry its
 program text, the checker lowers it and compares the gate lists, and the
@@ -3069,7 +3145,8 @@ gates per circuit apply, and `num_qubits` is at most 64 without `wide` and
 | what | limit |
 |---|---|
 | steps | `2^22` |
-| spiders the translation makes | `2^22` (every new vertex of section 31, counted as it is made) |
+| spiders of a diagram | `2^22` at any time, as below (*The size of a diagram*) |
+| edges of a diagram | `2^22`, tested as below |
 | a phase product | 6 wires (beyond: `invalid`, `gate_set`, 31.3) |
 | total work | `W <= 2^32`, as below |
 
@@ -3081,7 +3158,9 @@ The work is counted in edge and phase operations:
   `H`, `Z`, `CZ` and `SWAP`; `|T| + 2` for a `GADGET(beta, T)` with two or
   more wires, and 1 for one with a single wire (it is a `Z`). `CX` is its
   three primitives; a `PHASE` is its `GADGET`s. `SPIDER` is not charged
-  separately.
+  separately, and neither is the completion of the diagram: the `2n` of the
+  formula stands for it, and is charged once, when the translation starts
+  (after the gate set is decided, 33).
 - *Steps.* The work stated with each rule in section 32, computed on the
   diagram before the step.
 
@@ -3095,15 +3174,73 @@ that point. As in section 11, a checker MUST NOT refuse a certificate for
 work when `W` is within its budget and MUST NOT return `valid` when it is
 not; the default budget is `2^32`.
 
-What the budget bounds:
+**The size of a diagram.** The work does not bound the memory of a check
+closely enough. An `lc` on a spider with `k` neighbours of which no two are
+joined makes `k (k - 1) / 2` edges, and those `k` neighbours cost `k` gates:
+within `W <= 2^32`, a file of a few megabytes could ask for a diagram of
+`2^31` edges. So the size of the diagram is limited by itself, in two
+numbers that are functions of the certificate alone: `V`, the number of
+spiders of the diagram, and `E`, the number of its edges (the edges of the
+boundary vertices included).
+
+- *Spiders.* A vertex is made only by `SPIDER` and `GADGET` of the
+  translation and by `unfuse`. A vertex is not made when the diagram has
+  `2^22` spiders at that point: the check ends with `unsupported`
+  (`resource_limit`). The translation removes nothing, so for it this is a
+  limit on the vertices it makes; `unfuse`, which makes two, is refused when
+  `V + 2 > 2^22`, with `V` taken before the step.
+- *Edges, in the translation.* `E > 2^22` after a primitive is carried out,
+  or after the diagram is completed, ends the check with `unsupported`
+  (`resource_limit`).
+- *Edges, in the replay.* For a step, let `E'` be the number of edges the
+  diagram has after the step. A step with `E' > 2^22` is not applied: the
+  check ends with `unsupported` (`resource_limit`). Only three rules can
+  make `E'` larger than `E`:
+
+  | rule | `E'` |
+  |---|---|
+  | `lc` | `E - k + k (k - 1) / 2 - 2 m`, with `k` and `m` as in 32.2 |
+  | `pivot` | `E - deg(u) - deg(v) + 1 + |A| |B| + |A| |C| + |B| |C| - 2 m`, with `m` as in 32.3 |
+  | `unfuse` | `E + 2` |
+
+  (`m` is the number of the pairs the step toggles that are joined before
+  it: each of them is an edge fewer instead of an edge more.) `id`, `gf`,
+  `neg` and `copy` never add to the number of edges and need no test.
+
+The tests of a step come in this order: its condition (`invalid`,
+`rewrite_step`); its work; its size (`V + 2` and `E'`); its effect. `E'` is
+computed on the diagram before the step, without changing it: `m` is found
+by going through the edges of the vertices concerned (at most `2E` lookups)
+or pair by pair (no more than the work already charged for the step), and
+it need not be found at all when `E'` is within the limit with `m = 0`. So a step that is refused allocates nothing, and two checkers
+refuse the same step. While a step is being applied a checker may hold more
+edges than before and after it, at most `E + E'`.
+
+As for the work: a checker MUST NOT refuse a certificate for the size of a
+diagram when none of these tests fails with the limits above, and MUST NOT
+return `valid` when one does; it MAY offer options that raise the limits
+(section 11).
+
+How far the limits are from what derivations need: the largest diagram of
+the examples of section 36 has 659 edges and 296 spiders; the largest of the
+56 proofs of qassert's benchmark of rewrite proofs (`scripts/bench_zx.py`,
+circuits of 12 to 400 qubits) has 167601 edges and, in another proof, 8953
+spiders, a 25th and a 468th of the limits. The limit on edges is the nearer
+one because the search of section 35 leaves diagrams that are dense between
+the wires: up to about `n^2` edges on `n` wires for the circuits of that
+benchmark, which meets `2^22` at about 2000 wires (with a work near `10^8`,
+far below the budget). A diagram that stays sparse has about as many edges
+as spiders and meets both limits together.
+
+What the limits bound:
 
 - *Time.* The condition of a step can be tested in time proportional to the
   degrees of the vertices it names, and its effect carried out in time
   proportional to its work, with a set of neighbours per vertex. (`gf`
   compares two sets of neighbours: `deg(h1) + deg(h2)`. `pivot` splits two
   sets of neighbours into `A`, `B`, `C`: `deg(u) + deg(v)`.)
-- *Memory.* An edge is made only by an operation that is charged, so a
-  diagram never has more than `W + 2n` edges. A checker stores a diagram as
+- *Memory.* A diagram never has more than `2^22` spiders, and no more than
+  `2^22` edges except inside a step (above). A checker stores a diagram as
   it finds practical; nothing requires a matrix of `V^2` bits.
 - *Numbers.* A phase `(r, d)` has dyadic components. `d` is reduced modulo
   2 and has a denominator of at most `2^29` (an angle `[m, k]` has
@@ -3141,13 +3278,21 @@ circuits leaves the texts out, as for the other evidence types (24).
   and `copy` on gadgets. It stops when the diagram is the identity or no
   step applies. It is a heuristic: graph-like simplification does not reach
   the identity for every pair of equivalent circuits, and then there is no
-  certificate.
+  certificate. One family for which there is none under any search is in
+  section 37 (*Why this is not complete*): a gate that is its own inverse
+  against itself, when the gate is `x`, `y`, `z` or `h` with three or more
+  controls or `swap` or `iswap` with two or more.
 - **Self-check.** Every step is applied through the same code that tests
   its condition, and the finished derivation is replayed from the gate lists
   by the procedure of section 33 (points 2 and 4 to 7) before it is handed
   out. `qassert.core._zxcheck` checks a 1.2 file as a whole (a reference
   implementation of this part for qassert's tests and examples; it shares
-  the diagram code with the search and is not an independent checker), and
+  the diagram code with the search and is not an independent checker). It
+  replays rewrite proofs and nothing else: it takes every file through the
+  checks (a) to (g) of 29.1 and returns what they give, and for a file that
+  passes them with evidence of another type of parts I and II it returns
+  `unsupported` (`evidence_type`), where a full checker such as qucert
+  decides. And
   `tests/zxspec.py` is a second implementation of sections 30 to 34 written
   from this text, which the tests compare with the first on every diagram,
   step and work count.
@@ -3167,7 +3312,10 @@ circuits leaves the texts out, as for the other evidence types (24).
   searches up to the checker's budget of `2^32`.
 - **Limits.** qassert issues a certificate only within every limit of
   section 34 and of section 11; a derivation whose certificate would be
-  beyond them is reported as "not decided".
+  beyond them is reported as "not decided". The search applies every step
+  through the code that charges the work and tests the size of the diagram
+  (34), so it stops where a checker would refuse, and the replay before a
+  derivation is handed out runs under the same limits.
 
 ## 36. Examples (1.2)
 
@@ -3296,8 +3444,11 @@ Together the four use every rule of section 32.
 | `unsupported/unknown-rule.json` | a step `["supp", 2, 3]` | `unsupported` (`rewrite_rule`) |
 | `unsupported/version-1.1.json` | the first example with `"qucert_version": "1.1"` | `unsupported` (`feature`) |
 
-A 1.0 checker returns `unsupported` (`unknown_member`) and a 1.1 checker
-`unsupported` (`feature`) for every file of this directory.
+A 1.0 checker returns `unsupported` (`unknown_member`, for `requires`) for
+every file of this directory. A 1.1 checker returns `unsupported`
+(`feature`, for `zx-rewrite` in `requires`) for every file but one:
+`invalid/missing-feature.json` has no feature it could refuse, and gets
+`unsupported` (`evidence_type`) from it.
 
 ## 37. Rationale (1.2)
 
@@ -3354,3 +3505,78 @@ be complete for diagrams with arbitrary phases. The format does not depend
 on it: more rules can be added by a minor version (a checker answers
 `unsupported`, `rewrite_rule`, for one it does not know), and a better
 search needs no change at all.
+
+One family is known to have no derivation, whatever the search. Call a phase
+*proper* when it is not a multiple of `pi/2`. No condition of section 32
+holds for a spider because of a proper phase, and what the rules do to one is
+little: add a multiple of `pi/2` to it, negate it (`neg`), move it
+(`unfuse`), add it to another phase (`FUSE`, `gf`), or remove its spider
+when that is the hub of a leaf of phase 0 or `pi` (`copy`). Every rule is an
+equation for all values of the phases its condition does not test. So a
+derivation remains one when the proper phases of `D_0` are changed, as long
+as every sum of them that the derivation forms and then tests keeps its
+value; and where it adds two of them, or removes one, the map of `D_0`
+depends on those two only through their sum, or not at all on the one. For a
+diagonal circuit that is a statement about its phases: the map is
+`e^(i f(x))` with `f(x)` the sum of the phases of the gadgets (and of the
+spiders of the wires) whose set has odd parity in `x`, and two gadgets on
+different sets never enter through their sum alone. Hence proper phases are
+only ever added *on the same set*, and a set whose phases do not add up to a
+multiple of `pi/2` keeps a proper phase to the end.
+
+The identities that need more are the *spider-nest identities*:
+`PHASE(2 pi; Q)` is the identity for every `Q`, and for `m = |Q| >= 4` its
+`2^m - 1` gadgets carry the proper phases `+-pi/2^(m-2)` on `2^m - 1`
+different sets. That is what is left of a gate against itself (the gate list
+"`g`, then the inverse of `g`") when section 20.4 writes the inverse with
+`g` itself, so that the phases of the two add instead of cancelling, and `g`
+has a phase product of four or more wires: `x`, `y`, `z` or `h` with three
+or more controls, `swap` or `iswap` with two or more. qassert reports these
+as not decided, and no generator can do better in 1.2. With three wires the phases
+are `+-pi/2` and `lc` removes them; a gate against its inverse with opposite
+angles (`rz`, `p`, `t`, ... under any number of controls) cancels pair by
+pair. A rule for spider nests would be a rule of a later minor version.
+
+## 38. Clarifications within 1.2
+
+The points below were found after part III was written, by the independent
+checker (qucert) implementing the text and by comparing it with qassert's
+reference checker on generated and on hostile certificates. Each is settled
+in the section named. Neither implementation accepted a certificate it
+should not have, and none of these points changes that; the version stays
+1.2, and no certificate that a conformant generator issued under the earlier
+text changes its status, with one exception that no generator has reached:
+the two limits on the size of a diagram refuse derivations that the earlier
+text admitted (the first row). The examples of section 36 are unchanged.
+
+| point | settled as | section |
+|---|---|---|
+| memory within the work budget | the work bounds time, not memory: an `lc` or a `pivot` can make `k^2 / 2` edges for `k` gates. New limits on the diagram itself: at most `2^22` spiders at any time (the translation's and those of `unfuse` together) and at most `2^22` edges, the edges tested on the number a step would leave, after its work is charged and before it is applied | 33, 34 |
+| which edge type `id` gives next to one boundary vertex | `s XOR t` in both boundary cases, `s` being the type of the edge to the boundary vertex | 32.1 |
+| `gf` on two spiders that are each other's hub | allowed: an instance of the rule with `k = 0`, `c = sqrt(2)` | 32.5, 32.8 |
+| when the gate set is decided | for the whole gate list "`a`, then the inverse of `b`", after the tolerance (point 3) and before the translation and any charge: `gate_set` wins over a limit that the translation would meet first | 33 |
+| the order after the first checks of 16.1 | required for minor version 2 or higher: top level, hashes, angle rule, circuits and then `requires`, angles read from floats, ring order, source texts, claim and evidence | 29.1 |
+| an unknown member of `evidence` and a wrong hash | `invalid` (`hash_mismatch`): the hashes come before anything looks into `evidence` | 29.1, 33 |
+| a 1.1 file with evidence `zx-rewrite`, a circuit of more than 64 wires and no `wide` | `invalid` (`malformed`), by the circuits; with `wide` listed, `unsupported` (`evidence_type`) | 29.1 |
+| `requires` with `zx-rewrite` and evidence of another type, or the reverse | `invalid` (`malformed`): `requires` is exactly the set of features used, decided with the circuits | 29.1 |
+| what a checker reports | SHOULD: the work charged also when the result is not `valid`, and the index of the step at which a replay stopped, for `rewrite_step` and for `resource_limit` | 33 |
+| what a 1.1 checker answers for the examples | `unsupported` (`feature`), except for `invalid/missing-feature.json`: `unsupported` (`evidence_type`) | 36 |
+| "in this order" in point 2 of the check | each condition is decided for all steps before the next: malformed step forms, then unknown rules, then arguments | 33 |
+| a file with minor version 2 and no evidence `zx-rewrite` | checked as its content says; "the lowest version" is a rule for generators | 29.1 |
+| a `z` with exactly one control inside another row | `CZ`, wherever it is reached | 31.3 |
+| the work `2n` | charged once, when the translation starts; the completion of the diagram is not charged | 34 |
+| completeness | a family without a derivation under the seven rules is named: spider-nest identities, as left by a self-inverse gate with a phase product of four or more wires against itself | 35, 37 |
+
+One reading that conformant checkers share is recorded here as well: a
+reference implementation need not decide every evidence type. qassert's
+(`qassert.core._zxcheck`, 35) replays rewrite proofs only and answers
+`unsupported` (`evidence_type`) for a file whose evidence is of another type
+of parts I and II; that is a limit of that program, as `unsupported` always
+is, and not a reading of the format.
+
+Three changes on the generator's side accompany these (section 35):
+qassert's search and its replay test the two size limits, so that no
+derivation is handed out that a checker would refuse; its reference checker
+follows the order of 29.1 and decides the gate set before the translation;
+and it answers a failure to allocate with `unsupported`, as section 10 asks
+for any internal error.
