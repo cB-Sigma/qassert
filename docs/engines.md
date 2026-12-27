@@ -128,6 +128,17 @@ listed as rejected, with the reason); a forced engine ignores it. Use it for an
 engine whose run time has no other bound: the proof engines set it to `2**28`
 (about a second), so that `auto` never waits long for a proof.
 
+`auto_last_resort` (a boolean, default False) keeps `engine="auto"` from
+considering the engine for that operation at all (it is then neither a
+candidate nor listed as rejected) until the check would end "inconclusive":
+every other engine has declined the input or has not decided it. The check
+then asks for the engines that set it (`Session.select(..., last_resort=True)`)
+and takes a decision from one of them, or keeps its result. A forced engine
+and `engine="cross-check"` ignore it. Use it for a proof method that is a
+search, which can add a decision where there was none and should cost nothing
+where another engine decides: the engine `zx` sets it. Of the built-in checks
+`equiv` asks for such engines (operation `equivalence_proof`).
+
 ### Operations
 
 | operation | method | input | returns |
@@ -473,6 +484,8 @@ r.details["exact"]["interpreted_angles"]   # every float angle that was read as 
 
 ### `tableau`, `phasepoly`, `interval`, `symbolic`: proof engines
 
+(The fifth proof engine, `zx`, has its own section below.)
+
 `qassert/engines/proof.py`. Each is one proof method of the
 [certificate format](certificates.md) (part II), run as the decision of the
 check: the procedures are `qassert/core/_certprove.py` (integers and fractions
@@ -554,9 +567,73 @@ r = qassert.assert_state(qc, target, engine="interval", certificate="proof.json"
 - *Time.* A proof engine has no time limit of its own, and the `timeout` of
   `qassert.equiv` is QCEC's. `qassert.run_check(..., timeout=)` (the command
   line, the MCP server, the pytest helpers) enforces a wall-clock limit in a
-  worker process; `engine="interval"` and `engine="symbolic"` always run
-  there when a limit is set, whatever the size of the circuits, and so does
-  any proof engine whose estimate is above `2**24`.
+  worker process; `engine="interval"`, `engine="symbolic"` and `engine="zx"`
+  always run there when a limit is set, whatever the size of the circuits,
+  and so does any proof engine whose estimate is above `2**24`.
+
+### `zx`: rewrite proofs
+
+`qassert/engines/proof.py` (`ZXEngine`). The proof method of version 1.2 of
+the [certificate format](certificates.md) (part III, evidence `zx-rewrite`):
+`equiv` up to a global phase, pass only. The diagrams, the translation and
+the rules are `qassert/core/_zx.py`, the search is `qassert/core/_zxprove.py`,
+and `qassert/core/_zxcheck.py` is a reference checker for the certificates.
+
+```python
+r = qassert.equiv(circuit, optimised, engine="zx", certificate="proof.json")
+r.verdict, r.confidence          # ("pass", "proven"), or "inconclusive" when no derivation was found
+r.details["proof"]               # {"evidence": "zx-rewrite", "format": "qucert 1.2", "steps": 1329,
+                                 #  "work": 1452932, "spiders": 1931, "scope": "float", ...}
+```
+
+- *What it proves.* The ZX diagram of "circuit `a`, then the inverse of
+  circuit `b`" is built from the gate lists (the lowering of the other proof
+  engines, then the table of section 31) and rewritten with seven rules
+  (section 32) until it is `n` bare wires. Every rule keeps the linear map up
+  to a factor that is never zero, so the circuits are equal up to a phase.
+  Nothing is simulated: 300 qubits and 6000 gates take seconds.
+- *Circuits.* Every gate of the vocabulary with any angles; a controlled gate
+  on at most 6 qubits (`ccx`, `cswap`, `mcp` with 5 controls; a gate with
+  more is QA906). Angles as for the other proof engines: a float within 8 ulp
+  of `pi*m/2^k` is that multiple, any other float is the exact rational it
+  is, and the proof is about those numbers.
+- *Not decided.* The derivation is searched for (graph-like simplification:
+  local complementation and pivoting on interior Clifford spiders, phase
+  gadgets, in the order of PyZX's `full_reduce`; PyZX itself is not used),
+  and the search is a heuristic. When it ends without the identity the
+  result is "inconclusive" (QA908) and nothing is known: the circuits may
+  differ, may be equal only approximately (`rz(0.1) rz(0.2)` against
+  `rz(0.3)`; a circuit whose single-qubit runs an optimiser re-synthesised
+  to `1e-12`), or may be equal in a way the simplification does not find.
+  One family is known to have no derivation under the seven rules at all
+  (section 37 of the format): a gate that is its own inverse against itself
+  when it is `x`, `y`, `z` or `h` with three or more controls, or `swap` or
+  `iswap` with two or more. What is left of such a pair is a "spider nest"
+  of phases that are not multiples of `pi/2`, each on its own set of wires.
+  The engine never reports a fail.
+- *Out of scope* (QA906 when forced): `up_to_global_phase=False`,
+  `compare="measured"`, `assert_state`, and what is out of scope for every
+  proof engine (layouts, qubit maps, dynamic circuits, a gate given as a
+  float matrix).
+- *Selection.* `auto` does not consider `zx` (`auto_last_resort`) until an
+  `equiv` would end "inconclusive"; then it runs with a work limit of
+  `2**23` (section 34 of the format; two to three seconds), and its decision, if
+  it makes one, is the result (`details.engine.name` is `zx`,
+  `details.engine.selection.undecided` records an attempt that found
+  nothing). So no check that another engine decides changes, in result or in
+  time. Asked for by name it searches up to the work a checker accepts
+  (`2**32`). In a cross-check it is a proof engine like the others, and it
+  is independent of all of them (`implementation` is `qassert-zx`): a wide
+  Clifford circuit, which `tableau` and `phasepoly` could not be
+  cross-checked on against each other, can be by `tableau` and `zx`.
+- *Certificates.* A decision has a version 1.2 certificate with the
+  derivation it found (a checker for 1.0 or 1.1 answers `unsupported` for
+  such a file). The derivation is replayed from the gate lists before it is
+  returned, and one that would be beyond the limits of the format (work,
+  file size, and the size of a diagram: at most `2**22` spiders and `2**22`
+  edges at any time, section 34) is reported as "not decided". The search
+  leaves diagrams of up to about `n**2` edges on `n` qubits for dense
+  circuits, so the limit on edges is met at about 2000 qubits by those.
 
 ## Checklist
 

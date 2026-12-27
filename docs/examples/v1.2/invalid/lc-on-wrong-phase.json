@@ -1,0 +1,51 @@
+{
+  "qucert_version": "1.2",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "t", "q": [0]},
+        {"g": "h", "q": [0]},
+        {"g": "t", "q": [0]},
+        {"g": "h", "q": [0]},
+        {"g": "t", "q": [0]}
+      ],
+      "sha256": "8e298066711e04271e6386ca9d9157f34d0df4459ebcb27114637a5e4ef39db9"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [],
+      "sha256": "4b0f7f0dfc04e1ecf47aae140312a28e8d5812c09f3c59f21cbc6b98e478cad5"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": [
+      ["lc", 3]
+    ]
+  },
+  "context": {
+    "description": "t h t h t against the empty circuit: three spiders with phase pi/4. Spider 3 is interior, but lc needs the phase pi/2 or 3pi/2: invalid rewrite_step"
+  },
+  "sha256": "d1928c0c0ec1dfcf3877f4e421e84f3bcb1ce982bcf80b751c1d1cce848a6eef",
+  "requires": ["zx-rewrite"]
+}

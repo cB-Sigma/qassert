@@ -73,7 +73,7 @@ qassert = "qassert.pytest_plugin"
 # without installed metadata) and a plugin can never replace them. `aer` and `mps` are qassert's
 # own adapters, loaded as plugins through this group: `aer` needs the `aer` extra (without it, it
 # is reported as a plugin that failed to load), `mps` and `exact` (exact arithmetic, guarantee
-# "proven") need nothing beyond numpy. `tableau`, `phasepoly`, `interval` and `symbolic` are the proof
+# "proven") need nothing beyond numpy. `tableau`, `phasepoly`, `interval`, `symbolic` and `zx` are the proof
 # engines (the proof methods of the certificate format, guarantee "proven"); pure Python.
 [project.entry-points."qassert.engines"]
 statevector = "qassert.engines.statevector:StatevectorEngine"
@@ -87,6 +87,7 @@ tableau = "qassert.engines.proof:TableauEngine"
 phasepoly = "qassert.engines.proof:PhasePolynomialEngine"
 interval = "qassert.engines.proof:IntervalEngine"
 symbolic = "qassert.engines.proof:SymbolicEngine"
+zx = "qassert.engines.proof:ZXEngine"
 
 [tool.hatch.version]
 path = "src/qassert/_version.py"

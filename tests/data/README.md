@@ -7,3 +7,5 @@
 - `aer_clifford_25q.qpy`: a 25-qubit Clifford circuit (QPY version 13) that Qiskit Aer 0.18.4 with gate fusion
   simulated wrongly (`assert_state(a, a.copy())` failed with fidelity 0 under qassert 0.3.0). Used by
   `tests/test_aer_correctness.py`.
+- `zx/`: pairs of circuits that are exactly equal up to a global phase (a Clifford+T circuit and what PyZX or
+  Qiskit made of it), for `tests/test_zx.py`; see `zx/README.md`.

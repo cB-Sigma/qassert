@@ -5,6 +5,53 @@ All notable changes to qassert are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Rewrite proofs: the proof engine `zx` and version 1.2 of the certificate
+  format (`docs/certificates.md` part III, evidence `zx-rewrite`).
+  `equiv(a, b, engine="zx")` proves an equivalence up to a global phase by a
+  derivation in the ZX calculus: the diagram of "`a`, then the inverse of `b`"
+  is rewritten step by step (identity removal with fusion, local
+  complementation, pivoting, phase-gadget rules) until it is bare wires. It
+  takes any gates and angles (a controlled gate on at most 6 qubits) up to
+  16384 qubits, so it decides what `tableau` and `phasepoly` do not: a
+  Clifford+T circuit against its optimised version, Toffoli gates against
+  their decomposition, rotations by arbitrary angles moved through a circuit.
+  The result is `pass` with confidence `proven`, or `inconclusive` (QA908)
+  when no derivation is found; never `fail`. The proof is exact: circuits
+  that are equal only approximately (floats that do not add up, an optimiser
+  that re-synthesises rotations to `1e-12`) have none.
+- `auto` asks `zx` only where `equiv` would otherwise end `inconclusive`
+  (QCEC did not finish or gave no information, or no engine took the
+  circuits), for a few seconds at most. A check that another engine decides is
+  unchanged in result and in time. In a cross-check `zx` is an independent
+  proof engine (`tableau` and `zx` on a wide Clifford circuit).
+- `Capability.auto_last_resort` and `Session.select(..., last_resort=True)`
+  for engines that `auto` should use only when nothing else decides.
+- Certificates of version 1.2: a decision of `zx` has a certificate with its
+  derivation, which a checker replays from the gate lists (it builds the
+  diagram itself). After a check by another engine a derivation is tried
+  last, only where there would be no certificate otherwise; a certificate of
+  version 1.0 or 1.1 is never replaced by one of 1.2.
+  `Request(version_1_2=False)` leaves it out. A checker for 1.0 or 1.1
+  answers `unsupported` for a 1.2 file.
+- `qassert.core._zxcheck`: a reference checker for 1.2 certificates
+  (`check(certificate)`, `check_bytes(data)`), used by the tests and the
+  examples. It is not the independent checker.
+- `schemas/qucert-v1.2.schema.json`, `docs/examples/v1.2/` (hand-written,
+  emitted and rejected examples, `generate.py`), `scripts/bench_zx.py`.
+
+### Changed
+
+- `docs/certificates.md` section 26 (the plan for rewrite proofs) is replaced
+  by a pointer to part III. Parts I and II are otherwise unchanged; files of
+  versions 1.0 and 1.1 are checked as before.
+- When a certificate is asked for and neither the exact engine nor a 1.1
+  evidence type gives one, a pass of `equiv` up to a global phase can now
+  have a version 1.2 certificate where it had none.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added
@@ -157,6 +204,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a CLI, an MCP server and a pytest plugin.
 - Requires Python 3.11.5+ and mqt.qcec 3.12+.
 
+[Unreleased]: https://github.com/cB-Sigma/qassert/compare/v0.4.0...HEAD
 [0.4.0]: https://github.com/cB-Sigma/qassert/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/cB-Sigma/qassert/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/cB-Sigma/qassert/compare/v0.2.0...v0.3.0

@@ -679,10 +679,12 @@ def test_reasons_when_no_certificate_exists():
         a.h(q)
         a.rx(0.3, q)
     b = a.copy()
-    result = qassert.equiv(a, b, certificate=True)
+    result = qassert.equiv(a, b, certificate=Request(version_1_2=False))
     info = result.details["certificate"]
     assert result.verdict == "pass" and not info["emitted"] and result.certificate is None
     assert "No version 1.1 certificate either" in info["reason"] and "more than 8 qubits" in info["reason"]
+    # (a rewrite proof, version 1.2, exists for this pair: tests/test_zx.py)
+    assert qassert.equiv(a, b, certificate=True).certificate["qucert_version"] == "1.2"
     off = qassert.equiv(a, b, certificate=Request(version_1_1=False))
     assert "1.1" not in off.details["certificate"]["reason"]
 

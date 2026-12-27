@@ -1420,7 +1420,8 @@ table, so the gate list is derived, not trusted). Code:
   certificate is kept with `context.sources` saying why per circuit
   (`_cert11.not_linked`), and `details.certificate.source_not_linked` repeats
   it. Linking never turns a certificate into none.
-- ZX rewrite proofs are specified as a plan only (section 26), for 1.2.
+- ZX rewrite proofs are version 1.2 of the format (part III), with their own
+  modules and engine: see "Rewrite proofs".
 - Tests: `tests/test_certificates_v11.py` (procedures against numpy/Qiskit,
   emitted certificates re-decided from their JSON, the examples in
   `docs/examples/v1.1/`). Schema: `schemas/qucert-v1.1.schema.json`.
@@ -1856,6 +1857,277 @@ another engine are the same file when the same evidence type is found
 (tested). Fixed-point simulations are remembered while one claim is searched
 (`_certprove.remembered_simulations`): the pass test, the fail test and the
 two scopes use one simulation per circuit and start vector.
+
+### Rewrite proofs (`zx`; guarantee `proven`)
+
+`engines/proof.py` (`ZXEngine`), `core/_zx.py` (diagrams, translation, rules,
+replay), `core/_zxprove.py` (the search), `core/_zxcheck.py` (a reference
+checker for the files). The proof method of version 1.2 of the certificate
+format ([docs/certificates.md](docs/certificates.md) part III, sections 29 to
+37): an equivalence up to a global phase proven by a *derivation*, a sequence
+of rewrite steps of the ZX calculus on the diagram of "circuit `a`, then the
+inverse of circuit `b`" that ends in bare wires. It covers what the four 1.1
+methods do not: exact equivalence of circuits that are wider than 8 qubits
+and neither Clifford nor CNOT+phase (a Clifford+T circuit against its
+optimised version, Toffoli gates against their decomposition, rotations by
+arbitrary angles moved through the circuit).
+
+**Design decisions.**
+
+- *One diagram, built by the checker.* The certificate holds no diagram. The
+  checker translates the gate list `a + inverse(b)` (the inverse is the table
+  of section 20.4, which part II already had) into a diagram by a fixed
+  procedure (section 31), so the only things it trusts are its own
+  translation and its own replay. The alternative, two diagrams rewritten to
+  a common form, needs a graph comparison under a vertex map at the end; this
+  needs a test of `n` edges.
+- *Graph-like diagrams only.* Z spiders, Hadamard edges between spiders (a
+  simple graph), plain or Hadamard edges at the boundaries. No X spiders, no
+  H-boxes, no parallel edges, no self-loops: the translation fuses as it goes
+  (one spider per run of diagonal gates on a wire, a pending-Hadamard bit per
+  wire, `TOGGLE` for parallel Hadamard edges), so it produces that form
+  directly and a derivation does not start with one fusion step per gate.
+  Colour change, the Hopf and bialgebra laws and Hadamard cancellation are
+  therefore not rules: they are what makes the translation and `FUSE` right,
+  used once in the soundness argument.
+- *Seven rules.* `id` (identity removal, with the fusion and the removal of
+  parallel edges and self-loops it leads to), `lc` (local complementation on
+  an interior spider of phase `+-pi/2`), `pivot` (on an edge between interior
+  spiders of phase 0 or `pi`), `unfuse` (split a spider in two joined through
+  an identity: the one rule that enlarges a diagram, and what lets `lc` and
+  `pivot` be stated for interior spiders only and still be used at the
+  boundary and on spiders of any phase), `gf` (fusion of two phase gadgets on
+  the same spiders), `neg` (a hub of phase `pi` negates its leaf), `copy` (a
+  leaf of phase 0 or `pi` is copied through its hub). Each has a condition
+  that is tested on the vertices the step names and their neighbours, and an
+  effect on the same.
+- *Scalars: not tracked; every factor is provably non-zero.* A rule is an
+  equation `[D] = c [D']` between linear maps. The checker does not compute
+  `c`, so the method proves equality up to a factor, which for unitaries is a
+  phase; the claim must have `up_to_global_phase: true`, and a strict or
+  measured claim with this evidence is `malformed`. What this needs is that
+  no `c` can be zero, for any instance that passes the condition: section
+  32.8 derives each `c` from the sum that defines the map (a power of
+  `sqrt(2)` times a number of modulus 1, including the degenerate instances),
+  and the tests compare every one of them numerically. No rule drops a part
+  of a diagram: a spider of phase `pi` without neighbours, whose value is 0,
+  satisfies no condition, and the final test asks for no spider at all.
+  Tracking the factor exactly (a second quantity through every rule and every
+  row of the gate table, with half-angles) would roughly double what a
+  checker has to get right, to prove a statement that `tableau` cannot make
+  either; it can be added by a minor version without touching 1.2.
+- *Phases are exact.* A phase is `r + pi d` with `r`, `d` dyadic rationals
+  (`d` modulo 2), the pair of 16.3: a double that is not within 8 ulp of
+  `pi m/2^k` is the rational it is. "Phase 0" is `r = 0` and `d = 0`, which
+  is exact because pi is irrational. So `rz(0.3)` against `rz(-0.3)` cancels
+  and `rz(0.1) rz(0.2)` against `rz(0.3)` does not. Angle values are scaled
+  (`-theta/2` on the controls of a controlled `rz`) before they are reduced
+  modulo `2 pi`.
+- *Vertex numbers by a counter.* Inputs are `0..n-1`, outputs `n..2n-1`, and
+  every new vertex (of the translation, in the order of section 31; of
+  `unfuse`, two per step) takes the next number. Numbers are never reused,
+  so a step that names a removed vertex fails instead of meaning another
+  one. `FUSE` keeps the smaller number. Nothing depends on a choice a checker
+  could make differently.
+- *A broken derivation is `invalid`, and never a verdict.* A step whose
+  condition fails is `rewrite_step`, a derivation that does not end in the
+  identity is `not_proven`; neither says that the circuits differ. A fail
+  claim with this evidence is `malformed`. An unknown rule name is
+  `unsupported` (`rewrite_rule`), so that a later version can add rules.
+
+**Soundness.** `valid` is returned when the replay of section 33 ends in the
+identity diagram. Then: (1) the translation's diagram has the map `c U_b^-1
+U_a` with `c != 0` (31.4: each primitive is a gate up to a unit factor, a run
+of diagonal gates on a wire is one spider, a gadget is the hub with its leaf);
+(2) every step keeps the map up to a non-zero factor (32.8); (3) the identity
+diagram's map is the identity. So `U_b^-1 U_a` is a non-zero multiple of the
+identity, and being unitary, a phase times it: the distance of section 8.2 is
+exactly 0. With scope `float` the tolerance is reduced by the shift bound
+first, as for the other methods. What is *not* proven is the lowering from
+the `QuantumCircuit` (the same trust as for the other proof engines,
+discharged by the source text for flat OpenQASM 2 programs).
+
+What stands behind (1) and (2) in the tests (`tests/test_zx.py`):
+
+- the translation of every gate of the vocabulary, with 0 to 4 controls and
+  open controls, and of random circuits, is compared with `Operator` (the
+  diagram is evaluated as a tensor network with numpy, `tests/zxref.py`);
+- every rule is applied to random small diagrams (700 diagrams, about 12700
+  applications, at least 200 per rule) and the map before is compared with the
+  *stated* factor times the map after, so the factors of 32.8 are tested and
+  not only "some non-zero factor"; diagrams whose map is zero stay zero;
+- `tests/zxspec.py` is a second implementation of sections 30 to 34 written
+  from the text of the specification, with other data structures (a
+  dictionary of edges, no adjacency sets, nothing of `_zx`). Diagrams after
+  the translation (vertex numbers included), after every step, the work, and
+  the result for every certificate and every tampered certificate of the
+  tests are required to be the same in both. It is not the independent
+  checker (same author, same reading of the text), but it found the places
+  where the code and the text could drift;
+- no pass of the engine on 150 random pairs of small circuits is false
+  against `Operator`; a changed gate in either circuit of a certificate never
+  leaves the certificate `valid` (60 changes); random sequences of
+  *applicable* steps on diagrams of circuits that differ never reach the
+  identity.
+
+**The search** (`_zxprove.Search`). Graph-like simplification in the order of
+PyZX's `full_reduce`, with qassert's own matching (PyZX is not used, not even
+optionally: its simplifiers apply rules in parallel batches and do not log
+them, and a trace translated from them would have to be replayed anyway):
+`id`, `lc`, `pivot` on interior spiders from a work list until none applies;
+`unfuse(v, [], 1)` + `pivot`, which turns the phase of an interior spider
+that is not a multiple of `pi/2` into a gadget and removes a neighbour of
+phase 0 or `pi`; `unfuse(w, [b], 0)` + `pivot` + `id` for a spider `w` with
+one boundary neighbour `b` (the boundary pivot: one vertex fewer); `neg`,
+`gf`, `copy` on leaves. Every change goes through the rule methods of
+`_zx.Diagram`, which test the condition first, so a step is recorded only if
+a checker accepts it, and the finished derivation is replayed from the gate
+lists (`_zx.replay`) before it is returned. The search stops at a work limit
+(the work of section 34, which it accumulates as it goes), at `2^22` steps,
+and at the two limits on the size of a diagram (`2^22` spiders, `2^22`
+edges), which the rule methods test before they change anything: the count
+of edges is kept by every change (`Diagram.size`), and for `lc` and `pivot`
+the number a step would leave is computed from set intersections only when
+the bound without them is above the limit, so the limit costs nothing on
+the way. It is a heuristic and not complete: when it ends without the
+identity nothing is known. It never reports a fail.
+
+**Why the size of a diagram is limited** (section 34, added as a
+clarification within 1.2). The work bounds time, not memory: `lc` on a
+spider with `k` neighbours makes up to `k (k - 1) / 2` edges, for `k` gates
+and a work of `k^2 / 2`. A certificate of 137 kB (4000 `rzz` on one spider of
+phase `pi/2`, then `["lc", 5]`) made 8 million edges and took 0.6 GB in both
+checkers; one of 1.4 MB would have asked for 800 million within the budget.
+With the limit, a step that would leave more than `2^22` edges is refused
+before anything is allocated (the 137 kB file: `unsupported` in 0.1 s with
+36 MB; a diagram at both limits needs a file of 45 MB and takes 2.3 GB, which
+is linear in the file). The
+value is the smallest power of two that leaves the benchmark below a wide
+margin (its largest diagram has 167601 edges, a 25th); what it costs is
+width for dense diagrams: the search leaves about `n^2` edges on `n` qubits
+for the circuits of the benchmark, so those are refused from about 2000
+qubits on, where the work is still near `10^8`. Raising it later is
+compatible (a checker with the old limit answers `unsupported`); lowering it
+would not be.
+
+**What the rules cannot prove.** Self-equivalence of `x`, `y`, `z`, `h` with
+three or more controls and of `swap`, `iswap` with two or more fails, and
+not for want of a better search. "`g`, then `g`" leaves `PHASE(2 pi; Q)` on
+four or more wires: `2^m - 1` gadgets with phases `+-pi/2^(m-2)` on
+different sets of wires, a spider-nest identity. The rules treat a phase
+that is not a multiple of `pi/2` as an atom: they add multiples of `pi/2` to
+it, negate it, move it, add two of them (`FUSE`, `gf`), or drop a hub under
+a leaf of phase 0 or `pi`. Every rule is sound for all values of the phases
+it does not test, so a derivation that added two such phases, or dropped
+one, would prove that the map depends on the two only through their sum, or
+not on the one. For a diagonal circuit `e^(i f(x))` with `f` the sum of the
+phases on the sets of odd parity in `x`, phases on different sets never
+enter through a sum alone. So only phases on the same set are ever added,
+and 15 phases `+-pi/4` on 15 different sets stay. (Measured: 235 of 271
+gate-against-itself pairs over the vocabulary with 0 to 5 controls are
+proven; the 36 that are not are exactly this family.) Proving them needs a
+rule that the format does not have; that is a matter for a minor version.
+
+**Selection: a last resort.** The engine declares
+`Capability(auto_last_resort=True)`, a new capability flag: `auto` does not
+consider it at all in a selection (not a candidate, not listed as rejected)
+unless the check asks with `Session.select(..., last_resort=True)`. `equiv`
+asks at exactly one point: when the result it is about to return is
+"inconclusive" in `auto` mode (QCEC timed out or gave no information, or no
+engine took the circuits). The selection is saved, `zx` is run with a work
+limit of `2^23` (`ZX_AUTO_WORK`; two to three seconds), and either its proven pass
+becomes the result or the saved selection and details are put back and the
+attempt is recorded in `details.engine.selection.undecided`. The probe
+simulations of the QCEC path are reused (`memo`), not repeated.
+
+Why not an ordinary proof-engine candidate: the other four decide quickly or
+decline from the gate set; `zx` accepts almost any circuit and may then
+search for its whole budget and find nothing. As a candidate of the strategy
+`equivalence_proof` it would run before QCEC on every equivalence above 10
+qubits, and cost up to a second where QCEC answers in milliseconds. As a last
+resort, a check that another engine decides is byte for byte what it was
+(tested: the same engine, candidates and summary with and without `zx`), and
+only a result that was "inconclusive" can change, to a proven pass. In a
+cross-check the pool holds it like every proof engine (after the engines that
+compute the compared object); its `implementation` is `qassert-zx`, so it is
+the independent partner that `tableau` and `phasepoly` (one implementation)
+are not for each other.
+
+**Certificates.** `_cert11` treats `zx-rewrite` as a fifth evidence type,
+tried last: `Proof.certificate` writes a version 1.2 file with the feature
+`zx-rewrite` in `requires` (29.1), with the program texts as for the other
+types. After a check by another engine a derivation is searched for only when
+no 1.1 evidence proves the verdict, with the cap of `auto`; and where a
+certificate of version 1.0 or 1.1 exists, it is kept (the path that puts idle
+wires back, `link_sources`, calls the fallback without the rewrite method),
+because a 1.2 file needs a checker that reads 1.2. `Request(version_1_2=False)`
+leaves the method out. `_zxcheck.check` re-decides a 1.2 file from its JSON
+(structure, hashes, `requires`, angles, source text, then the replay) and
+returns status and reason code as a checker does; it is what the tests and
+the examples are checked with until the independent checker reads 1.2, and it
+is *not* independent: it shares `_zx` with the prover.
+
+**Costs.** `estimate`: reading the circuits, 12000 per gate (translated for
+the search and for the replay) and 100 per unit of work up to the limit of
+the mode (`2^23` in `auto` and `cross-check`; the engine's
+`auto_max_cost` is `2^30`, four times that of the other proof engines,
+because it runs only where the check has no answer; what a search will take
+is not known before it is made). Measured: about
+0.3 microseconds per unit of work for search and replay together on dense
+diagrams (60 qubits, 2400 gates: work `3.6e6`, 1.0 s), more per unit on
+sparse ones where the per-step overhead dominates. Local complementation and
+pivoting toggle whole neighbourhoods with set operations (`adj[a] ^= others`),
+which is 3 times faster than toggling pair by pair.
+
+**Measured** (`scripts/bench_zx.py`, seed 20261227; the same 56 pairs with
+qassert 0.4.0 and with the engine `zx`; QCEC time limit 20 s; 4 cores). Every
+pair is equal up to a global phase and none is a Clifford or a CNOT+phase
+circuit (`tableau` and `phasepoly` decline all): Clifford+T circuits of 12 to
+400 qubits and `10 n` gates against (a) themselves rewritten by exact
+identities, (b) Qiskit's transpiler at level 3, (c) PyZX `full_reduce` +
+`extract_circuit` (12 to 100 qubits); circuits of `ccx`, `cswap`, `ch`, `crz`,
+`cp` against their decomposition; layers of `rzz` and `rx` with random angles
+against `cx rz cx` and `h rz h`.
+
+| family | cases | decided by 0.4.0 (QCEC, `formal`) | inconclusive in 0.4.0 | of those: proven by `auto` now | proven by `engine="zx"` (all cases) | time 0.4.0 | time `auto` now | time `engine="zx"` | of it: the proof alone |
+|---|---|---|---|---|---|---|---|---|---|
+| rearranged | 12 | 12 | 0 | - | 12 | 32.1 s | 26.9 s | 27.4 s | 4.9 s |
+| Qiskit level 3 | 12 | 12 | 0 | - | 12 | 22.3 s | 19.3 s | 16.8 s | 4.4 s |
+| PyZX | 8 | 7 | 1 | 1 | 8 | 47.7 s | 46.6 s | 20.2 s | 4.6 s |
+| Toffoli and controlled gates | 12 | 4 | 8 | 8 | 12 | 183.3 s | 184.4 s | 7.8 s | 1.9 s |
+| rotations | 12 | 10 | 2 | 2 | 12 | 81.4 s | 75.3 s | 13.9 s | 3.1 s |
+| all | 56 | 45 | 11 | 11 | 56 | 366.8 s | 352.5 s | 86.2 s | 18.9 s |
+
+- All 11 pairs that 0.4.0 leaves "inconclusive" (QCEC at its time limit: the
+  Toffoli circuits from 50 qubits, the rotation layers at 400, one PyZX pair
+  at 100) are proven by `auto` now, 0.05 to 2.3 s after QCEC gives up. With
+  the first cap that was tried (`2^20`) it was 8 of 11; the other three need
+  a work of 3.2 and 6.9 million, which is why the cap is `2^23`.
+- The 45 pairs that 0.4.0 decides have the same verdict from the same engine
+  (QCEC) now: 123.7 s before, 103.1 s after, the difference being QCEC's own
+  variation. `zx` was not run for any of them.
+- `engine="zx"` proves all 56, with a certificate each (all `valid` by
+  `_zxcheck`; up to 8841 steps, a work of at most `7.0e6`, files of at most
+  0.9 MB; checking one takes at most 1.2 s). The proof itself (lowering,
+  search, replay) takes 0.34 s per pair on average and at most 2.2 s; the
+  rest of the 86 s is the probe simulation that `equiv` runs next to any
+  proof up to 24 qubits (10 s at 20 qubits) and writing the certificate.
+- Where it does not help: a pair that is equal only approximately. Qiskit at
+  level 3 re-synthesises a long single-qubit run of Clifford+T gates to
+  about `1e-12` (20 gates became 610 in one test circuit); that pair has no
+  derivation, and `interval` proves it only up to 8 qubits. None of the 12
+  Qiskit pairs above was of that kind.
+
+Considered and rejected: (1) PyZX as the search, as an optional extra (see
+above; also a dependency for something a few hundred lines do); (2) general
+ZX diagrams with a dozen rules (more for a checker to get wrong, nothing
+gained for circuits); (3) exact scalars for strict claims (above); (4) `zx`
+before QCEC in `auto` (it would make decided checks slower); (5) a diagram or
+intermediate diagrams in the certificate (the file would grow by the size of
+the diagram per checkpoint, and each would have to be checked against the
+replay anyway); (6) an approximate end test ("the identity up to phases
+within `atol`") for circuits whose floats do not add up: it needs a distance
+bound through every rule, which is the scalar tracking again.
 
 ### Selection (`qassert.engines.select`, `Session.select`)
 

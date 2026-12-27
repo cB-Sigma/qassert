@@ -1104,6 +1104,7 @@ def test_pyproject_declares_the_entry_point_group(plugins):
         "phasepoly": "qassert.engines.proof:PhasePolynomialEngine",
         "interval": "qassert.engines.proof:IntervalEngine",
         "symbolic": "qassert.engines.proof:SymbolicEngine",
+        "zx": "qassert.engines.proof:ZXEngine",
     }
     builtin_entries = {name: value for name, value in declared.items() if name in BUILTINS}
     # qassert's own entries are recognised (not loaded twice, not reported as clashes)

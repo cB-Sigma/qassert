@@ -1164,7 +1164,7 @@ def equiv(
             certificate=_certificate.without_fallback(request),
         )
 
-    def fallback(verdict: str) -> Any:
+    def fallback(verdict: str, rewrite: bool = True) -> Any:
         from qassert.core import _cert11
 
         plain = all(x is None for x in (input_qubits, output_qubits, output_clbits))
@@ -1177,6 +1177,7 @@ def equiv(
         return _cert11.equivalence(
             a, b, atol=float(atol), up_to_global_phase=bool(up_to_global_phase), measured=compared == "measured",
             verdict=verdict, result=result, sources=request.sources,
+            methods=_cert11.METHODS if rewrite else _cert11.METHODS_1_1,
         )
 
     return _certificate.finish(result, collector, fallback)
@@ -1330,6 +1331,7 @@ def _equiv(
     if method in ("auto", "qcec"):
         strategies.append(Strategy(_engines.EQUIVALENCE, (pa, pb)))
     choice = session.select(strategies)
+    memo: dict[str, Any] = {}
     proved: CheckResult | None = None
     while choice is not None and choice.operation == _engines.EQUIVALENCE_PROOF:
         attempt = _proof_check(
@@ -1395,8 +1397,30 @@ def _equiv(
         details["timeout_seconds"] = float(timeout)
         result = _qcec_check(
             pa, pb, frame, atol, up_to_global_phase, measured, timeout, metrics, details, info,
-            engine=choice.engine, session=session,
+            engine=choice.engine, session=session, memo=memo,
         )
+
+    if result.verdict == "inconclusive" and method == "auto" and not session.forced and proved is None:
+        # nothing decided: a proof that is a search (`zx`, a derivation in the ZX calculus), which `auto`
+        # keeps for this point (Capability.auto_last_resort). Only a decision is taken from it.
+        saved = session.snapshot()
+        kept = dict(details)
+        rescued: CheckResult | str | None = None
+        last = session.select(strategies, only=_engines.EQUIVALENCE_PROOF, last_resort=True)
+        if last is not None and last.operation == _engines.EQUIVALENCE_PROOF:
+            rescued = _proof_check(
+                claim, pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info, last, session,
+                certificate, memo,
+            )
+        if isinstance(rescued, CheckResult):
+            result = rescued
+        else:
+            session.restore(saved)
+            details.clear()
+            details.update(kept)
+            if isinstance(rescued, str) and last is not None:
+                session.undecided.append({"name": last.name, "operation": last.operation,
+                                          "reason": rescued[:500]})
 
     if mapping_finding is None or result.verdict == "error":
         return result
@@ -1653,8 +1677,12 @@ def _proof_check(
     choice: Any,
     session: Any,
     certificate: Any = None,
+    memo: dict[str, Any] | None = None,
 ) -> CheckResult | str:
     """Equivalence decided by a proof engine (operation ``equivalence_proof``).
+
+    ``memo``: probe simulations that an earlier attempt of the same check made (``"probes"``), used
+    instead of simulating again.
 
     Returns the result when the engine proved a pass or a fail, else the reason
     why it did not decide (the caller then selects another engine). The verdict
@@ -1677,7 +1705,10 @@ def _proof_check(
     details["method"] = name
     details["proof"] = dict(outcome.details or {"evidence": outcome.evidence, "scope": outcome.scope})
     label = f"proof by {outcome.evidence}, engine '{name}'"
-    probes = _run_probes(pa, pb, frame, atol) if n <= MAX_PROBE_QUBITS else None
+    if memo is not None and "probes" in memo:
+        probes = memo["probes"]
+    else:
+        probes = _run_probes(pa, pb, frame, atol) if n <= MAX_PROBE_QUBITS else None
     cex = None
     theta = None
     if probes is not None:
@@ -1900,8 +1931,12 @@ def _qcec_check(
     info: list[Finding],
     engine: Any = None,
     session: Any = None,
+    memo: dict[str, Any] | None = None,
 ) -> CheckResult:
     """Equivalence by an equivalence engine (QCEC by default), with exact post-checks by simulation.
+
+    ``memo``: the probe simulations are left there (``"probes"``) for a proof engine that the check asks
+    after this one has not decided.
 
     The post-checks (probe inputs, the dense decision for small widths) always
     use qassert's built-in dense kernel, whichever engine was selected.
@@ -1950,6 +1985,8 @@ def _qcec_check(
         return result("inconclusive", text, [Finding(code, text, severity="warning", hint=hint)], confidence)
 
     probes = _run_probes(pa, pb, frame, atol) if n <= MAX_PROBE_QUBITS else None
+    if memo is not None:
+        memo["probes"] = probes
     if probes is not None:
         details["probes"] = {
             "inputs_simulated": probes.count,

@@ -1,0 +1,49 @@
+{
+  "qucert_version": "1.2",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "t", "q": [0]}
+      ],
+      "sha256": "47383c3e62978e599b53978a14882f924c7bbc0c489cae783be9d0af4302ab24"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "tdg", "q": [0]}
+      ],
+      "sha256": "9920eb94fbe3297322a81f6ed5de0d6e1333a9f891e92d9afbe7d251e8e83e87"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": [
+      ["id", 2]
+    ]
+  },
+  "context": {
+    "description": "t against tdg, which differ. The diagram of 't t' is one spider with phase pi/2; id needs phase 0: invalid rewrite_step"
+  },
+  "sha256": "917fd74b324b356ac4e595c97a3ad8a328b5df8a362de65d25be92c6faa25029",
+  "requires": ["zx-rewrite"]
+}

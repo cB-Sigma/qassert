@@ -107,7 +107,10 @@ EngineSpec = Annotated[str | None, Field(description=(
     "circuits up to 16384 qubits: states and equivalence up to a global phase), 'phasepoly' (circuits of x, cx, "
     "swap and diagonal gates with any angles up to 16384 qubits: equivalence), 'interval' (any gates and angles: "
     "states up to 16 qubits, equivalence up to 8), 'symbolic' (exact identities in the angles: equivalence up to "
-    "7 qubits, pass only; with unbound parameters the proof for all parameter values). A proof engine that does "
+    "7 qubits, pass only; with unbound parameters the proof for all parameter values), 'zx' (a rewrite proof in "
+    "the ZX calculus: equivalence up to a global phase, pass only, any gates and angles, up to 16384 qubits, "
+    "e.g. a Clifford+T circuit against its optimised version; 'auto' asks it only where the check would "
+    "otherwise be inconclusive; no derivation found is 'inconclusive', never 'fail'). A proof engine that does "
     "not decide gives 'inconclusive' with QA908. "
     "An engine that cannot handle the input gives "
     "verdict 'error' with QA906, an unknown name QA904."))]
@@ -542,8 +545,8 @@ def qassert_info() -> dict[str, Any]:
         "confidence": {
             "proven": "exact arithmetic, no floating point (engine 'exact'; details.exact lists the float angles "
                       "that were read as multiples of pi/2^k), or a proof by one of the proof engines 'tableau', "
-                      "'phasepoly', 'interval', 'symbolic' (details.proof names the evidence; the certificate is "
-                      "that evidence)",
+                      "'phasepoly', 'interval', 'symbolic', 'zx' (details.proof names the evidence; the certificate "
+                      "is that evidence)",
             "formal": "a decision procedure (MQT QCEC equivalent / not equivalent)",
             "exact": "an exact algorithm in floating point (dense or stabilizer simulation, Qiskit Aer)",
             "bounded": "an approximation with a rigorous error bound (matrix-product states): a pass needs "

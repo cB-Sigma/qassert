@@ -1,0 +1,51 @@
+{
+  "qucert_version": "1.2",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 16,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "h", "q": [0]},
+        {"g": "t", "q": [0]},
+        {"g": "h", "q": [0]}
+      ],
+      "sha256": "092f0f4b4312ba2997f14b24d04347f986eca3b1ff0d17e98a57073a2b6377b4"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "rx", "q": [0], "a": [[1, 2]]}
+      ],
+      "sha256": "62d811dd59bb4aebf38bf51989b020bfbe9e0fb86c92c0712306ff1fc3dcd628"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": [
+      ["id", 2]
+    ]
+  },
+  "context": {
+    "description": "hth-rx-pass.json with an empty requires: the list must be exactly the features the file uses, and evidence zx-rewrite is one: invalid malformed"
+  },
+  "sha256": "ad5a79e96b117f073b9d9cbd94187b63b1f6471ca0349239f5a9870b055e1444",
+  "requires": []
+}

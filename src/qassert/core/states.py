@@ -806,7 +806,7 @@ def assert_state(
             certificate=_certificate.without_fallback(request),
         )
 
-    def fallback(verdict: str) -> Any:
+    def fallback(verdict: str, rewrite: bool = True) -> Any:  # (no state claim has a rewrite proof)
         from qassert.core import _cert11
 
         if per_outcome is not None or clbits is not None:

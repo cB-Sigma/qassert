@@ -143,6 +143,14 @@ class Capability:
     (it is then listed as rejected); a forced engine ignores it. It is for
     engines whose run time has no other bound: ``auto`` only spends on them
     what is cheap.
+    ``auto_last_resort`` keeps ``engine="auto"`` from considering the engine for
+    this operation until every other engine has declined the input or has not
+    decided it (it is then neither a candidate nor listed as rejected); the
+    check asks for it with ``Session.select(..., last_resort=True)`` when it
+    would otherwise report "inconclusive". A forced engine and
+    ``engine="cross-check"`` ignore it. It is for a proof method that is a
+    search: it can only add a decision where there was none, and costs nothing
+    where another engine decides.
     """
 
     operation: str
@@ -152,6 +160,7 @@ class Capability:
     notes: str = ""
     auto_min_qubits: int | None = None
     auto_max_cost: float | None = None
+    auto_last_resort: bool = False
 
     def __post_init__(self) -> None:
         guarantee_rank(self.guarantee)
@@ -178,6 +187,8 @@ class Capability:
             out["auto_min_qubits"] = self.auto_min_qubits
         if self.auto_max_cost is not None:
             out["auto_max_cost"] = self.auto_max_cost
+        if self.auto_last_resort:
+            out["auto_last_resort"] = True
         return out
 
 

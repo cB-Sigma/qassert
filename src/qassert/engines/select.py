@@ -24,7 +24,12 @@ forced (``engine="<name>"``)
     strongest candidate that is independent of it the second.
 
 Proof engines (operations ``state_proof`` and ``equivalence_proof``) may not
-decide; the check then selects again without them (``Session.retry``).
+decide; the check then selects again without them (``Session.retry``). An
+engine that declares ``Capability.auto_last_resort`` (``zx``, whose proof is
+a search) is not among the candidates of ``auto`` at all: a check asks for it
+only when it would otherwise end "inconclusive" (``Session.select(...,
+last_resort=True)``). In the pool of a cross-check it is a proof engine like
+the others.
 
 This module imports nothing heavy.
 """
@@ -144,11 +149,14 @@ def evaluate_strategy(
     respect_auto_limit: bool,
     budget: float | None = None,
     respect_auto_cost: bool | None = None,
+    last_resort: bool = False,
 ) -> Evaluation:
     """Ask every engine that declares ``strategy.operation`` for an estimate.
 
     ``respect_auto_limit`` applies the width limits that only ``auto`` obeys; ``respect_auto_cost``
     (default: the same) applies ``Capability.auto_max_cost``, which ``cross-check`` obeys as well.
+    With ``respect_auto_limit``, ``last_resort`` selects between the engines that ``auto`` keeps for the
+    end (``Capability.auto_last_resort``; only they are asked) and all the others.
     """
     if respect_auto_cost is None:
         respect_auto_cost = respect_auto_limit
@@ -162,6 +170,8 @@ def evaluate_strategy(
         width = strategy.width()
         if respect_auto_limit and cap.auto_min_qubits is not None and width < cap.auto_min_qubits:
             continue  # the engine asks `auto` to leave this width to the others (not listed)
+        if respect_auto_limit and bool(getattr(cap, "auto_last_resort", False)) != last_resort:
+            continue  # an engine `auto` keeps for the end, or (at the end) one that had its turn (not listed)
         if respect_auto_limit and strategy.auto_max_qubits is not None and width > strategy.auto_max_qubits:
             out.rejections.append(
                 Rejection(
@@ -232,6 +242,7 @@ def evaluate(
     respect_auto_cost: bool | None = None,
     only: str | None = None,
     without: Iterable[str] = (),
+    last_resort: bool = False,
 ) -> Evaluation:
     """Evaluate strategies in order; with ``stop_at_first`` stop after the first that has a candidate.
 
@@ -246,7 +257,7 @@ def evaluate(
         if only is not None and strategy.operation != only:
             continue
         part = evaluate_strategy(index, strategy, engines, respect_auto_limit=respect_auto_limit, budget=budget,
-                                 respect_auto_cost=respect_auto_cost)
+                                 respect_auto_cost=respect_auto_cost, last_resort=last_resort)
         out.candidates.extend(part.candidates)
         out.rejections.extend(part.rejections)
         if stop_at_first and part.candidates:

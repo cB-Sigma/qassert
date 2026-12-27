@@ -143,11 +143,20 @@ def _pretty(value: Any, depth: int) -> str:
             return "{}"
         if "g" in value and "q" in value:  # a gate: one line
             return _inline(value)
-        body = [f"{inner}{json.dumps(str(k), ensure_ascii=False)}: {_pretty(v, depth + 1)}" for k, v in value.items()]
+        body = [f"{inner}{json.dumps(str(k), ensure_ascii=False)}: "
+                f"{_lines(v, depth + 1) if k == 'steps' else _pretty(v, depth + 1)}" for k, v in value.items()]
         return "{\n" + ",\n".join(body) + "\n" + pad + "}"
     if isinstance(value, list) and _has_object(value):
         return "[\n" + ",\n".join(inner + _pretty(item, depth + 1) for item in value) + "\n" + pad + "]"
     return _inline(value)
+
+
+def _lines(value: Any, depth: int) -> str:
+    """The steps of a rewrite proof (a list of lists): one step per line."""
+    if not isinstance(value, list) or not value or _has_object(value):
+        return _pretty(value, depth)
+    pad, inner = "  " * depth, "  " * (depth + 1)
+    return "[\n" + ",\n".join(inner + _inline(item) for item in value) + "\n" + pad + "]"
 
 
 def dumps(certificate: dict[str, Any]) -> str:
@@ -363,6 +372,10 @@ class Request:
     link_source: bool = True
     #: Try the evidence types of version 1.1 when the exact engine has not produced a certificate.
     version_1_1: bool = True
+    #: After those, try a rewrite proof (evidence ``zx-rewrite``, a version 1.2 file, which a checker for
+    #: 1.0 or 1.1 answers with ``unsupported``). Only where there would be no certificate otherwise: a
+    #: certificate of version 1.0 or 1.1 is never replaced by one of 1.2. Needs ``version_1_1``.
+    version_1_2: bool = True
     #: Set by a front end that chose ``engine="exact"`` only because a certificate was asked for: when
     #: that engine cannot take the input, the check is repeated with the default engine.
     engine_fallback: bool = False
@@ -398,7 +411,7 @@ def parse_request(value: Any) -> Request | None:
 def without_fallback(request: Request) -> Request:
     """``request`` for the second run of a check (see :func:`retry_without_exact`)."""
     return Request(path=request.path, sources=request.sources, link_source=request.link_source,
-                   version_1_1=request.version_1_1, engine_fallback=False)
+                   version_1_1=request.version_1_1, version_1_2=request.version_1_2, engine_fallback=False)
 
 
 def retry_without_exact(request: Request | None, engine: Any, result: Any) -> bool:
@@ -944,9 +957,10 @@ def finish(result: Any, collector: Collector | None, fallback: Any = None) -> An
     emitted certificate also ``details.exact.certificate`` and, when the
     request names a file, writes it.
 
-    ``fallback(verdict)`` builds a version 1.1 certificate for a pass or fail
-    that the exact engine did not certify (:mod:`qassert.core._cert11`); it
-    raises ``Declined`` with the reason when it finds none.
+    ``fallback(verdict, rewrite)`` builds a version 1.1 certificate for a pass
+    or fail that the exact engine did not certify (:mod:`qassert.core._cert11`),
+    or with ``rewrite`` a version 1.2 one when no 1.1 evidence proves the
+    verdict; it raises ``Declined`` with the reason when it finds none.
     """
     if collector is None:
         return result
@@ -979,7 +993,9 @@ def finish(result: Any, collector: Collector | None, fallback: Any = None) -> An
             wide = None
             if fallback is not None and request.version_1_1:
                 verdict = result.verdict
-                wide = lambda: fallback(verdict)  # noqa: E731 - the circuits as given, with a 1.1 evidence type
+                # the circuits as given, with a 1.1 evidence type (not 1.2: the narrow certificate is kept
+                # in preference to one that needs a newer checker)
+                wide = lambda: fallback(verdict, False)  # noqa: E731
             linked = _cert11.link_sources(certificate, request.sources, wide)
         except Exception as exc:  # noqa: BLE001 - the certificate stands without the text
             linked = _cert11.not_linked(certificate, {
@@ -998,7 +1014,7 @@ def finish(result: Any, collector: Collector | None, fallback: Any = None) -> An
         from qassert.core import _cert11
 
         try:
-            certificate = fallback(result.verdict)
+            certificate = fallback(result.verdict, request.version_1_2)
         except _cert11.Declined as exc:
             reason = f"{reason} No version 1.1 certificate either: {exc}"[:2000]
         except Exception as exc:  # noqa: BLE001 - the verdict stands without a certificate
