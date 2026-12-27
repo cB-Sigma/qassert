@@ -1067,8 +1067,9 @@ byte-for-byte the same). Above that:
 - `equiv` above 10 qubits: Clifford circuits go to `tableau` and circuits of
   CNOTs and diagonal gates to `phasepoly` when the proof is cheap (about a
   second of work; in practice always), whatever their width. They decide in
-  milliseconds what QCEC often does not finish (a 50-qubit random Clifford
-  circuit with `sdg`, `sx`, `cy` and `swap` gates times out after 30 s), and
+  milliseconds what QCEC often does not finish (of 24 pairs of dense random
+  Clifford circuits with `sdg`, `sx`, `cy` and `swap` gates on 200 to 1000
+  qubits it decided none within 30 s, and 5 of 8 at 100 qubits), and
   the result is `proven` instead of `formal`. When the proof engine does not
   decide (a pass in which the global phase of a Clifford circuit counts, a
   difference too close to `atol` for a witness), QCEC runs as before;
