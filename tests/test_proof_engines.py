@@ -1742,6 +1742,119 @@ def test_an_engine_called_directly_reads_a_changed_circuit_again():
     assert _cert11._LOWERED == []  # and a check leaves nothing behind
 
 
+def test_a_wide_parity_with_another_phase_is_told_apart_without_the_large_monomials(monkeypatch):
+    """T on the parity of 200 qubits against nothing: the monomials of one variable already differ. Expanding
+    the 1.3 million of three variables first made `auto` take a minute where QCEC took a second."""
+    from qassert.core import _certprove
+
+    n = 200
+
+    def ladder(extra):
+        qc = QuantumCircuit(n)
+        for i in range(n - 1):
+            qc.cx(i, i + 1)
+        if extra:
+            qc.p(math.pi / 4, n - 1)
+        for i in reversed(range(n - 1)):
+            qc.cx(i, i + 1)
+        return qc
+
+    sizes = []
+    expand = _certprove._residue_monomials
+
+    def spy(residue, size):
+        sizes.append(size)
+        return expand(residue, size)
+
+    monkeypatch.setattr(_certprove, "_residue_monomials", spy)
+    for phase in (True, False):
+        result = qassert.equiv(ladder(True), ladder(False), up_to_global_phase=phase)
+        assert result.verdict == "fail" and result.details["engine"]["name"] == "phasepoly"
+    assert sizes and set(sizes) == {1}
+
+
+def test_the_residue_test_is_the_full_expansion():
+    """Expanding by size and stopping at the first odd coefficient gives what the full expansion gives."""
+    from fractions import Fraction
+    from itertools import combinations
+
+    from qassert.core import _certprove
+
+    def full(residue):
+        acc = {}
+        for mask, d in residue.items():
+            k = d.denominator.bit_length() - 1
+            support = [1 << i for i in range(mask.bit_length()) if (mask >> i) & 1]
+            for size in range(1, min(len(support), k + 1) + 1):
+                for chosen in combinations(support, size):
+                    key = sum(chosen)
+                    acc[key] = (acc.get(key, Fraction(0)) + d * (-2) ** (size - 1)) % 2
+        return all(value == 0 for value in acc.values())
+
+    rng = random.Random(20261227)
+    seen = set()
+    for _ in range(3000):
+        residue = {}
+        for _ in range(rng.randint(1, 6)):
+            mask = rng.randrange(1, 64)
+            d = Fraction(rng.randrange(1, 16), rng.choice([1, 2, 4, 8])) % 2
+            if d:
+                residue[mask] = d
+        # identities: d on p, d on q, -d on p xor q, and 2d on p and q (d (p + q - p xor q) = 2 d p q)
+        if rng.random() < 0.5:
+            p, q = rng.sample([1, 2, 4, 8, 16, 32], 2)
+            residue = {p: Fraction(1), q: Fraction(1), p ^ q: Fraction(1)}
+        answer = _certprove._residue_trivial(residue)
+        assert answer == full(residue), residue
+        seen.add(answer)
+    assert seen == {True, False}
+
+
+def test_an_operation_with_a_boolean_matrix_parameter_does_not_break_the_probes():
+    """``LinearFunction`` holds a boolean matrix; the probe inputs of ``equiv`` rounded it (an exception out
+    of ``equiv`` above 10 qubits, with and without the proof engines)."""
+    from qiskit.circuit.library import LinearFunction
+
+    a = QuantumCircuit(12)
+    a.append(LinearFunction([[1, 1], [0, 1]]), [0, 1])
+    for i in range(11):
+        a.cx(i, i + 1)
+    b = QuantumCircuit(12)
+    b.cx(1, 0)
+    for i in range(11):
+        b.cx(i, i + 1)
+    for engine in ("auto", "qcec"):
+        result = qassert.equiv(a, b, engine=engine, timeout=20)
+        assert result.verdict == "pass", result
+    b.z(5)
+    assert qassert.equiv(a, b, timeout=20).verdict == "fail"
+
+
+def test_a_measured_pass_decided_by_a_proof_says_when_the_unitaries_differ(monkeypatch):
+    """QA206 (DESIGN.md: "a pass that holds only as measured circuits carries QA206"): as with QCEC before."""
+    a = ghz(14)
+    b = ghz(14)
+    b.s(13)
+    without_proof_engines(monkeypatch)
+    before = qassert.equiv(a, b, compare="measured", timeout=30)
+    with_all_engines(monkeypatch)
+    after = qassert.equiv(a, b, compare="measured")
+    assert before.verdict == after.verdict == "pass" and after.confidence == "proven"
+    assert [f.code for f in before.findings] == [f.code for f in after.findings] == ["QA206"]
+    assert after.findings[0].severity == "info" and "differ only by phases before measurement" in after.summary
+    same = qassert.equiv(a, ghz(14), compare="measured")
+    assert same.verdict == "pass" and same.findings == [] and "phases before" not in same.summary
+    # phasepoly as well, and a certificate is that of the measured claim
+    c = QuantumCircuit(14)
+    for i in range(13):
+        c.cx(i, i + 1)
+    d = c.copy()
+    d.rz(0.3, 5)
+    result = qassert.equiv(c, d, compare="measured", certificate=True)
+    assert result.details["engine"]["name"] == "phasepoly" and [f.code for f in result.findings] == ["QA206"]
+    assert certified(result)["claim"]["compare"] == "measured"
+
+
 def test_zz_every_certificate_was_checked():
     """(the last test of this file) the helpers above did check certificates."""
     if CHECKED["qucert"] + CHECKED["redecided"] == 0:

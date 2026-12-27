@@ -805,20 +805,37 @@ def _residue(a: PhasePolynomial, b: PhasePolynomial) -> tuple[bool, dict[int, Fr
     return rational_equal, residue, monomials
 
 
-def _residue_trivial(residue: dict[int, Fraction]) -> bool:
-    """Is ``sum_p d_p p(x)`` an even integer for every ``x``? (the monomial form of section 21.3)"""
+def _residue_monomials(residue: dict[int, Fraction], size: int) -> dict[int, Fraction]:
+    """The coefficients, modulo 2, of the monomials of ``size`` variables in ``sum_p d_p p(x)`` (section 21.3)."""
     from itertools import combinations
 
     acc: dict[int, Fraction] = {}
     for mask, d in residue.items():
         k = d.denominator.bit_length() - 1
+        if size > k + 1 or size > mask.bit_count():
+            continue
         support = [1 << i for i in range(mask.bit_length()) if (mask >> i) & 1]
-        for size in range(1, min(len(support), k + 1) + 1):
-            weight = d * (-2) ** (size - 1)
-            for chosen in combinations(support, size):
-                key = sum(chosen)
-                acc[key] = (acc.get(key, Fraction(0)) + weight) % 2
-    return all(value == 0 for value in acc.values())
+        weight = d * (-2) ** (size - 1)
+        for chosen in combinations(support, size):
+            key = sum(chosen)
+            acc[key] = (acc.get(key, Fraction(0)) + weight) % 2
+    return acc
+
+
+def _residue_trivial(residue: dict[int, Fraction]) -> bool:
+    """Is ``sum_p d_p p(x)`` an even integer for every ``x``? (the monomial form of section 21.3)
+
+    The monomials are expanded by size, the smallest first, and the first coefficient that is not 0 ends
+    the test: two circuits that differ are told apart by their monomials of one or two variables in most
+    cases, without the expansion of the larger ones (which grows as ``w^size`` for a parity of ``w`` qubits).
+    """
+    largest = 0
+    for mask, d in residue.items():
+        largest = max(largest, min(mask.bit_count(), d.denominator.bit_length()))
+    for size in range(1, largest + 1):
+        if any(value != 0 for value in _residue_monomials(residue, size).values()):
+            return False
+    return True
 
 
 def cos_compare(r: Fraction, d: Fraction, bound: Fraction) -> int | None:

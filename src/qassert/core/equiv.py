@@ -722,7 +722,9 @@ def _op_key(op: Op) -> tuple[Any, ...]:
     params: list[Any] = []
     for p in getattr(operation, "params", []) or []:
         if isinstance(p, np.ndarray):
-            params.append(np.round(p, 12).tobytes())
+            # (only float and complex arrays can be rounded: a LinearFunction holds a boolean matrix)
+            rounded = np.round(p, 12) if p.dtype.kind in "fc" else p
+            params.append((p.dtype.str, p.shape, rounded.tobytes()))
             continue
         try:
             params.append(round(float(p), 12))
@@ -1695,7 +1697,21 @@ def _proof_check(
     tail = " as measured circuits" if measured else ""
     if outcome.verdict == "pass":
         if measured:
-            summary = f"The circuits are equivalent as measured circuits ({label})."
+            # QA206, as on the other paths: the measured circuits are equivalent; are the unitaries not?
+            # (the same engine, the claim about the unitaries up to a phase; only a proven difference counts)
+            differ = False
+            try:
+                unitary = choice.engine.prove_equivalence(
+                    _engines.EquivalenceClaim(claim.a, claim.b, True, False), atol=atol)
+                differ = isinstance(unitary, _engines.ProofOutcome) and unitary.verdict == "fail"
+            except _engines.EngineUnsupported:
+                differ = False
+            if differ:
+                findings.append(_measured_only_finding(False))
+                summary = (f"The circuits are equivalent as measured circuits ({label}): they differ only by "
+                           "phases before measurement.")
+            else:
+                summary = f"The circuits are equivalent as measured circuits ({label})."
         elif not up_to_global_phase:
             summary = f"The circuits are equivalent, global phase included ({label})."
         elif theta is not None and abs(np.exp(1j * theta) - 1.0) > max(atol, 1e-9):

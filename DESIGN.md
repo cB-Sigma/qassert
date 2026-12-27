@@ -1658,7 +1658,9 @@ operation is read*).
 **Tripwire.** For an equivalence up to 24 qubits the probe inputs of the QCEC
 method are simulated as well (the built-in dense kernel). They give the
 diagnosis (`global_phase_radians`, QA204, the counterexample of QA201) and a
-lower bound on the distance: a proven pass with a bound above `atol + 1e-9`
+lower bound on the distance (QA206 on a measured pass comes from the engine
+itself: it is asked for the claim about the unitaries, and a proven fail
+there is the diagonal): a proven pass with a bound above `atol + 1e-9`
 is an `EngineFailure` (verdict "error", QA906). They never decide. State
 proofs have no such check (below 25 qubits `auto` uses the dense engine
 anyway; `engine="cross-check"` is the independent second opinion).
@@ -1692,7 +1694,11 @@ anyway; `engine="cross-check"` is the independent second opinion).
   check runs and at no other time: `session.run` empties the memory when a
   check starts and when it ends, and an engine that is called directly reads
   the circuit every time); a proof engine that declines costs that and
-  nothing else. `auto_max_cost` bounds what a proof may cost before
+  nothing else. The estimate of `phasepoly` does not count the monomials of
+  section 21.3; they are expanded by size, smallest first, and the first odd
+  coefficient ends the pass test, so two circuits that differ on a wide
+  parity cost the monomials of one variable. A true identity between wide
+  parities at the level of `t` still costs all of them (up to `2^22`). `auto_max_cost` bounds what a proof may cost before
   another engine is tried.
 - *Forced* (`engine="tableau"` ...): the engine or QA906, as for every engine;
   `auto_max_cost` does not apply, the work limit of a certificate checker
