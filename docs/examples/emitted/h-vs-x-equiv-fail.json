@@ -2,7 +2,7 @@
   "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
-    "version": "0.3.0"
+    "version": "0.3.1"
   },
   "angle_rule": {
     "name": "ulp8-grid20",
@@ -75,7 +75,7 @@
     "engine": {
       "name": "exact",
       "implementation": "qassert-exact",
-      "version": "0.3.0"
+      "version": "0.3.1"
     },
     "summary": "The circuits are not equivalent (process fidelity 0.5).",
     "finding_codes": ["QA201"],
@@ -84,5 +84,5 @@
       "b": "no program text: not asked for (link_source=False, --no-certificate-source)"
     }
   },
-  "sha256": "58bd186a47772f493aa3c1b4c2c5739e9c8d7906ce0a4c9c098f2822d236a1e1"
+  "sha256": "2ee22d98f406805f81cf6f74a35c08a4221f5b0a492f31f27139848037a9f289"
 }

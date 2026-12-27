@@ -382,7 +382,16 @@ good template.
   holds for eight copies of the state, or exactly `QASSERT_AER_MAX_QUBITS`.
   `auto_min_qubits=25` keeps `auto` on the built-in engine up to 24 qubits; above
   that the dense strategy comes first, so Aer runs 25-28-qubit circuits with
-  the full dense diagnoses.
+  the full dense diagnoses. For a Clifford circuit `assert_state` first tries
+  the exact stabilizer comparison and keeps its pass or fail.
+- *Aer defects worked around.* qiskit-aer (0.17, 0.18) applies a one-qubit
+  matrix that is exactly `diag(i, 1)` or `diag(-i, 1)` with its entries
+  swapped, and gate fusion (on by default from 15 qubits, 8 for unitaries)
+  builds such matrices from ordinary gates (`x; sdg; x`). Every Aer simulator
+  is built with `fusion_enable=False`, and the two matrices are passed as
+  `-matrix` followed by a global `-1`. qassert 0.1.1 to 0.3.0 had fusion on and
+  could return wrong `exact` results with `engine="aer"` from 15 qubits and
+  with `auto` at 25-28 qubits (fixed in 0.3.1).
 
 ### `mps`: a `bounded` engine
 

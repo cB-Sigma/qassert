@@ -1068,6 +1068,25 @@ def _assert_state_dense(
             except _TargetError as exc:
                 return input_error(TOOL, exc.message, exc.hint)
     choice = session.select(strategies)
+    # A wide Clifford circuit that `auto` would hand to an external dense engine (Aer, above the built-in
+    # width): the exact stabilizer comparison first, which needs no floating-point state. Only its pass
+    # or fail is kept; when it cannot decide (global phase asked for, a statevector or non-stabilizer
+    # target, ...), the dense engine runs as before.
+    if (
+        session.mode == _session.AUTO and choice is not None and choice.operation == _engines.STATEVECTOR
+        and total > MAX_STATEVECTOR_QUBITS
+    ):
+        dense = choice.name
+        stabilizer = session.select([Strategy(_engines.STABILIZER_STATE, (prepared,))])
+        if stabilizer is not None:
+            early = _stabilizer_check(
+                prepared, n, target, sel, atol, up_to_global_phase, dict(details), list(info), apply_layout,
+                engine=stabilizer.engine,
+            )
+            if early.verdict in ("pass", "fail"):
+                session.reason += f" (a Clifford circuit above {MAX_STATEVECTOR_QUBITS} qubits: tried before '{dense}')"
+                return early
+        choice = session.select(strategies)
     if choice is not None and choice.operation == _engines.STATE_PROOF:
         context["proof_tried"] = True
         proved = _prove_state(context, choice, session)
