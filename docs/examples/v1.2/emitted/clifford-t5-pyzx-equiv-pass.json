@@ -2,7 +2,7 @@
   "qucert_version": "1.2",
   "generator": {
     "name": "qassert",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "angle_rule": {
     "name": "ulp8-grid20",
@@ -250,6 +250,6 @@
     },
     "proof": "found by qassert after the check; the verdict it proves does not depend on the engine that reported it"
   },
-  "sha256": "0bf4f456082ec894e8e0d2a034dd393fbe858f00e4ce07aa79b91f2426c31424",
+  "sha256": "ba87a38ac1be6b5aed33c1c3293ad1d00024a25fe11cdab4b815a1d2029931a5",
   "requires": ["source-text", "zx-rewrite"]
 }

@@ -2,7 +2,7 @@
   "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "angle_rule": {
     "name": "ulp8-grid20",
@@ -76,7 +76,7 @@
     "engine": {
       "name": "exact",
       "implementation": "qassert-exact",
-      "version": "0.4.0"
+      "version": "0.5.0"
     },
     "summary": "The circuits are equivalent.",
     "finding_codes": [],
@@ -85,5 +85,5 @@
       "b": "no program text: the gate list has no program in the profile qasm2-flat (a 'gphase' gate with these controls has no statement in the profile)"
     }
   },
-  "sha256": "cd63c99b52641a0cae9c28a061867e4a91e96f81d6526ed693aa37985dacd7a4"
+  "sha256": "ff39d837b63d30a5b9e0649b0e75dec2b482da924752c51c57d879d26156ae21"
 }

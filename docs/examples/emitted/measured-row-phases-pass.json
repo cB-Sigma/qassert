@@ -2,7 +2,7 @@
   "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "angle_rule": {
     "name": "ulp8-grid20",
@@ -92,7 +92,7 @@
     "engine": {
       "name": "exact",
       "implementation": "qassert-exact",
-      "version": "0.4.0"
+      "version": "0.5.0"
     },
     "summary": "The circuits are equivalent as measured circuits (they differ only by phases before measurement).",
     "finding_codes": ["QA206", "QA103"],
@@ -101,5 +101,5 @@
       "b": "no program text: not asked for (link_source=False, --no-certificate-source)"
     }
   },
-  "sha256": "9976b444812d49dfcddaab293aeeb8ea7f18a0a80d7c3963f045095f03832c93"
+  "sha256": "45d6552209f9738607d003d742bb0a6f1d7d9626d5b5cebde3fef709ef51ceba"
 }

@@ -46,9 +46,17 @@ jobs:
     # `aer` adapter is then unavailable and the adapter tests that need it are skipped, and the
     # certificates of the proof engines are re-decided by the test suite's own procedures). This job
     # installs the extras and runs the engine tests with every adapter available, and it installs the
-    # independent certificate checker `qucert` (pinned in the `qucert` extra): with
-    # QASSERT_REQUIRE_QUCERT=1 the tests fail unless qucert itself checked the certificates they build
-    # (tests/test_proof_engines.py::test_zz_every_certificate_was_checked).
+    # independent certificate checker `qucert`: with QASSERT_REQUIRE_QUCERT=1 the tests fail unless
+    # qucert itself checked the certificates they build
+    # (tests/test_proof_engines.py::test_zz_every_certificate_was_checked), and with
+    # QASSERT_REQUIRE_QUCERT_1_2=1 unless it checked the rewrite proofs of tests/test_zx.py.
+    #
+    # qucert is installed from its repository at one commit, QUCERT_COMMIT, and not through the
+    # `qucert` extra: the extra pins a release (`qucert==X`), and this job must be able to run before
+    # that release is on PyPI (qucert X is released first, then qassert; a checker release is tested
+    # against here before either). The step "The certificate checker is the pinned release" fails
+    # unless the version of that commit is the version the extra pins, so the two cannot drift apart.
+    # To take a new qucert: set QUCERT_COMMIT to the commit of its release and the extra to its version.
     name: engine adapters and qucert (extras, ${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -59,6 +67,8 @@ jobs:
         python-version: ["3.12"]
     env:
       QASSERT_REQUIRE_QUCERT: "1"
+      QASSERT_REQUIRE_QUCERT_1_2: "1"
+      QUCERT_COMMIT: 30de5a7f581f6a4f318859f676d105a06a768eb0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -69,11 +79,25 @@ jobs:
       - name: Install with extras
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,aer,qucert]"
+          python -m pip install -e ".[dev,aer]"
+          python -m pip install "qucert @ git+https://github.com/cB-Sigma/qucert@${QUCERT_COMMIT}"
       - name: Show versions
         run: python -m pip list | grep -i -E "qiskit|qcec|qucert|numpy|mcp|pytest"
       - name: The certificate checker is the pinned release
-        run: python -c "import importlib.metadata as m; v = m.version('qucert'); print('qucert', v); assert v == '0.1.0', v"
+        run: |
+          python - <<'EOF'
+          import importlib.metadata as m
+          import tomllib
+
+          installed = m.version("qucert")
+          with open("pyproject.toml", "rb") as handle:
+              pinned = tomllib.load(handle)["project"]["optional-dependencies"]["qucert"]
+          print("qucert", installed, "- the extra pins", pinned)
+          assert pinned == [f"qucert=={installed}"], (pinned, installed)
+          import qucert
+
+          assert hasattr(qucert.Limits(), "max_zx_edges"), "this qucert does not have the limits of section 34"
+          EOF
       - name: Engines available
         run: qassert engines --format text
       - name: Engine tests

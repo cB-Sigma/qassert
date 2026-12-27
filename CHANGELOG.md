@@ -7,27 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
 ### Added
 
 - Rewrite proofs: the proof engine `zx` and version 1.2 of the certificate
   format (`docs/certificates.md` part III, evidence `zx-rewrite`).
-  `equiv(a, b, engine="zx")` proves an equivalence up to a global phase by a
-  derivation in the ZX calculus: the diagram of "`a`, then the inverse of `b`"
-  is rewritten step by step (identity removal with fusion, local
-  complementation, pivoting, phase-gadget rules) until it is bare wires. It
-  takes any gates and angles (a controlled gate on at most 6 qubits) up to
-  16384 qubits, so it decides what `tableau` and `phasepoly` do not: a
-  Clifford+T circuit against its optimised version, Toffoli gates against
-  their decomposition, rotations by arbitrary angles moved through a circuit.
-  The result is `pass` with confidence `proven`, or `inconclusive` (QA908)
-  when no derivation is found; never `fail`. The proof is exact: circuits
-  that are equal only approximately (floats that do not add up, an optimiser
-  that re-synthesises rotations to `1e-12`) have none.
-- `auto` asks `zx` only where `equiv` would otherwise end `inconclusive`
-  (QCEC did not finish or gave no information, or no engine took the
-  circuits), for a few seconds at most. A check that another engine decides is
-  unchanged in result and in time. In a cross-check `zx` is an independent
-  proof engine (`tableau` and `zx` on a wide Clifford circuit).
+  `equiv(a, b, engine="zx")` (`--engine zx`) proves an equivalence up to a
+  global phase by a derivation in the ZX calculus: the diagram of "`a`, then
+  the inverse of `b`" is rewritten step by step (identity removal with fusion,
+  local complementation, pivoting, phase-gadget rules; seven rules) until it
+  is bare wires. It takes any gates and angles (a controlled gate on at most
+  6 qubits) up to 16384 qubits, so it decides what `tableau` and `phasepoly`
+  do not: a Clifford+T circuit against its optimised version, Toffoli gates
+  against their decomposition, rotations by arbitrary angles moved through a
+  circuit. The result is `pass` with confidence `proven`, or `inconclusive`
+  (QA908) when no derivation is found; never `fail`. The proof is exact:
+  circuits that are equal only approximately (floats that do not add up, an
+  optimiser that re-synthesises rotations to `1e-12`) have none.
+- `auto` asks `zx` as a last resort: only where `equiv` would otherwise end
+  `inconclusive` (QCEC did not finish or gave no information, or no engine
+  took the circuits), and then for a work of at most `2^23`, which is two to
+  three seconds. A check that another engine decides is unchanged in result
+  and in time. In a cross-check `zx` is an independent proof engine (`tableau`
+  and `zx` on a wide Clifford circuit).
 - `Capability.auto_last_resort` and `Session.select(..., last_resort=True)`
   for engines that `auto` should use only when nothing else decides.
 - Certificates of version 1.2: a decision of `zx` has a certificate with its
@@ -36,12 +39,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   last, only where there would be no certificate otherwise; a certificate of
   version 1.0 or 1.1 is never replaced by one of 1.2.
   `Request(version_1_2=False)` leaves it out. A checker for 1.0 or 1.1
-  answers `unsupported` for a 1.2 file.
+  answers `unsupported` for a 1.2 file; `qucert` reads 1.2 from 0.2.0 on.
+- The limits of a rewrite proof (section 34 of the format): at most `2^22`
+  steps, a work of at most `2^32`, a phase product of at most 6 wires, and a
+  diagram of at most `2^22` spiders and `2^22` edges at any time. The last
+  two bound the memory of a check, which the work does not (local
+  complementation on a spider with `k` neighbours makes up to `k^2 / 2`
+  edges): a step that would leave a larger diagram is refused before it is
+  applied, by the search as by a checker, so the engine hands out no
+  derivation that a checker would refuse. The largest diagram of the
+  benchmark below has 167601 edges and 8953 spiders. The search leaves up to
+  about `n^2` edges on `n` qubits for dense circuits, so those meet the limit
+  on edges at about 2000 qubits.
 - `qassert.core._zxcheck`: a reference checker for 1.2 certificates
   (`check(certificate)`, `check_bytes(data)`), used by the tests and the
-  examples. It is not the independent checker.
+  examples. It is not the independent checker, and it replays rewrite proofs
+  only: a file with evidence of another type is `unsupported`
+  (`evidence_type`) once the checks before the claim have passed.
 - `schemas/qucert-v1.2.schema.json`, `docs/examples/v1.2/` (hand-written,
   emitted and rejected examples, `generate.py`), `scripts/bench_zx.py`.
+- Benchmark (`scripts/bench_zx.py`, 56 pairs of circuits of 12 to 400 qubits
+  that are equal up to a phase and that `tableau` and `phasepoly` decline:
+  Clifford+T against rewritten, Qiskit-optimised and PyZX-optimised versions,
+  Toffoli circuits against their decomposition, rotation layers): all 11
+  pairs that 0.4.0 left `inconclusive` at QCEC's time limit are proven by
+  `auto` now, and `engine="zx"` proves all 56 of 56, each with a certificate
+  that the reference checker and `qucert` accept. The 45 pairs that 0.4.0
+  decided have the same verdict from the same engine.
 
 ### Changed
 
@@ -51,6 +75,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a certificate is asked for and neither the exact engine nor a 1.1
   evidence type gives one, a pass of `equiv` up to a global phase can now
   have a version 1.2 certificate where it had none.
+- The `qucert` extra pins `qucert==0.2.0`, the first release of the
+  independent checker that reads format 1.2.
+
+### Clarified (format 1.2, `docs/certificates.md` section 38)
+
+Found by the independent checker `qucert` implementing part III from its
+text, and by comparing the two checkers on generated and hostile
+certificates. Neither accepted a certificate it should not have.
+
+- The two limits on the size of a diagram (above), and when they are tested:
+  after the work of a step is charged, on the size the step would leave,
+  before it is applied.
+- The gate set is decided for the whole gate list before the translation
+  starts: a gate on more than 6 qubits is `invalid` (`gate_set`) also when
+  the translation would meet a limit before it came to that gate.
+- The order of the checks after the first three of section 16.1 is required
+  for 1.2 files: top level, hashes, angle rule, circuits and then
+  `requires`, angles read from floats, ring order, source texts, claim and
+  evidence. So an unknown member of `evidence` together with a wrong hash is
+  `hash_mismatch`; a 1.1 file with evidence `zx-rewrite`, more than 64 qubits
+  and no `wide` is `malformed`; `requires` with `zx-rewrite` and evidence of
+  another type is `malformed`.
+- `id` next to one boundary vertex: the new edge has the type `s XOR t` in
+  every case. `gf` on two spiders of phase 0 that are each other's hub is an
+  instance of the rule.
+- A checker should report the work charged also when the result is not
+  `valid`, and the index of the step at which a replay stopped, for a step
+  that does not apply and for a limit alike. The reference checker does, and
+  it answers a failure to allocate with `unsupported`.
+- Not everything that is true has a derivation, and one family is now named
+  that has none under the seven rules, whatever the search: a gate that is
+  its own inverse against itself, for `x`, `y`, `z`, `h` with three or more
+  controls and `swap`, `iswap` with two or more (a "spider nest" of phases
+  that are not multiples of `pi/2` on different sets of wires is left; the
+  rules only ever add such phases on the same set). The engine answers
+  `inconclusive` for these.
 
 ## [0.4.0] - 2026-12-27
 
@@ -204,7 +264,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a CLI, an MCP server and a pytest plugin.
 - Requires Python 3.11.5+ and mqt.qcec 3.12+.
 
-[Unreleased]: https://github.com/cB-Sigma/qassert/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/cB-Sigma/qassert/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/cB-Sigma/qassert/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/cB-Sigma/qassert/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/cB-Sigma/qassert/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/cB-Sigma/qassert/compare/v0.2.0...v0.3.0

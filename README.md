@@ -472,7 +472,7 @@ option listed under [Checks](#checks) works here. The plain functions
 ```json
 {
   "tool": "assert_state",
-  "qassert_version": "0.4.0",
+  "qassert_version": "0.5.0",
   "verdict": "fail",
   "confidence": "exact",
   "summary": "one line",
@@ -1314,10 +1314,14 @@ qassert state c.qasm -t ghz --certificate proof.json --no-certificate-source   #
   certificate is never replaced by a 1.2 one;
   `Request(version_1_2=False)` leaves it out). A 1.2 file needs a checker
   for 1.2: a checker for 1.0 or 1.1 answers `unsupported` for it, never
-  `valid` or `invalid`. Until `qucert` reads version 1.2,
-  `qassert.core._zxcheck.check(certificate)` is a reference checker for
-  these files (it shares the diagram code with the prover, so it is not an
-  independent check).
+  `valid` or `invalid`. `qucert` reads version 1.2 from 0.2.0 on (the
+  `qucert` extra pins it). `qassert.core._zxcheck.check(certificate)` is a
+  reference checker for these files that comes with qassert (it shares the
+  diagram code with the prover, so it is not an independent check, and it
+  replays rewrite proofs only). A derivation is limited in work (`2^32`),
+  in steps (`2^22`) and in the size of its diagrams (`2^22` spiders and
+  `2^22` edges at any time), so that a checker's time and memory are
+  bounded by the file; qassert hands out none beyond these.
 - **Not covered:** an equivalence that holds only within `atol` on more than
   8 qubits (the proofs for wide circuits are exact), strict global-phase
   passes of circuits outside the phase-polynomial gate set beyond 8 qubits,

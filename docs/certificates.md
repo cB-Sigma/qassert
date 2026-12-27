@@ -89,7 +89,7 @@ A certificate is one JSON object (RFC 8259), UTF-8, no byte-order mark.
 ```json
 {
   "qucert_version": "1.0",
-  "generator": {"name": "qassert", "version": "0.4.0"},
+  "generator": {"name": "qassert", "version": "0.5.0"},
   "angle_rule": {"name": "ulp8-grid20", "max_k": 10},
   "ring_order": 8,
   "circuits": {"circuit": {"num_qubits": 2, "gates": [], "sha256": "..."}},

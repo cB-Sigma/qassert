@@ -50,7 +50,10 @@ dev = ["pytest>=8", "mcp>=2.0", "build>=1.2", "twine>=5", "jsonschema>=4.18"]
 # check every certificate they build with it when it is installed, and re-decide the file with the
 # procedures of the test suite when it is not; CI runs both ways (the job "engine adapters" installs it
 # and fails if it checked nothing). Pinned: a checker release is tested against before it is taken.
-qucert = ["qucert==0.1.0"]
+# 0.2.0 is the first that reads format 1.2 (rewrite proofs). CI installs the commit of qucert that is
+# 0.2.0 from its repository (QUCERT_COMMIT in .github/workflows/ci.yml), not this extra, so that it
+# does not depend on the release being on PyPI; it fails if that commit's version is not the one here.
+qucert = ["qucert==0.2.0"]
 
 [project.urls]
 Homepage = "https://github.com/cB-Sigma/qassert"
