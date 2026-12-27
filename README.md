@@ -452,7 +452,11 @@ option listed under [Checks](#checks) works here. The plain functions
   and the result is verdict `inconclusive`, confidence `none`, finding QA903.
 - Small inputs run in-process even with a `timeout`, because they finish faster
   than a worker starts (about 0.4 s): at most 14 qubits and 2,000 instructions in
-  total (`inline_max_qubits`, `inline_max_ops`).
+  total (`inline_max_qubits`, `inline_max_ops`). Not so with a proof engine
+  asked for by name whose run time the size of the circuits does not bound:
+  `engine="interval"` and `engine="symbolic"` always run in the worker when a
+  `timeout` is set, and so does any proof engine whose estimate is above
+  `2**24`.
 - Inputs are pickled to the worker. A circuit that cannot be pickled (for example
   a gate class defined inside a function) is sent as OpenQASM 3 with its global
   phase. If neither works (an unpicklable gate in a circuit with a layout, or in
@@ -591,7 +595,8 @@ circuit must leave unchanged).
   simulation of both circuits on a fixed set of inputs (up to 24 qubits); a
   simulated difference above `atol` is a `fail` whatever QCEC reported.
   `"auto"`: operator up to 10 qubits, QCEC above. `timeout` bounds each QCEC
-  run. Confidence is `exact` for results decided by simulation and `formal` for
+  run and nothing else (for a wall-clock limit on the whole check, a proof
+  engine included, see [Library and time limits](#library-and-time-limits)). Confidence is `exact` for results decided by simulation and `formal` for
   results that rest on QCEC.
 - **Findings.** QA201 (not equivalent, with a counterexample input), QA202
   (equal after permuting qubits, up to 8 qubits), QA203 (equal up to one
@@ -706,7 +711,10 @@ value of the parameters:
   it (`data.counterexample.bindings`, and `bindings_repr` with the exact
   floats), followed by the ordinary diagnosis at that binding.
 - `pass`: only with a proof, confidence `proven`. `details.symbolic` records
-  the grid, the criterion and how constants were read.
+  the grid, the criterion and how constants were read, and `details.proof`
+  names the method (`"evidence": "symbolic"`), as for every result that a
+  proof decided. `details.engine.name` is `exact`, the engine that evaluated
+  the grid (`symbolic` with `engine="symbolic"`).
 - `inconclusive` (QA210) otherwise, with the reason and the sampled bindings.
   Agreement at sampled values is evidence, never a pass.
 
@@ -1101,11 +1109,30 @@ certificate is that evidence: nothing is searched for twice.
 - `phasepoly` proves a pass by comparing canonical forms exactly, also for
   angles like `0.3` (the double is taken as the rational number it is). A fail
   needs an input on which the phases differ by more than `atol`, which it
-  searches for.
+  searches for. One kind of pass is expensive: an identity between `t`-level
+  phases on parities of hundreds of qubits needs millions of monomials.
+  `auto` stops the engine at what fits in its second of work and lets QCEC
+  decide; `engine="phasepoly"` runs the whole comparison.
 - In a cross-check a proof engine is the partner where there was a single
   engine before (`stabilizer` with `tableau` for a wide Clifford state,
-  `qcec` with `tableau` or `phasepoly` for a wide equivalence); the pairs of
-  the dense widths are unchanged.
+  `qcec` with `tableau` or `phasepoly` for a wide equivalence). When `auto`
+  itself decides with a proof engine, that proof is one of the two members
+  (`tableau` and `qcec` for a Clifford equivalence above 10 qubits). The
+  other pairs of the dense widths are unchanged.
+- Every decision of a proof engine has a certificate that `qucert` can check:
+  an engine takes on no proof whose check would be above the work a checker
+  accepts (`2^32`, section 23 of the format); a claim beyond that is QA906
+  when the engine is asked for by name.
+- Up to 24 qubits a state proof is checked against a dense simulation where
+  that is cheap (`details.dense_check`), as an equivalence proof is against
+  simulated inputs: a proof that the simulation contradicts is an engine
+  fault (`error`, QA906), never a verdict.
+- Time limits: the `timeout` of `qassert.equiv` is QCEC's budget only, and a
+  proof engine asked for by name runs until it is done (`interval` on 8
+  qubits can take minutes). `--timeout` on the command line, the `timeout`
+  of the MCP tools and of the pytest helpers, and `qassert.run_check(...,
+  timeout=)` stop any check at the wall-clock limit (`inconclusive`, QA903),
+  the proof engines included.
 
 **Guarantees.** `exact` and `formal` results stand as computed. A `bounded`
 engine reports a bound `e` on its own error, and the check states its distance

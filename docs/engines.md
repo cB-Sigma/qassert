@@ -205,7 +205,21 @@ details=None)`:
 
 An equivalence proof is put next to the exact simulation of a few probe inputs
 (up to 24 qubits): a proven pass that a simulated input contradicts is verdict
-"error" (QA906), never a pass.
+"error" (QA906), never a pass. A state proof is put next to the dense
+simulation of the circuit, up to 24 qubits and where that simulation is cheap
+or cheaper than the proof (`details.dense_check`): a proven pass or fail that
+the simulated distance contradicts is the same error.
+
+Both claims have a member `within_auto_cost` (default False). It is True when
+the check was not asked for your engine by name (`engine="auto"`,
+`"cross-check"`). If the run time of your method depends on something the
+estimate cannot know, stop there at your `Capability.auto_max_cost` and
+report "not decided"; you may ignore the member otherwise.
+
+A proof engine gets no time budget (`equiv(timeout=)` is QCEC's). The
+wall-clock limit of `qassert.run_check` is enforced in a worker process; a
+check that forces a proof engine runs there, however small the circuits,
+when the engine's `estimate` for the claim is above `2**24`.
 
 `Prepared` (`qassert.core._sim`) is the circuit after qassert has stripped
 final measurements, undone a transpiler layout and dropped idle qubits:
@@ -497,14 +511,43 @@ r = qassert.assert_state(qc, target, engine="interval", certificate="proof.json"
   `method="operator"` or qubit maps.
 - *Selection.* `auto` and `cross-check` use them only while the estimate is at
   most `2**28` (about a second); a forced engine goes up to the work a
-  certificate checker accepts (`2**32`, section 23). `tableau`, `phasepoly`
+  certificate checker accepts (`2**32`, section 23: all four engines hold the
+  work of the certificate they would write against it, so every decision has
+  a certificate that `qucert` checks). In a cross-check, a proof engine that
+  `auto` decided with is the first member of the pair. `tableau`, `phasepoly`
   and `interval` share the lowering and the module of procedures and declare
   the same `implementation` (`qassert-certprove`), so they are never
   cross-checked against each other; `symbolic` evaluates its grid with the
   exact kernel and declares `qassert-exact`.
 - *With unbound parameters* `engine="symbolic"` asks for the proof for all
   parameter values (`equiv(a, b)` without `bindings` gives the same proof by
-  default; see the README).
+  default; see the README). `details.engine.name` is then `symbolic` when the
+  engine was asked for and `exact` (which evaluates the grid) by default;
+  `details.proof.evidence` is `symbolic` in both cases.
+- *The claim says who asks.* `StateClaim` and `EquivalenceClaim` have a member
+  `within_auto_cost`: True when the check runs under `auto` or `cross-check`.
+  An engine whose run time depends on more than its estimate can know should
+  then stop without a decision rather than spend more than its
+  `Capability.auto_max_cost`. `phasepoly` does: the pass test between equal
+  linear parts may need millions of monomials (an identity between `t`-level
+  phases on wide parities), and under `auto` it expands only as many as fit
+  in the cost cap, then reports "not decided" and QCEC runs. Asked for by
+  name, it counts the monomials in its estimate and runs the whole test.
+- *Reading the circuits.* `tableau` and `phasepoly` read a circuit only as far
+  as one of them could use it (`_cert11.scouted`): the reading stops at the
+  first gate that is outside both gate sets, so `auto` on wide circuits that
+  no proof method takes is as fast as without the proof engines.
+- *Tripwires.* A proof never needs a simulation, but up to 24 qubits one is
+  run next to it where that is cheap: the probe inputs for an equivalence
+  (`details.probes`), the dense state for a state proof
+  (`details.dense_check`). A proven verdict that the simulation contradicts
+  beyond rounding is reported as an engine fault (QA906).
+- *Time.* A proof engine has no time limit of its own, and the `timeout` of
+  `qassert.equiv` is QCEC's. `qassert.run_check(..., timeout=)` (the command
+  line, the MCP server, the pytest helpers) enforces a wall-clock limit in a
+  worker process; `engine="interval"` and `engine="symbolic"` always run
+  there when a limit is set, whatever the size of the circuits, and so does
+  any proof engine whose estimate is above `2**24`.
 
 ## Checklist
 

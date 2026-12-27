@@ -1051,6 +1051,15 @@ def symbolic_equiv(a: Any, b: Any, check: Callable[[Any, Any], CheckResult], *, 
                                        if k in ("bit_order", "num_qubits_compared", "up_to_global_phase",
                                                 "layout_applied", "padding", "measurements_stripped",
                                                 "measurement_map", "compare", "atol", "idle_qubits_skipped")})
+            # the proof method by its name, whatever engine the record below names (`exact`, which
+            # evaluated the grid, unless engine="symbolic" was asked for)
+            out.details["proof"] = {
+                "evidence": "symbolic",
+                "engine": "symbolic",
+                "scope": "all parameter values",
+                "grid_points": symbolic["grid_points"],
+                "evaluated_by": "exact",
+            }
             return finish(out, _engine_record(
                 "equivalence for all parameter values was proved by exact evaluation on a grid "
                 "(qassert.core._params)", True, forced))

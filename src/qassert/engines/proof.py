@@ -41,7 +41,21 @@ decided claim is built from the evidence the decision was made with.
 ``auto`` and ``cross-check`` use an engine of this module only when its
 estimate is at most ``AUTO_MAX_COST`` (about a second of work); a forced
 engine runs up to the work a certificate checker accepts (``2**32``, section
-23), so that every decision it makes has a certificate that can be checked.
+23), so that every decision it makes has a certificate that can be checked:
+each engine holds the ``W`` of the certificate it would write against that
+limit in its estimate, and a proof whose certificate would be beyond the
+limits of the format is reported as "not decided" (``Proof.beyond_limits``).
+
+``tableau`` and ``phasepoly`` read a circuit only as far as one of them could
+use it (``_cert11.scouted``): a circuit with a gate outside both gate sets
+costs the gates before it. The pass test of ``phasepoly`` may need many
+monomials (section 21.3); a claim that did not ask for the engine by name
+(``within_auto_cost``) gets as many as fit in ``AUTO_MAX_COST`` and "not
+decided" beyond, a forced engine counts them in its estimate.
+
+None of the engines has a time limit. ``qassert.run_check(timeout=)`` runs a
+check that forces one of them in a worker process when its estimate is large
+(``interval`` and ``symbolic`` always).
 """
 
 from __future__ import annotations
@@ -70,7 +84,8 @@ __all__ = ["AUTO_MAX_COST", "IntervalEngine", "PhasePolynomialEngine", "Symbolic
 AUTO_MAX_COST = float(2**28)
 #: Largest work (section 23 of the certificate format) a forced engine takes on: the checker's budget.
 WORK_BUDGET = _cert11.WORK_BUDGET
-_BUDGET = {"interval": WORK_BUDGET, "stabilizer-tableau": WORK_BUDGET, "phase-polynomial": WORK_BUDGET}
+_BUDGET: dict[str, Any] = {"interval": WORK_BUDGET, "stabilizer-tableau": WORK_BUDGET,
+                           "phase-polynomial": WORK_BUDGET, "monomials": None}
 #: Grid points of a ``symbolic`` proof (the checker accepts 4096; each is two exact unitaries).
 SYMBOLIC_GRID = _cert11.EMIT_GRID
 
@@ -87,6 +102,7 @@ _COST_ROWS = 5.0  # per bit of the tableau, to turn its columns into rows for po
 _COST_SELECT_ROW = 20.0  # per tableau row visited by a post-selection
 _COST_PARITY = 1000.0  # one parity term of a phase polynomial, plus per 64-bit word of its mask:
 _COST_PARITY_WORD = 2.0
+_COST_MONOMIAL = 2500.0  # one monomial of the residue test of a phase-polynomial pass (section 21.3)
 _COST_EXACT_POINT = 5.0e6  # one grid point of a symbolic proof, before its simulation
 
 
@@ -95,6 +111,11 @@ def _reading(*gate_lists: Any) -> float:
     gates = sum(len(gates) for gates in gate_lists)
     angles = sum(len(gate["a"]) for gates in gate_lists for gate in gates if "a" in gate)
     return _COST_GATE * gates + _COST_ANGLE * angles
+
+
+def _reading_profiles(*profiles: Any) -> float:
+    """The same from the profiles of circuits that were read to the end."""
+    return _COST_GATE * sum(p.seen for p in profiles) + _COST_ANGLE * sum(p.angles for p in profiles)
 
 
 class _Declined(Exception):
@@ -153,7 +174,8 @@ class _ProofEngine(Engine):
     @staticmethod
     def _state_parts(claim: StateClaim) -> tuple[int, list[dict[str, Any]], int, tuple[str, Any]]:
         """``(n, gates, k, target)`` of a state claim: ``target`` is ``("circuit", gates)`` or
-        ``("probabilities", number of entries)``."""
+        ``("probabilities", entries)``, the entries as exact numbers by outcome when they are exact (else a
+        ``range`` of their number: the engine then does not decide, which is not for the estimate to say)."""
         from qiskit import QuantumCircuit
 
         from qassert.core import states
@@ -175,7 +197,10 @@ class _ProofEngine(Engine):
                 raise _Declined("the target circuit does not have one qubit per compared qubit")
             return n, gates, k, ("circuit", target_gates)
         if isinstance(target, dict):
-            return n, gates, k, ("probabilities", len(target))
+            try:
+                return n, gates, k, ("probabilities", _cert11.exact_entries(target, k))
+            except _cert11.Declined:
+                return n, gates, k, ("probabilities", range(len(target)))
         raise _Declined("a proof takes a named state, a target circuit or exact probabilities as target")
 
     @staticmethod
@@ -189,6 +214,11 @@ class _ProofEngine(Engine):
     def _outcome(self, proof: _cert11.Proof) -> ProofOutcome:
         if proof.verdict is None:
             return ProofOutcome(None, self.method, reason=proof.why_not())
+        beyond = proof.beyond_limits()
+        if beyond is not None:
+            # (the estimates keep the engines from getting here; a decision is only reported with a proof
+            # whose certificate a checker accepts)
+            return ProofOutcome(None, self.method, reason=beyond)
         evidence = proof.evidence or {}
         details: dict[str, Any] = {
             "evidence": self.method,
@@ -222,7 +252,10 @@ class _ProofEngine(Engine):
     def prove_equivalence(self, claim: EquivalenceClaim, *, atol: float) -> ProofOutcome:
         return self._search(lambda: _cert11.prove_equivalence(
             claim.a, claim.b, atol=atol, up_to_global_phase=claim.up_to_global_phase, measured=claim.measured,
-            methods=(self.method,), budget=_BUDGET, grids=(SYMBOLIC_GRID, SYMBOLIC_GRID)))
+            methods=(self.method,), budget=self._budget(claim), grids=(SYMBOLIC_GRID, SYMBOLIC_GRID)))
+
+    def _budget(self, claim: Any) -> dict[str, Any]:
+        return _BUDGET
 
 
 def _work_limit(work: int, what: str) -> None:
@@ -246,32 +279,50 @@ class TableauEngine(_ProofEngine):
         }
 
     @staticmethod
-    def _primitives(gates: list[dict[str, Any]], what: str) -> int:
-        try:
-            return sum(len(_prove.clifford_ops(gate)) for gate in gates)
-        except _prove.GateSet as exc:
-            raise _Declined(f"{what} is not in Clifford form: {exc}") from exc
+    def _clifford(circuit: Any, what: str, wanted: tuple[str, ...]) -> Any:
+        """The profile of a circuit in Clifford form, read to the end; ``_Declined`` for any other."""
+        profile = _cert11.scouted(circuit, what, wanted)
+        reason = profile.why_outside(_cert11.CLIFFORD, what)
+        if reason is not None:
+            raise _Declined(reason)
+        return profile
 
     def _cost(self, claim: Any, operation: str) -> float:
         if operation == STATE_PROOF:
+            from qiskit import QuantumCircuit
+
+            # (only this engine takes the state of a wide circuit: nothing lies beyond the first gate
+            # that is not in Clifford form)
+            wanted = (_cert11.CLIFFORD,)
+            main = self._clifford(claim.circuit, "the circuit", wanted)
+            if isinstance(claim.target, QuantumCircuit):
+                self._clifford(claim.target, "the target circuit", wanted)
             n, gates, k, target = self._state_parts(claim)
-            primitives = self._primitives(gates, "the circuit")
+            primitives = main.primitives
             lists = [gates]
             if target[0] == "circuit":
-                primitives += 2 * self._primitives(target[1], "the target circuit")
+                try:
+                    primitives += 2 * sum(len(_prove.clifford_ops(gate)) for gate in target[1])
+                except _prove.GateSet as exc:
+                    raise _Declined(f"the target circuit is not in Clifford form: {exc}") from exc
                 lists.append(target[1])
                 selections, entries = k, 0
-                work = _cert11.state_tableau_work(n, len(gates), target, k)
             else:
-                selections, entries = k * max(1, target[1]), target[1]
-                work = _cert11.state_tableau_work(n, len(gates), ("probabilities", range(target[1])), k)
-            _work_limit(work, "a tableau proof")
+                selections, entries = k * max(1, len(target[1])), len(target[1])
+            _work_limit(_cert11.state_tableau_work(n, len(gates), target, k), "a tableau proof")
             return (_reading(*lists) + primitives * (_COST_PRIMITIVE + _COST_PRIMITIVE_WORD * _words(2 * n))
                     + _COST_ROWS * (2 * n) ** 2 + _COST_SELECT_ROW * (selections + entries) * 2 * n)
-        n, ga, gb = self._pair(claim)
-        primitives = self._primitives(ga, "circuit a") + self._primitives(gb, "circuit b")
-        _work_limit(_cert11._tableau_work(2 * (len(ga) + len(gb)), n), "a tableau proof")
-        return _reading(ga, gb) + primitives * (_COST_PRIMITIVE + _COST_PRIMITIVE_WORD * _words(2 * n))
+        pa = self._clifford(claim.a, "circuit a", _WIDE_EQUIVALENCE)
+        pb = self._clifford(claim.b, "circuit b", _WIDE_EQUIVALENCE)
+        n = max(pa.n, pb.n)
+        _work_limit(_cert11.equivalence_tableau_work(n, len(pa.gates), len(pb.gates)), "a tableau proof")
+        return _reading_profiles(pa, pb) + (pa.primitives + pb.primitives) * (
+            _COST_PRIMITIVE + _COST_PRIMITIVE_WORD * _words(2 * n))
+
+
+#: The gate sets of the engines that take an equivalence of any width: a circuit is read as far as one of
+#: them could use it (``_cert11.scouted``).
+_WIDE_EQUIVALENCE = (_cert11.CLIFFORD, _cert11.PHASE_POLYNOMIAL)
 
 
 class PhasePolynomialEngine(_ProofEngine):
@@ -279,7 +330,6 @@ class PhasePolynomialEngine(_ProofEngine):
     angles, up to 16384 qubits."""
 
     method = "phase-polynomial"
-    _DIAGONAL = frozenset({"z", "s", "sdg", "t", "tdg", "p", "rz", "rzz", "gphase"})
 
     def __init__(self, *, name: str = "phasepoly") -> None:
         self.name = name
@@ -290,27 +340,65 @@ class PhasePolynomialEngine(_ProofEngine):
             EQUIVALENCE_PROOF: self._capability(EQUIVALENCE_PROOF, "cnot+diagonal", _cert11.WIDE_QUBITS, notes),
         }
 
-    def _terms(self, gates: list[dict[str, Any]], what: str) -> int:
-        terms = 0
-        for gate in gates:
-            name, controls = gate["g"], len(gate.get("c", ()))
-            if (name == "x" and controls <= 1) or (name == "swap" and not controls):
-                terms += 1
-            elif name in self._DIAGONAL:
-                factors = controls + (0 if name == "gphase" else 1)
-                if factors > _prove.MAX_PRODUCT:
-                    raise _Declined(f"{what}: a diagonal gate acts on more than {_prove.MAX_PRODUCT} qubits")
-                terms += 2**factors + (2**controls if name in ("rz", "rzz") else 0)
-            else:
-                shown = name if not controls else f"{name} with {controls} control(s)"
-                raise _Declined(f"{what} has the gate '{shown}', which is not in the phase-polynomial gate set "
-                                "(x, cx, swap and diagonal gates)")
-        return terms
+    def _analysis(self, claim: Any) -> dict[str, Any]:
+        """What deciding ``claim`` takes; ``_Declined`` for circuits outside the gate set.
+
+        ``base``: the cost of the canonical forms. ``cap``: the monomials the pass test may expand (None:
+        all of them, for a claim that asks for this engine by name). ``expanded``: the monomials it will
+        expand, worked out from the canonical forms when there is no cap (they are kept for the run)."""
+        profiles = []
+        for circuit, what in ((claim.a, "circuit a"), (claim.b, "circuit b")):
+            profiles.append((_cert11.scouted(circuit, what, _WIDE_EQUIVALENCE), what))
+        for profile, what in profiles:
+            reason = profile.why_outside(_cert11.PHASE_POLYNOMIAL, what)
+            if reason is not None:
+                raise _Declined(reason)
+        (pa, _), (pb, _) = profiles
+        n = max(pa.n, pb.n)
+        measured, within = bool(claim.measured), bool(getattr(claim, "within_auto_cost", False))
+        return _cert11.recalled(pa.gates, pb.gates, ("phasepoly-analysis", measured, within),
+                                lambda: self._analyse(pa, pb, n, measured, within))
+
+    @staticmethod
+    def _analyse(pa: Any, pb: Any, n: int, measured: bool, within: bool) -> dict[str, Any]:
+        base = _reading_profiles(pa, pb) + (pa.terms + pb.terms) * (_COST_PARITY + _COST_PARITY_WORD * _words(n))
+        cap = int(max(0.0, AUTO_MAX_COST - base) / _COST_MONOMIAL) if within else None
+        found = {"n": n, "base": base, "cap": cap, "terms": pa.terms + pb.terms, "monomials": 0, "expanded": 0}
+        if within:
+            # for `auto` and `cross-check` the estimate stays what reading the circuits tells: the run stops
+            # the expansion at `cap`, so that the whole stays within AUTO_MAX_COST
+            return found
+        fa, fb = _cert11.phase_forms(pa.gates, pb.gates, n)
+        found["terms"] = fa.terms + fb.terms
+        if measured or fa.mask != fb.mask or fa.const != fb.const:
+            return found  # decided by the linear parts
+        rational_equal, residue, monomials = _prove._residue(fa, fb)
+        found["monomials"] = monomials
+        if not rational_equal or monomials > _prove.MAX_MONOMIALS:
+            return found  # the pass test ends before any monomial is expanded
+        expanded = 0
+        for count in _prove._residue_sizes(residue)[1:]:
+            if cap is not None and expanded + count > cap:
+                break
+            expanded += count
+        found["expanded"] = expanded
+        return found
 
     def _cost(self, claim: Any, operation: str) -> float:
-        n, ga, gb = self._pair(claim)
-        terms = self._terms(ga, "circuit a") + self._terms(gb, "circuit b")
-        return _reading(ga, gb) + terms * (_COST_PARITY + _COST_PARITY_WORD * _words(n))
+        found = self._analysis(claim)
+        # (the monomials count for the work of a pass only; a certificate of a fail does not hold them)
+        _work_limit(_cert11.phase_polynomial_work(found["n"], found["terms"], found["expanded"]),
+                    "a phase-polynomial proof")
+        return found["base"] + _COST_MONOMIAL * found["expanded"]
+
+    def _budget(self, claim: Any) -> dict[str, Any]:
+        if not getattr(claim, "within_auto_cost", False):
+            return _BUDGET
+        try:
+            cap = self._analysis(claim)["cap"]
+        except (_Declined, _cert11.Declined, _prove.GateSet):
+            cap = 0
+        return dict(_BUDGET, monomials=cap)
 
 
 class IntervalEngine(_ProofEngine):
@@ -343,6 +431,10 @@ class IntervalEngine(_ProofEngine):
             if target[0] == "circuit":
                 work += self._work(k, target[1], "the target circuit")
                 lists.append(target[1])
+            elif isinstance(target[1], dict):
+                long_work, common_words = _cert11.probabilities_work(
+                    target[1][y].denominator for y in sorted(target[1]))
+                work += long_work + 2**k * common_words
             _work_limit(work, "the fixed-point simulation")
             return _reading(*lists) + _COST_FIXED_POINT * work
         if claim.measured:
@@ -377,6 +469,7 @@ class SymbolicEngine(_ProofEngine):
             plan = _cert11.symbolic_plan(ga, gb, n, strict, SYMBOLIC_GRID)
         except _cert11._TooMuch as exc:
             raise _Declined(f"no proof of an exact identity in the angles: {exc}") from exc
+        _work_limit(plan["work"], "the proof of an exact identity")
         d = plan["order"] // 2
         per_point = _COST_EXACT_POINT + (len(ga) + len(gb) + 2 + 2 * d) * 4.0**n * d * 64.0
         return _reading(ga, gb) + plan["points"] * per_point

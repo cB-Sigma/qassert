@@ -1384,6 +1384,13 @@ class WrongProof(Engine):
         return self._outcome()
 
 
+class SlowProof(WrongProof):
+    """One whose estimate is far above what ``run_check`` runs inline."""
+
+    def estimate(self, circuit, operation, *, num_qubits=None):
+        return 2.0**40 if isinstance(circuit, (StateClaim, EquivalenceClaim)) else None
+
+
 @pytest.fixture
 def register():
     added = []
@@ -1855,8 +1862,565 @@ def test_a_measured_pass_decided_by_a_proof_says_when_the_unitaries_differ(monke
     assert certified(result)["claim"]["compare"] == "measured"
 
 
+# --------------------------------------------------------------------------- a decision has a certificate
+
+
+def test_a_forced_proof_engine_decision_always_has_a_valid_certificate():
+    """Whatever a proof engine that was asked for by name decides, the certificate of that decision exists and
+    a checker accepts it (the engines take on no more work than a checker does: section 23)."""
+    rng = random.Random(20261228)
+    decided = {name: 0 for name in PROOF_ENGINES}
+    makers = [(clifford_circuit, CLIFFORD_SMALL), (diagonal_circuit, DIAGONAL_SMALL), (generic_circuit, GENERIC_SMALL)]
+    for index in range(60):
+        make, small = makers[index % 3]
+        n = rng.choice([1, 2, 3, 4])
+        a = make(rng, n, rng.randint(1, 4 * n))
+        b, _ = variant(rng, a, make, small)
+        kw = {"atol": rng.choice(ATOLS),
+              **rng.choice([{}, {"up_to_global_phase": False}, {"compare": "measured"}])}
+        for engine in PROOF_ENGINES:
+            result = qassert.equiv(a, b, engine=engine, certificate=True, **kw)
+            if result.verdict in ("pass", "fail"):
+                certified(result)
+                decided[engine] += 1
+            else:
+                assert result.certificate is None and result.confidence == "none", (index, engine, result.summary)
+        target, qubits = state_targets(rng, a, make)
+        for engine in ("tableau", "interval"):
+            result = qassert.assert_state(a, target, engine=engine, qubits=qubits, certificate=True,
+                                          atol=kw["atol"], up_to_global_phase=rng.random() < 0.7)
+            if result.verdict in ("pass", "fail"):
+                certified(result)
+                decided[engine] += 1
+    assert all(count >= 10 for count in decided.values()), decided
+
+
+def many_symbols(n, uses):
+    """One angle, used ``uses`` times: the grid of the proof has ``4 * uses + 1`` points (for a pair)."""
+    qc = QuantumCircuit(n)
+    for i in range(uses):
+        qc.rz(0.3, i % n)
+        if n > 1:
+            qc.cx(i % n, (i + 1) % n)
+    return qc
+
+
+def test_symbolic_takes_on_no_proof_a_checker_would_not_check(monkeypatch):
+    """63 uses of an angle on 5 qubits: 253 grid points in the ring of order 256 are within the engine's grid
+    (256) but the work of checking them (1.7e10) is above the 2^32 of section 23. The engine declines; it used
+    to evaluate the grid and report a proven pass that has no certificate."""
+    from qassert.core import _params  # noqa: F401 - (the all-values proof is not involved: no parameters)
+
+    a = many_symbols(5, 63)
+    plan = _cert11.symbolic_plan(*[_cert11.lower(c, "c")[1] for c in (many_symbols(2, 5), many_symbols(2, 5))], 2,
+                                 False, 256)
+    assert plan["points"] == 21 and plan["work"] == _cert11.symbolic_work(2, 10, 10, 21, plan["order"])
+    evaluations = []
+    exact = qassert.equiv
+
+    def spy(*args, **kwargs):
+        if kwargs.get("engine") == "exact":
+            evaluations.append(1)
+        return exact(*args, **kwargs)
+
+    monkeypatch.setattr(qassert, "equiv", spy)
+    result = spy(a, a.copy(), engine="symbolic", certificate=True)
+    assert result.verdict == "error" and [f.code for f in result.findings] == ["QA906"]
+    assert "above the 2^32 a certificate checker accepts" in result.summary and not evaluations
+    engine = registry.get("symbolic")
+    claim = EquivalenceClaim(a, a.copy())
+    assert engine.estimate(claim, EQUIVALENCE_PROOF) is None
+    outcome = engine.prove_equivalence(claim, atol=1e-8)  # called directly as well
+    assert outcome.verdict is None and "above the 2^32" in outcome.reason and not evaluations
+    # within the budget: decided and certified
+    small = many_symbols(2, 5)
+    certified(spy(small, small.copy(), engine="symbolic", certificate=True), "symbolic")
+    assert evaluations
+
+
+def test_the_estimates_use_the_work_of_the_certificate(monkeypatch):
+    """Tableau, phase polynomial and interval: the work the estimate holds against 2^32 is the ``W`` the
+    certificate of the decision has (section 23), and a proof above it is not a decision."""
+    from qassert.engines import proof as proof_module
+
+    cases = [
+        ("tableau", lambda: qassert.equiv(ghz(5), ghz(5), engine="tableau", certificate=True)),
+        ("tableau", lambda: qassert.assert_state(ghz(5), {"00000": 0.5, "11111": 0.5}, engine="tableau",
+                                                 certificate=True)),
+        ("phasepoly", lambda: qassert.equiv(t_identity(2), QuantumCircuit(8), engine="phasepoly", certificate=True)),
+        ("interval", lambda: qassert.assert_state(ghz(4), {"0000": 0.5, "1111": 0.5}, engine="interval",
+                                                  certificate=True)),
+        ("interval", lambda: qassert.equiv(ghz(3), ghz(3), engine="interval", certificate=True)),
+    ]
+    limits = []
+    real = proof_module._work_limit
+
+    def spy(work, what):
+        limits.append(work)
+        return real(work, what)
+
+    monkeypatch.setattr(proof_module, "_work_limit", spy)
+    for name, run in cases:
+        del limits[:]
+        result = run()
+        certificate = certified(result)
+        extra = None
+        if certificate["evidence"]["type"] == "phase-polynomial":
+            forms = _cert11.phase_forms(certificate["circuits"]["a"]["gates"], certificate["circuits"]["b"]["gates"], 8)
+            from qassert.core import _certprove
+
+            extra = {"terms": forms[0].terms + forms[1].terms, "monomials": _certprove._residue(*forms)[2]}
+            assert extra["monomials"] > 0
+        assert limits and max(limits) >= _cert11.estimated_work(certificate, extra), (name, limits)
+    # a proof whose certificate would be above the budget is reported as not decided, also when the engine
+    # is called without its estimate
+    monkeypatch.setattr(_cert11, "WORK_BUDGET", 100)
+    outcome = registry.get("tableau").prove_equivalence(EquivalenceClaim(ghz(5), ghz(5)), atol=1e-8)
+    assert outcome.verdict is None and "above the 2^32" in outcome.reason
+    monkeypatch.setattr(proof_module, "WORK_BUDGET", 100)
+    result = qassert.equiv(ghz(5), ghz(5), engine="tableau")
+    assert result.verdict == "error" and "above the 2^32" in result.summary
+
+
+def test_a_certificate_too_large_with_its_program_text_is_written_without(monkeypatch):
+    """The file limit of section 11 (64 MiB): the program text is what goes first; a proof whose gate lists
+    alone are above the limit is not a decision of the engine."""
+    from qassert import certificate as certificate_module
+
+    a = ghz(6)
+    full = certified(qassert.equiv(a, a.copy(), engine="tableau", certificate=True))
+    assert "text" in full["circuits"]["a"]["source"]
+    size = len(certificate_module.dumps(full).encode())
+    monkeypatch.setattr(certificate_module, "LIMIT_FILE_BYTES", size - 1)
+    result = qassert.equiv(a, a.copy(), engine="tableau", certificate=True)
+    bare = certified(result)
+    assert "text" not in bare["circuits"]["a"].get("source", {}) and "source-text" not in bare["requires"]
+    assert "larger than 64 MiB" in bare["context"]["sources"]["a"]
+    assert bare["circuits"]["a"]["gates"] == full["circuits"]["a"]["gates"]
+    monkeypatch.setattr(certificate_module, "LIMIT_FILE_BYTES", 200)
+    result = qassert.equiv(a, a.copy(), engine="tableau", certificate=True)
+    assert result.verdict == "inconclusive" and [f.code for f in result.findings] == ["QA908"]
+    assert "larger than 64 MiB" in result.summary and result.certificate is None
+
+
+# --------------------------------------------------------------------------- time limits
+
+
+def test_run_check_enforces_the_time_limit_for_a_forced_proof_engine(monkeypatch, register):
+    """``run_check`` (the CLI, the MCP server, the pytest helpers): small circuits run inline, but not with
+    engine="interval" or engine="symbolic", whose run time the size of the circuits does not bound, nor with
+    a proof engine whose estimate is large."""
+    from qassert import _deadline
+
+    sent = []
+
+    def worker(name, payload, timeout, engines_=None):
+        sent.append(name)
+        return "timeout", None, timeout
+
+    monkeypatch.setattr(_deadline, "_run_worker", worker)
+    a = ghz(3)
+    for engine, tool, second, to_worker in [
+        ("interval", "equiv", a.copy(), True),
+        ("symbolic", "equiv", a.copy(), True),
+        ("interval", "assert_state", "ghz", True),
+        ("symbolic", "assert_state", "ghz", False),  # no such operation: the error is reported at once
+        ("tableau", "equiv", a.copy(), False),
+        ("tableau", "assert_state", "ghz", False),
+        ("phasepoly", "equiv", a.copy(), False),
+        ("auto", "equiv", a.copy(), False),
+        ("cross-check", "equiv", a.copy(), False),
+        ("statevector", "equiv", a.copy(), False),
+        ("no-such-engine", "equiv", a.copy(), False),
+    ]:
+        del sent[:]
+        result = qassert.run_check(tool, a, second, engine=engine, timeout=5)
+        assert bool(sent) is to_worker, (engine, tool)
+        if to_worker:
+            assert result.verdict == "inconclusive" and [f.code for f in result.findings] == ["QA903"]
+        # without a time limit nothing changes
+        del sent[:]
+        qassert.run_check(tool, a, second, engine=engine)
+        assert not sent
+
+    register(SlowProof("pass", name="slowproof"))
+    register(WrongProof("pass", name="quickproof"))
+    for engine, to_worker in (("slowproof", True), ("quickproof", False)):
+        del sent[:]
+        qassert.run_check("equiv", a, a.copy(), engine=engine, timeout=5)
+        assert bool(sent) is to_worker, engine
+
+
+def test_a_forced_interval_proof_stops_at_the_time_limit():
+    """8 qubits, 150 gates: 256 fixed-point simulations of each circuit take minutes; the limit is 2 s."""
+    import time
+
+    rng = random.Random(3)
+    a = generic_circuit(rng, 8, 150)
+    b = a.copy()
+    b.h(0)
+    b.h(0)
+    started = time.monotonic()
+    result = qassert.run_check("equiv", a, b, engine="interval", timeout=2)
+    elapsed = time.monotonic() - started
+    assert result.verdict == "inconclusive" and [f.code for f in result.findings] == ["QA903"]
+    assert elapsed < 15, elapsed
+    # the limit is no obstacle to a proof that is done in time
+    small = generic_circuit(rng, 2, 6)
+    result = qassert.run_check("equiv", small, small.copy(), engine="interval", timeout=120)
+    assert result.verdict == "pass" and result.confidence == "proven"
+    assert "timeout_enforced" not in result.details
+
+
+# --------------------------------------------------------------------------- the monomials of a pass
+
+
+def t_identity(block, extra=None):
+    """T on every non-zero parity of four blocks of ``block`` qubits: the identity (every input lies in 0
+    or 8 of the 15 parities, and T^8 = 1). The parities have up to ``4 * block`` qubits, and telling the
+    circuit from the identity takes every monomial of up to three variables of each (section 21.3)."""
+    from itertools import combinations
+
+    qc = QuantumCircuit(4 * block)
+    blocks = [list(range(i * block, (i + 1) * block)) for i in range(4)]
+    for size in range(1, 5):
+        for chosen in combinations(range(4), size):
+            qubits = [q for i in chosen for q in blocks[i]]
+            for q in qubits[:-1]:
+                qc.cx(q, qubits[-1])
+            qc.t(qubits[-1])
+            for q in reversed(qubits[:-1]):
+                qc.cx(q, qubits[-1])
+    if extra is not None:
+        extra(qc)
+    return qc
+
+
+def test_the_parities_of_t_identity_are_the_identity():
+    for block in (1, 2):
+        a = t_identity(block)
+        reference = qassert.equiv(a, QuantumCircuit(4 * block), engine="statevector", up_to_global_phase=False)
+        assert reference.verdict == "pass"
+        proof = qassert.equiv(a, QuantumCircuit(4 * block), engine="phasepoly", up_to_global_phase=False,
+                              certificate=True)
+        certified(proof, "phase-polynomial")
+        assert proof.verdict == "pass"
+    wrong = t_identity(2, lambda qc: qc.t(3))
+    assert qassert.equiv(wrong, QuantumCircuit(8), engine="phasepoly").verdict == "fail"
+    # at 40 qubits: 15 parities of up to 40 qubits, 22,000 monomials
+    proof = qassert.equiv(t_identity(10), QuantumCircuit(40), engine="phasepoly", certificate=True)
+    certified(proof, "phase-polynomial")
+    assert proof.verdict == "pass"
+
+
+def test_the_residue_test_stops_at_its_cap():
+    from fractions import Fraction
+
+    from qassert.core import _certprove
+
+    wide = (1 << 60) - 1
+    residue = {wide: Fraction(1, 4)}  # 60 + 1770 + 34220 monomials; the ones of one variable are odd
+    assert _certprove._residue_sizes(residue) == [0, 60, 1770, 34220]
+    assert _certprove._residue_trivial(residue) is False
+    assert _certprove._residue_trivial(residue, 60) is False and _certprove._residue_trivial(residue, 59) is None
+    # an identity: every size has to be expanded
+    p, q = (1 << 30) - 1, ((1 << 30) - 1) << 30
+    identity = {p: Fraction(1), q: Fraction(1), p ^ q: Fraction(1)}
+    assert _certprove._residue_sizes(identity) == [0, 120]
+    assert _certprove._residue_trivial(identity) is True and _certprove._residue_trivial(identity, 120) is True
+    assert _certprove._residue_trivial(identity, 119) is None
+
+
+def test_auto_does_not_expand_the_monomials_of_a_wide_identity(monkeypatch):
+    """Timing regression. 160 qubits, T on 15 parities of up to 160 qubits that make the identity: the pass
+    test of the phase polynomials expands 2.4 million monomials (several seconds; the estimate of the engine
+    did not count them, so `auto` chose it). `auto` now gives the engine the monomials that fit in what it
+    spends on a proof engine, the engine stops there without a decision, and QCEC decides as in 0.3.0."""
+    import time
+
+    from qassert.core import _certprove
+    from qassert.engines import proof as proof_module
+
+    a = t_identity(40)
+    b = QuantumCircuit(160)
+    expanded = []
+    expand = _certprove._residue_monomials
+
+    def spy(residue, size):
+        found = expand(residue, size)
+        expanded.append(len(found))
+        return found
+
+    monkeypatch.setattr(_certprove, "_residue_monomials", spy)
+    spent = []
+    prove = proof_module.PhasePolynomialEngine.prove_equivalence
+
+    def timed(self, claim, *, atol):
+        started = time.perf_counter()
+        try:
+            return prove(self, claim, atol=atol)
+        finally:
+            spent.append(time.perf_counter() - started)
+
+    monkeypatch.setattr(proof_module.PhasePolynomialEngine, "prove_equivalence", timed)
+    result = qassert.equiv(a, b, timeout=60)
+    assert result.verdict == "pass" and result.details["engine"]["name"] == "qcec", result.summary
+    undecided = result.details["engine"]["selection"]["undecided"]
+    assert [entry["name"] for entry in undecided] == ["phasepoly"]
+    assert "2390400 monomials" in undecided[0]["reason"] and "engine='phasepoly' runs it" in undecided[0]["reason"]
+    cap = int(proof_module.AUTO_MAX_COST / proof_module._COST_MONOMIAL)
+    assert 0 < sum(expanded) <= cap < 2390400
+    assert len(spent) == 1 and spent[0] < 5.0, spent  # (it was 6 s and more for the expansion alone)
+    # the estimate: within what `auto` spends for `auto`, the whole expansion for the engine asked for by name
+    engine = registry.get("phasepoly")
+    bounded = engine.estimate(EquivalenceClaim(a, b, within_auto_cost=True), EQUIVALENCE_PROOF)
+    forced = engine.estimate(EquivalenceClaim(a, b), EQUIVALENCE_PROOF)
+    assert bounded < proof_module.AUTO_MAX_COST < 2390400 * proof_module._COST_MONOMIAL < forced
+    # a circuit that differs is still told apart by the engine, by its small monomials
+    del expanded[:]
+    wrong = t_identity(40, lambda qc: qc.t(7))
+    result = qassert.equiv(wrong, b, timeout=60)
+    assert result.verdict == "fail" and result.details["engine"]["name"] == "phasepoly"
+    assert sum(expanded) <= cap
+
+
+# --------------------------------------------------------------------------- reading only what a proof can use
+
+
+def test_a_circuit_no_wide_proof_takes_is_not_read_to_its_end(monkeypatch):
+    """`auto` above the dense widths asks tableau and phasepoly. A circuit with a gate that is in neither
+    gate set is read up to that gate, not lowered whole for an estimate that is None anyway."""
+    from qassert.engines import session
+
+    rng = random.Random(5)
+    a = QuantumCircuit(30)
+    a.h(0)
+    a.cx(0, 1)
+    a.rx(0.3, 2)  # not Clifford form, not diagonal
+    for _ in range(3000):
+        a.cx(*rng.sample(range(30), 2))
+        a.t(rng.randrange(30))
+    b = a.copy()
+    lowered = []
+    lower_operation = _cert11._lower_operation
+
+    def spy(operation, *args):
+        lowered.append(operation.name)
+        return lower_operation(operation, *args)
+
+    monkeypatch.setattr(_cert11, "_lower_operation", spy)
+    claim = EquivalenceClaim(a, b, within_auto_cost=True)
+    monkeypatch.setattr(session, "_running", 1)  # as inside a check: what is read is remembered
+    try:
+        reasons = {name: registry.get(name).explain(claim, EQUIVALENCE_PROOF) for name in ("tableau", "phasepoly")}
+        assert all(registry.get(name).estimate(claim, EQUIVALENCE_PROOF) is None for name in reasons)
+        assert "circuit a is not in Clifford form" in reasons["tableau"]
+        assert "circuit a has the gate 'h'" in reasons["phasepoly"]
+        assert lowered == ["h", "cx", "x", "rx"] * 2  # both circuits, once (cx is read as a controlled x)
+        # a state claim: only the Clifford form matters
+        del lowered[:]
+        state_claim = StateClaim(b, "ghz")
+        assert "the circuit is not in Clifford form" in registry.get("tableau").explain(state_claim, STATE_PROOF)
+        assert lowered == []  # (b was read as far as it had to be)
+        # whoever needs the whole gate list afterwards gets it
+        n, gates = _cert11.lowered(a, "circuit a")
+        assert n == 30 and len(gates) == 6003 and lowered.count("t") == 3000
+        profile = _cert11.scouted(a, "circuit a", (_cert11.CLIFFORD, _cert11.PHASE_POLYNOMIAL))
+        assert profile.why_outside(_cert11.CLIFFORD, "circuit a") == reasons["tableau"]
+    finally:
+        _cert11.forget_lowered()
+    # a circuit that one of the two takes is read to the end, once, and the other engine's reason is kept
+    del lowered[:]
+    c = QuantumCircuit(30)
+    c.t(0)
+    for _ in range(200):
+        c.cx(*rng.sample(range(30), 2))
+    c.h(3)
+    try:
+        profile = _cert11.scouted(c, "circuit a", (_cert11.CLIFFORD, _cert11.PHASE_POLYNOMIAL))
+        assert profile.gates is None and lowered.count("cx") == 200 and lowered[-1] == "h"
+        assert "not in Clifford form" in profile.why_outside(_cert11.CLIFFORD, "circuit a")
+        assert "has the gate 'h'" in profile.why_outside(_cert11.PHASE_POLYNOMIAL, "circuit a")
+    finally:
+        _cert11.forget_lowered()
+
+
+def test_auto_on_a_wide_generic_pair_reads_a_few_gates_and_decides_as_before(monkeypatch):
+    rng = random.Random(6)
+    a = generic_circuit(rng, 14, 400)
+    a.rx(0.2, 0)
+    b = a.copy()
+    lowered = []
+    lower_operation = _cert11._lower_operation
+
+    def spy(operation, *args):
+        lowered.append(operation.name)
+        return lower_operation(operation, *args)
+
+    monkeypatch.setattr(_cert11, "_lower_operation", spy)
+    result = qassert.equiv(a, b, timeout=60)
+    assert result.verdict == "pass" and result.details["engine"]["name"] == "qcec"
+    rejected = {r["name"]: r["reason"] for r in result.details["engine"]["selection"]["rejected"]}
+    assert "not in Clifford form" in rejected["tableau"] and "phase-polynomial gate set" in rejected["phasepoly"]
+    assert len(lowered) < 100, len(lowered)
+
+
+# --------------------------------------------------------------------------- cross-check keeps a proof
+
+
+def test_cross_check_keeps_the_proof_that_auto_decided_with(monkeypatch):
+    """11 and 12 qubits: `auto` decides with a proof engine, and two other engines (QCEC, the dense operator)
+    support the input as well. The proof is a member of the pair; it used to be set aside for those two."""
+    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "aer,mps,exact")
+    registry.refresh()
+    a = ghz(11)
+    b = ghz(11)
+    b.z(4)
+    for second, verdict in ((ghz(11), "pass"), (b, "fail")):
+        auto = qassert.equiv(a, second, timeout=30)
+        assert auto.details["engine"]["name"] == "tableau" and auto.confidence == "proven"
+        result = qassert.equiv(a, second, engine="cross-check", timeout=30)
+        block = result.details["engine"]["cross_check"]
+        assert result.verdict == verdict and result.confidence == "proven"
+        assert [m["name"] for m in block["engines"]] == ["tableau", "qcec"] and block["agree"] is True
+        assert result.details["engine"]["name"] == "tableau"
+    # where no proof engine decides, the pair is what it is without them
+    c = ghz(11)
+    c.rx(0.3, 2)
+    pairs = []
+    for disabled in ("aer,mps,exact", "aer,mps,exact," + ",".join(PROOF_ENGINES)):
+        monkeypatch.setenv("QASSERT_DISABLE_ENGINES", disabled)
+        registry.refresh()
+        result = qassert.equiv(c, c.copy(), engine="cross-check", timeout=30)
+        assert result.verdict == "pass"
+        pairs.append([m["name"] for m in result.details["engine"]["cross_check"]["engines"]])
+    assert pairs[0] == pairs[1] == ["qcec", "statevector"]
+
+
+def test_choose_pair_with_a_lead():
+    from qassert.engines import select
+
+    class Fake(Engine):
+        version = "1"
+
+        def __init__(self, name, implementation):
+            self.name, self.implementation = name, implementation
+            self.capabilities = {}
+
+        def estimate(self, circuit, operation, *, num_qubits=None):
+            return 1.0
+
+    def candidate(name, implementation, operation, guarantee):
+        return select.Candidate(Fake(name, implementation), operation, guarantee, 1.0, 0)
+
+    pool = select.Evaluation()
+    pool.candidates = [candidate("qcec", "qcec", "equivalence", "formal"),
+                       candidate("dense", "dense", "unitary", "exact"),
+                       candidate("proof", "certprove", EQUIVALENCE_PROOF, "proven"),
+                       candidate("proof2", "certprove", EQUIVALENCE_PROOF, "proven")]
+    assert [c.name for c in select.choose_pair(pool)] == ["qcec", "dense"]
+    assert [c.name for c in select.choose_pair(pool, lead=("proof", EQUIVALENCE_PROOF))] == ["proof", "qcec"]
+    assert [c.name for c in select.choose_pair(pool, lead=("proof2", EQUIVALENCE_PROOF), without=["qcec"])] == [
+        "proof2", "dense"]
+    assert [c.name for c in select.choose_pair(pool, lead=("absent", EQUIVALENCE_PROOF))] == ["qcec", "dense"]
+
+
+# --------------------------------------------------------------------------- the dense simulation next to a state proof
+
+
+def test_a_state_proof_is_checked_against_the_dense_simulation(register):
+    """Up to 24 qubits the state is simulated as well; it never decides, but a proof it contradicts is an
+    engine fault (QA906), as for an equivalence."""
+    result = qassert.assert_state(ghz(5), "ghz", engine="tableau")
+    assert result.verdict == "pass" and result.confidence == "proven"
+    check = result.details["dense_check"]
+    assert check["simulated"] is True and check["distance"] < 1e-12
+    wrong = ghz(5)
+    wrong.z(2)
+    result = qassert.assert_state(wrong, {"00": 0.5, "11": 0.5}, engine="interval", qubits=[0, 1])
+    assert result.verdict == "pass" and result.details["dense_check"]["distance"] < 1e-12
+    result = qassert.assert_state(wrong, {"00000": 0.5, "11111": 0.5}, engine="tableau")
+    assert result.verdict == "pass" and result.details["dense_check"]["simulated"] is True
+    result = qassert.assert_state(wrong, "ghz", engine="tableau")
+    assert result.verdict == "fail" and result.details["dense_check"]["distance"] == pytest.approx(1.0)
+    # a proof engine that is wrong, in either direction
+    register(WrongProof("pass", name="yes"))
+    register(WrongProof("fail", name="no"))
+    for engine, circuit, target, qubits in (("yes", wrong, "ghz", None), ("no", ghz(5), "ghz", None),
+                                            ("yes", ghz(5), {"00": 1.0}, [0, 1]), ("no", ghz(5), ghz(5), None),
+                                            ("no", wrong, {"00": 0.5, "11": 0.5}, [0, 4])):
+        result = qassert.assert_state(circuit, target, engine=engine, qubits=qubits)
+        assert result.verdict == "error" and [f.code for f in result.findings] == ["QA906"], (engine, target)
+        assert "contradicted by the dense simulation" in result.summary
+    assert qassert.assert_state(ghz(5), "ghz", engine="yes").verdict == "pass"
+    assert qassert.assert_state(wrong, "ghz", engine="no").verdict == "fail"
+    # next to the tolerance the proof decides and the simulation does not object
+    for factor, verdict in ((1 + 1e-7, "pass"), (1 - 1e-7, "fail")):
+        t = QuantumCircuit(2)
+        t.ry(0.4, 0)
+        result = qassert.assert_state(QuantumCircuit(2), t, engine="interval", atol=math.sin(0.2) * factor)
+        assert result.verdict == verdict and result.details["dense_check"]["simulated"] is True
+
+
+def test_the_dense_simulation_is_left_out_when_it_costs_more_than_the_proof(register):
+    import time
+
+    wide = ghz(23)
+    started = time.perf_counter()
+    result = qassert.assert_state(wide, "ghz", engine="tableau")
+    elapsed = time.perf_counter() - started
+    assert result.verdict == "pass" and result.confidence == "proven"
+    check = result.details["dense_check"]
+    assert check == {"simulated": False, "reason": "the dense simulation would cost more than the proof"}
+    assert elapsed < 5, elapsed
+    assert qassert.assert_state(ghz(40), "ghz", engine="tableau").details["dense_check"]["simulated"] is False
+    # 18 qubits, few gates: within what is always spent
+    result = qassert.assert_state(ghz(18), "ghz", engine="tableau")
+    assert result.details["dense_check"]["simulated"] is True
+    # an engine that is wrong where nothing simulates is not caught (as before); the cross-check is for that
+    register(WrongProof("fail", name="no"))
+    assert qassert.assert_state(ghz(40), "ghz", engine="no").verdict == "fail"
+
+
+# --------------------------------------------------------------------------- the all-values proof by its name
+
+
+def test_the_all_values_proof_names_its_method():
+    from qiskit.circuit import Parameter
+
+    t = Parameter("t")
+    a = QuantumCircuit(2)
+    a.rz(t, 0)
+    a.cx(0, 1)
+    b = QuantumCircuit(2)
+    b.rz(t / 2, 0); b.rz(t / 2, 0); b.cx(0, 1)  # noqa: E702
+    for engine, name in (("auto", "exact"), ("symbolic", "symbolic")):
+        result = qassert.equiv(a, b, engine=engine)
+        assert result.verdict == "pass" and result.confidence == "proven"
+        assert result.details["engine"]["name"] == name
+        proof = result.details["proof"]
+        assert proof["evidence"] == "symbolic" and proof["engine"] == "symbolic" and proof["evaluated_by"] == "exact"
+        assert proof["grid_points"] == result.details["symbolic"]["grid_points"]
+    # nothing was proved: no such record
+    c = QuantumCircuit(2)
+    c.rz(t, 0)
+    c.cx(1, 0)
+    assert "proof" not in qassert.equiv(a, c).details
+
+
 def test_zz_every_certificate_was_checked():
-    """(the last test of this file) the helpers above did check certificates."""
+    """(the last test of this file) the helpers above did check certificates.
+
+    With ``QASSERT_REQUIRE_QUCERT=1`` (the CI job that installs the independent checker ``qucert``) this test
+    fails unless ``qucert`` checked them: a run in which the checker is missing, or in which no certificate
+    reached it, does not pass for one in which it accepted them all."""
+    required = os.environ.get("QASSERT_REQUIRE_QUCERT", "") not in ("", "0")
+    if required:
+        assert qucert is not None, "QASSERT_REQUIRE_QUCERT is set but the package qucert cannot be imported"
     if CHECKED["qucert"] + CHECKED["redecided"] == 0:
+        if required:
+            pytest.fail("QASSERT_REQUIRE_QUCERT is set but no test that builds a certificate was selected")
         pytest.skip("no test that builds a certificate was selected")
+    if required:
+        assert CHECKED["qucert"] > 0 and CHECKED["redecided"] == 0, CHECKED
     print(f"certificates checked: {CHECKED}")

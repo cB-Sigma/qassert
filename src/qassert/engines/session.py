@@ -567,8 +567,13 @@ def _cross_check(tool: str, body: Callable[[Session], CheckResult]) -> CheckResu
     skipped = {entry["name"] for entry in probe.undecided}
     done: dict[str, tuple[CheckResult, Session]] = {}
     replaced: list[dict[str, Any]] = [dict(entry) for entry in probe.undecided]
+    # A proof engine that `auto` chose and that decided is a member: its proof is not set aside for the
+    # results of two other engines. (Where no proof engine decided, the pair is what it was without them.)
+    lead = None
+    if probe.choice.operation in PROOF_OPERATIONS and first.verdict in ("pass", "fail"):
+        lead = (auto_name, probe.choice.operation)
     while True:
-        one, two = select.choose_pair(probe.pool, without=skipped)
+        one, two = select.choose_pair(probe.pool, without=skipped, lead=lead)
         if one is None:
             # every candidate was a proof engine that did not decide
             first.details["engine"]["cross_check"] = {"engines": [], "agree": None, "status": "not_run",

@@ -19,7 +19,9 @@ forced (``engine="<name>"``)
     strategy, cost, built-in first and name, the proof engines after the
     others; the first one and the next one that is *independent* of it
     (different ``implementation``) are both run. A proof engine that does not
-    decide is replaced by the next candidate.
+    decide is replaced by the next candidate. When the engine ``auto`` chose
+    was a proof engine and it decided, it is the first of the pair, and the
+    strongest candidate that is independent of it the second.
 
 Proof engines (operations ``state_proof`` and ``equivalence_proof``) may not
 decide; the check then selects again without them (``Session.retry``).
@@ -267,18 +269,24 @@ def independent(a: Engine, b: Engine) -> bool:
     return a.name != b.name and a.implementation != b.implementation
 
 
-def choose_pair(evaluation: Evaluation, without: Iterable[str] = ()) -> tuple[Candidate | None, Candidate | None]:
+def choose_pair(evaluation: Evaluation, without: Iterable[str] = (), lead: tuple[str, str] | None = None,
+                ) -> tuple[Candidate | None, Candidate | None]:
     """The two strongest independent candidates (one per engine); the second is None when there is none.
-    ``without``: engine names to leave out."""
+    ``without``: engine names to leave out. ``lead``: ``(name, operation)`` of a candidate that is the first
+    of the pair whatever its place in the order (a proof engine that has decided the check already)."""
     best: dict[str, Candidate] = {}
     skipped = frozenset(without)
     for c in sorted(evaluation.candidates, key=pool_key):
         if c.name in skipped:
             continue
+        if lead is not None and c.name == lead[0] and c.operation != lead[1]:
+            continue
         best.setdefault(c.name, c)
     pool = sorted(best.values(), key=pool_key)
     if not pool:
         return None, None
+    if lead is not None:
+        pool.sort(key=lambda c: c.name != lead[0])  # (stable: the others keep their order)
     first = pool[0]
     for other in pool[1:]:
         if independent(first.engine, other.engine):

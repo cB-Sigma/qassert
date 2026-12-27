@@ -822,17 +822,46 @@ def _residue_monomials(residue: dict[int, Fraction], size: int) -> dict[int, Fra
     return acc
 
 
-def _residue_trivial(residue: dict[int, Fraction]) -> bool:
+def _residue_sizes(residue: dict[int, Fraction]) -> list[int]:
+    """``counts[s]``: the monomials of ``s`` variables that the test of section 21.3 expands (``counts[0]`` is 0)."""
+    counts = [0]
+    for mask, d in residue.items():
+        k = d.denominator.bit_length() - 1
+        w = mask.bit_count()
+        top = min(w, k + 1)
+        if top >= len(counts):
+            counts.extend([0] * (top + 1 - len(counts)))
+        for size in range(1, top + 1):
+            counts[size] += comb(w, size)
+    return counts
+
+
+class MonomialCap(GateSet):
+    """The residue test was stopped at the caller's cap on monomials before it reached an answer."""
+
+    def __init__(self, monomials: int, cap: int) -> None:
+        super().__init__(f"the comparison of the phase polynomials needs up to {monomials} monomials; it was "
+                         f"stopped at the cap of {cap}")
+        self.monomials = monomials
+        self.cap = cap
+
+
+def _residue_trivial(residue: dict[int, Fraction], cap: int | None = None) -> bool | None:
     """Is ``sum_p d_p p(x)`` an even integer for every ``x``? (the monomial form of section 21.3)
 
     The monomials are expanded by size, the smallest first, and the first coefficient that is not 0 ends
     the test: two circuits that differ are told apart by their monomials of one or two variables in most
     cases, without the expansion of the larger ones (which grows as ``w^size`` for a parity of ``w`` qubits).
+
+    ``cap``: the largest number of monomials to expand. A size is expanded only when it fits in what is left
+    of the cap; None is returned when the test stops there without an answer.
     """
-    largest = 0
-    for mask, d in residue.items():
-        largest = max(largest, min(mask.bit_count(), d.denominator.bit_length()))
-    for size in range(1, largest + 1):
+    counts = _residue_sizes(residue)
+    spent = 0
+    for size in range(1, len(counts)):
+        if cap is not None and spent + counts[size] > cap:
+            return None
+        spent += counts[size]
         if any(value != 0 for value in _residue_monomials(residue, size).values()):
             return False
     return True
@@ -855,10 +884,15 @@ def cos_compare(r: Fraction, d: Fraction, bound: Fraction) -> int | None:
 def equivalence_phase_polynomial(
     a: Sequence[dict[str, Any]], b: Sequence[dict[str, Any]], n: int, measured: bool, strict: bool, verdict: str,
     tau: Fraction, witness: tuple[int, int] | None = None, info: dict[str, Any] | None = None,
-    forms: tuple[PhasePolynomial, PhasePolynomial] | None = None,
+    forms: tuple[PhasePolynomial, PhasePolynomial] | None = None, monomial_cap: int | None = None,
+    memo: dict[str, Any] | None = None,
 ) -> bool | None:
     """Section 21.4. Raises :class:`GateSet` for a circuit outside the gate set. ``forms``: the canonical
-    forms of ``a`` and ``b`` when the caller has them already (they are not modified)."""
+    forms of ``a`` and ``b`` when the caller has them already (they are not modified).
+
+    ``monomial_cap`` bounds the monomials the pass test expands (:func:`_residue_trivial`); when the test
+    stops there, :class:`MonomialCap` is raised. A checker passes none. ``memo``: a dict of the caller in
+    which the outcome of the residue test is kept for the next call with the same forms."""
     pa, pb = forms if forms is not None else (PhasePolynomial(n).apply(a), PhasePolynomial(n).apply(b))
     linear = pa.mask == pb.mask and pa.const == pb.const
     if info is not None:
@@ -877,7 +911,18 @@ def equivalence_phase_polynomial(
             info["monomials"] = monomials
         if monomials > MAX_MONOMIALS:
             raise GateSet("the phase polynomials differ by terms whose comparison needs too many monomials")
-        if not rational_equal or not _residue_trivial(residue):
+        if not rational_equal:
+            return False
+        key = ("residue-trivial", monomial_cap)
+        if memo is not None and key in memo:
+            trivial = memo[key]
+        else:
+            trivial = _residue_trivial(residue, monomial_cap)
+            if memo is not None:
+                memo[key] = trivial
+        if trivial is None:
+            raise MonomialCap(monomials, int(monomial_cap or 0))
+        if not trivial:
             return False
         if not strict:
             return True

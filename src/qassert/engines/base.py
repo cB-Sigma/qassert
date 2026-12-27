@@ -287,13 +287,14 @@ class StateClaim:
     state, a ``QuantumCircuit`` on ``len(qubits)`` qubits, or a
     ``{bitstring: probability}`` dict. ``qubits`` are the compared qubits
     (None: all, in order). The claim is the check's criterion at the ``atol``
-    passed to ``prove_state``.
+    passed to ``prove_state``. ``within_auto_cost``: see :class:`EquivalenceClaim`.
     """
 
     circuit: Any
     target: Any
     qubits: tuple[int, ...] | None = None
     up_to_global_phase: bool = True
+    within_auto_cost: bool = False
 
     @property
     def num_qubits(self) -> int:
@@ -309,12 +310,20 @@ class EquivalenceClaim:
     narrower one is taken to be padded with idle qubits. ``measured``: the
     comparison of measured circuits (``U_b = D U_a`` with ``D`` diagonal), in
     which ``up_to_global_phase`` plays no part.
+
+    ``within_auto_cost`` is True when the check was not asked for this engine
+    by name (``engine="auto"`` or ``"cross-check"``): an engine whose run time
+    depends on more than its estimate could know should then report "not
+    decided" rather than spend more than its ``Capability.auto_max_cost``
+    (``phasepoly`` stops the expansion of monomials there). An engine is free
+    to ignore it.
     """
 
     a: Any
     b: Any
     up_to_global_phase: bool = True
     measured: bool = False
+    within_auto_cost: bool = False
 
     @property
     def num_qubits(self) -> int:

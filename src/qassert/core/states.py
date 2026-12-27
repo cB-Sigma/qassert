@@ -1056,10 +1056,11 @@ def _assert_state_dense(
         # a proof of the claim about the circuit as given (the qucert 1.1 proof methods). It is the last
         # strategy: `auto` comes to it when no engine above supports the input, and again when the engine
         # it chose did not decide (see _assert_state)
-        claim = _engines.StateClaim(circuit, target, None if qubits is None else tuple(sel), bool(up_to_global_phase))
+        claim = _engines.StateClaim(circuit, target, None if qubits is None else tuple(sel), bool(up_to_global_phase),
+                                    within_auto_cost=session.mode != "forced")
         strategies.append(Strategy(_engines.STATE_PROOF, (claim,)))
         context.update(claim=claim, strategies=strategies, n=n, sel=sel, atol=atol, details=details, info=info,
-                       apply_layout=apply_layout, subset=qubits is not None)
+                       apply_layout=apply_layout, subset=qubits is not None, prepared=prepared)
         if session.forced and _offers_state_proof(session.requested):
             # a forced proof engine: a bad target is an input error, as with any engine, not a refusal
             try:
@@ -1286,6 +1287,59 @@ def _validate_proof_target(target: Any, k: int, atol: float, apply_layout: bool,
     return "state", "output state of the target circuit"
 
 
+#: A proved verdict is contradicted by the dense simulation when the distance it measures lies on the other
+#: side of atol by more than this (plus the bound on the shift of the angles the proof was made with).
+PROOF_TRIPWIRE = 1e-9
+#: The dense simulation next to a proof is run when it costs at most this (in amplitude updates: a fraction
+#: of a second), or at most the estimate of the proof itself.
+PROOF_TRIPWIRE_COST = float(2**26)
+
+
+def _proof_tripwire(context: dict[str, Any], choice: Any, outcome: Any) -> dict[str, Any]:
+    """The dense simulation of a claim that a proof engine has decided, as a tripwire (it never decides).
+
+    Up to ``_sim.MAX_STATEVECTOR_QUBITS`` qubits the circuit is simulated with the built-in dense kernel and
+    the check's own distance is measured; a proved verdict that this distance contradicts by more than float
+    rounding explains is an engine fault (:class:`EngineFailure`: verdict "error", QA906), as for a proved
+    equivalence (``equiv._proof_check``). Returns what is recorded as ``details.dense_check``. The simulation
+    is left out when it would cost more than ``PROOF_TRIPWIRE_COST`` and more than the proof.
+    """
+    prepared, n, sel, atol = context["prepared"], context["n"], context["sel"], context["atol"]
+    claim = context["claim"]
+    k = len(sel)
+    is_subset = k < n
+
+    def skipped(reason: str) -> dict[str, Any]:
+        return {"simulated": False, "reason": reason}
+
+    if prepared.num_qubits != n or n > _sim.MAX_STATEVECTOR_QUBITS:
+        return skipped(f"more than {_sim.MAX_STATEVECTOR_QUBITS} qubits")
+    if is_subset and k > MAX_SUBSET_QUBITS:
+        return skipped(f"a reduced state on more than {MAX_SUBSET_QUBITS} qubits")
+    cost = (len(prepared.ops) + 1) * 2.0**n
+    if cost > max(PROOF_TRIPWIRE_COST, float(getattr(choice.candidate, "cost", 0.0) or 0.0)):
+        return skipped("the dense simulation would cost more than the proof")
+    try:
+        tgt = _resolve_target(claim.target, k, n, atol, context["apply_layout"])
+    except _TargetError:
+        return skipped("the target has no dense form")
+    if tgt.renormalised is not None:
+        return skipped("the dense comparison would renormalise the target")
+    state = _sim.simulate(prepared)
+    if isinstance(state, Unsupported):
+        return skipped("the built-in dense kernel does not simulate the circuit")
+    actual = _sim.reduced_density(state, sel, n) if is_subset else _sim.select_qubits(state, sel, n)[:, 0]
+    distance = _compare(actual, tgt, atol, claim.up_to_global_phase).distance
+    shift = float((outcome.details or {}).get("angle_shift_bound", 0.0) or 0.0)
+    margin = PROOF_TRIPWIRE + 4 * shift
+    if (outcome.verdict == "pass" and distance > atol + margin) or (
+            outcome.verdict == "fail" and distance < atol - margin):
+        raise _session.EngineFailure(choice.name, "prove_state", RuntimeError(
+            f"its proof of a {outcome.verdict} is contradicted by the dense simulation of the circuit (distance "
+            f"{distance!r} from the target, atol {atol!r})"))
+    return {"simulated": True, "distance": distance, "kernel": "qassert-dense"}
+
+
 def _prove_state(context: dict[str, Any], choice: Any, session: _session.Session, rescue: bool = False
                  ) -> CheckResult | None:
     """The claim decided by a proof engine (operation ``state_proof``): the result, or None when no proof
@@ -1314,6 +1368,7 @@ def _prove_state(context: dict[str, Any], choice: Any, session: _session.Session
             outcome, reason = None, f"it cannot take this claim ({exc})"
         if outcome is not None and outcome.verdict is not None:
             details = dict(context["details"])
+            details["dense_check"] = _proof_tripwire(context, choice, outcome)
             details["method"] = name
             details["compared"] = compared
             details["target"] = description

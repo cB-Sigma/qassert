@@ -1515,7 +1515,11 @@ them off). Parameterised all-values equivalence is `symbolic`'s too:
 counterexamples are then ordinary checks with `auto`), and `details.engine`
 names `symbolic`. Without `engine=` that proof runs as before and its record
 keeps naming `exact` (the engine that evaluates the grid), so that no existing
-output changes.
+output changes. Which proof it was is said by `details.proof` in both cases:
+`{"evidence": "symbolic", "engine": "symbolic", "scope": "all parameter
+values", "grid_points": ..., "evaluated_by": "exact"}`, the same member a
+result of a proof engine has, so a reader of `details.proof.evidence` finds
+the method without knowing which name the engine record carries.
 
 Not claims of any proof engine: a statevector (array) target, circuits with a
 transpiler layout, `equiv` with qubit maps, dynamic circuits, `trace`,
@@ -1661,9 +1665,21 @@ diagnosis (`global_phase_radians`, QA204, the counterexample of QA201) and a
 lower bound on the distance (QA206 on a measured pass comes from the engine
 itself: it is asked for the claim about the unitaries, and a proven fail
 there is the diagonal): a proven pass with a bound above `atol + 1e-9`
-is an `EngineFailure` (verdict "error", QA906). They never decide. State
-proofs have no such check (below 25 qubits `auto` uses the dense engine
-anyway; `engine="cross-check"` is the independent second opinion).
+is an `EngineFailure` (verdict "error", QA906). They never decide.
+
+A state proof has the same tripwire (`states._proof_tripwire`): up to 24
+qubits the circuit is simulated with the built-in dense kernel and the
+check's own distance is measured (`_compare`, the function of the dense
+path). A proven pass with a distance above `atol + 1e-9 + 4 delta`, or a
+proven fail with one below `atol - 1e-9 - 4 delta` (`delta` the angle-shift
+bound of the proof), is an `EngineFailure`. `details.dense_check` records
+`{"simulated": true, "distance": ...}` or why the simulation was left out. It
+is left out when it would cost more than `2^26` amplitude updates (a fraction
+of a second) *and* more than the estimate of the proof: a tableau proof of a
+24-qubit state takes milliseconds and its dense simulation a minute, while an
+`interval` proof always costs more than the simulation next to it. Above 24
+qubits, and for those cases, `engine="cross-check"` is the independent second
+opinion.
 
 **Selection.**
 
@@ -1688,31 +1704,101 @@ anyway; `engine="cross-check"` is the independent second opinion).
   qubits of a wide Clifford circuit, a circuit with a user-defined gate named
   like a standard one, a reduced state on a subset too large for the dense
   comparison.
-- *Never slower by more than the reading of the circuit.* Where `auto`
-  reaches the proof strategy it lowers both circuits once (10 to 25
-  microseconds per gate, remembered between estimate and run while the
-  check runs and at no other time: `session.run` empties the memory when a
-  check starts and when it ends, and an engine that is called directly reads
-  the circuit every time); a proof engine that declines costs that and
-  nothing else. The estimate of `phasepoly` does not count the monomials of
-  section 21.3; they are expanded by size, smallest first, and the first odd
-  coefficient ends the pass test, so two circuits that differ on a wide
-  parity cost the monomials of one variable. A true identity between wide
-  parities at the level of `t` still costs all of them (up to `2^22`). `auto_max_cost` bounds what a proof may cost before
-  another engine is tried.
+- *Never slower by more than the reading of what a proof can use.* Where
+  `auto` reaches the proof strategy, `tableau` and `phasepoly` read the
+  circuits through `_cert11.scouted`: the lowering runs with a watch
+  (`Profile`) that tests every gate against the Clifford form and the
+  phase-polynomial gate set and *stops at the first gate that is outside
+  both* (for a state claim: outside the Clifford form). Nothing a wide proof
+  could use lies beyond that gate, so a generic circuit costs a few gates and
+  not a pass over all of them: the 30-qubit pair of 20,000 gates of `h cx rx
+  rz ry t` takes 1.2 s with QCEC as in 0.3.0, where lowering both circuits
+  for two estimates that were None made it 1.9 to 2.1 s. A circuit that one
+  of the two engines takes is read to the end once (10 to 25 microseconds per
+  gate), the profile holds the counts both estimates need, and the gate list
+  is remembered between estimate and run while the check runs and at no other
+  time: `session.run` empties the memory when a check starts and when it
+  ends, and an engine that is called directly reads the circuit every time.
+  `interval` and `symbolic` need the whole gate list, and are asked only
+  where their width limits allow (they are rejected on the number of qubits
+  before anything is read). Whoever needs the gate list after a reading that
+  stopped (the certificate after a check by another engine) reads the circuit
+  to the end then.
+- *The monomials of `phasepoly`.* A pass between equal linear parts needs
+  the monomials of the dyadic residue (section 21.3): none when the parity
+  coefficients agree, but up to `C(w, k+1)` for a parity of `w` qubits whose
+  coefficients differ by a multiple of `pi/2^k`. They are expanded by size,
+  smallest first, and the first odd coefficient ends the test, so two
+  circuits that *differ* on a wide parity cost the monomials of one
+  variable. A true identity between wide parities at the level of `t` costs
+  all of them (2.4 million for `t` on the 15 parities of four blocks of 40
+  qubits, which is the identity: 6 s). Two things keep `auto` from paying
+  that. The claim says whether the engine was asked for by name
+  (`EquivalenceClaim.within_auto_cost`, True for `auto` and `cross-check`);
+  if not, `phasepoly` expands a size only while the monomials so far fit in
+  what is left of `auto_max_cost` after the canonical forms (`_COST_MONOMIAL`
+  each: about 10^5 monomials), and stops *without a decision* at the first
+  size that does not (`_certprove.MonomialCap`; the reason in
+  `selection.undecided` gives the number and says that `engine="phasepoly"`
+  runs it). QCEC then decides as in 0.3.0. A circuit that differs is still
+  told apart, by the small monomials or by a witness. And the estimate of a
+  *forced* `phasepoly` builds the canonical forms (kept for the run) and
+  counts the monomials the pass test will expand, so its cost and its work
+  (section 23) are those of the run; for `auto` the estimate stays what
+  reading the circuits gives, since the run is capped.
 - *Forced* (`engine="tableau"` ...): the engine or QA906, as for every engine;
   `auto_max_cost` does not apply, the work limit of a certificate checker
   does (`2^32`, section 23: `estimate` is None above it), so that every
-  decision has a certificate that can be checked. An undecided claim is
-  "inconclusive" with QA908 and `details.engine.name` the engine.
+  decision has a certificate that can be checked. All four engines hold the
+  `W` of section 23 against that limit, with the functions the certificate
+  is assembled with (`_cert11.equivalence_tableau_work`, `state_tableau_work`,
+  `phase_polynomial_work`, `_interval_work` and `probabilities_work`,
+  `symbolic_work`): for `symbolic` the grid of 256 points was the only limit,
+  and a proof of 253 exact evaluations in the ring of order 256 on 5 qubits
+  (`W = 1.7e10`) was a proven pass without a certificate. As a second line,
+  the engine asks `Proof.beyond_limits()` of what it found and reports "not
+  decided" when the certificate would be beyond the work limit or the file
+  limit of section 11 (64 MiB), also when it is called without its estimate.
+  The file limit is reached only by gate lists of several hundred thousand
+  gates; the program text goes first (`Proof.certificate` writes the file
+  with qassert's text in place of the caller's, then without a text, and
+  `context.sources` says so), and a proof whose gate lists alone do not fit
+  is not a decision. The test is a serialisation of the gate lists, and the
+  whole certificate is only assembled for it when four times that size is
+  near the limit. An undecided claim is "inconclusive" with QA908 and
+  `details.engine.name` the engine.
+- *Time limits.* A proof engine has no time budget of its own. The core
+  `equiv(timeout=)` is the budget of the equivalence checker (QCEC) and of
+  nothing else; `auto` and `cross-check` bound a proof by `auto_max_cost`, a
+  forced engine by the work limit, which for `interval` at 8 qubits is
+  minutes. The wall-clock limit is `run_check(timeout=)`, the path of the
+  command line, the MCP server and the pytest helpers: it runs a check in a
+  worker process that is killed at the limit (QA903). It used to run small
+  inputs (at most 14 qubits and 2000 instructions) in-process, where nothing
+  can stop them; with `engine="interval"` or `engine="symbolic"` the size of
+  the circuits says little about the run time, so those always go to the
+  worker when a timeout is set (`_deadline.WORKER_PROOF_ENGINES`), and so
+  does any other engine forced for a proof operation whose own estimate is
+  above `INLINE_MAX_PROOF_COST` (`2^24`, about a tenth of a second;
+  `_deadline._slow_proof` asks the engine). The price is the start of a
+  worker (about a second) for a forced `interval` or `symbolic` check that
+  has a timeout.
 - *Cross-check*: proof engines are in the pool, after the engines that
   compute the compared object (`select.pool_key`), and only while their
   estimate is within `auto_max_cost`. So a pair that existed is unchanged,
   and where there was a single engine (`stabilizer` for a wide Clifford
   state, `qcec` for a wide equivalence) the partner is a proof engine. A
   proof engine that does not decide is not a member: the next candidate
-  takes its place (`cross_check.undecided`). Pass against fail is QA907 as
-  for any pair. `tableau`, `phasepoly` and `interval` share the lowering and
+  takes its place (`cross_check.undecided`). One exception to the order: when
+  the engine `auto` chose is a proof engine *and it decided*, it is the first
+  member and the strongest candidate independent of it the second
+  (`select.choose_pair(lead=)`). At 11 and 12 qubits the pool also holds the
+  dense operator, the pair by the order was `qcec` + `statevector`, and the
+  proof that `auto` had just found was run and then left out of the result;
+  now the pair is `tableau` (or `phasepoly`) + `qcec`, as at every larger
+  width. Where no proof engine decides, the pairs are what they are without
+  the proof engines (tested with them switched off). Pass against fail is
+  QA907 as for any pair. `tableau`, `phasepoly` and `interval` share the lowering and
   `core/_certprove.py` and declare one `implementation`
   (`qassert-certprove`): they are never paired with each other. `symbolic`
   declares `qassert-exact`.
@@ -1730,7 +1816,7 @@ circuit and change those results); (3) calling an `interval` decision
 times (about 4 ns per unit): reading a gate 2000 and an angle 4000; `tableau`
 150 + 1.2 per 64-bit word per primitive, 5 per bit of the tableau and 20 per
 row and post-selection for states; `phasepoly` 1000 + 2 per word per parity
-term; `interval` the work of section 23 (72 units per fixed-point amplitude
+term and 2500 per monomial of the residue test; `interval` the work of section 23 (72 units per fixed-point amplitude
 and gate), times 1.5 and `2^n` columns for an equivalence; `symbolic` the
 exact evaluations. Measured: a 16384-qubit Clifford equivalence with 20000
 gates 0.6 s, a 16384-qubit CNOT+rz equivalence 1.7 s, a 16-qubit state with
@@ -1743,10 +1829,10 @@ the one known by construction):
 
 | cases | decided before | decided after | proven before / after | time before | time after |
 |---|---|---|---|---|---|
-| 40 Clifford equivalences, 50 to 1000 qubits, dense random circuits of `h s sdg x y z sx cx cz cy swap` (identity inserted, one `z` appended, another circuit, measured with `s` appended) | 13 (all 8 at 50 qubits, 5 of 8 at 100, none above) | 40 | 0 / 40 | 886 s | 1.4 s |
-| 40 CNOT + `rz`/`p`/`cp` equivalences with arbitrary angles, 65 to 1000 qubits (`rz` and its inverse, a global phase, `rz(1e-3)` appended, `cp(0.25)` appended) | 4 (at 65 qubits) | 40 | 0 / 40 | 1169 s | 3.4 s |
+| 40 Clifford equivalences, 50 to 1000 qubits, dense random circuits of `h s sdg x y z sx cx cz cy swap` (identity inserted, one `z` appended, another circuit, measured with `s` appended) | 13 (all 8 at 50 qubits, 5 of 8 at 100, none above) | 40 | 0 / 40 | 886 s | 1.5 s |
+| 40 CNOT + `rz`/`p`/`cp` equivalences with arbitrary angles, 65 to 1000 qubits (`rz` and its inverse, a global phase, `rz(1e-3)` appended, `cp(0.25)` appended) | 4 (at 65 qubits) | 40 | 0 / 40 | 1169 s | 3.3 s |
 | 6 marginal probabilities of 30 qubits of a Clifford circuit, 60 to 1000 qubits | 0 | 6 | 0 / 6 | 0.2 s | 0.4 s |
-| 12 checks with arbitrary angles and a certificate asked for: 16-qubit states, 8-qubit equivalences (after: `engine="interval"`) | 12 (`statevector`, no certificate: declined) | 12, each with a certificate | 0 / 12 | 1.4 s | 22.9 s |
+| 12 checks with arbitrary angles and a certificate asked for: 16-qubit states, 8-qubit equivalences (after: `engine="interval"`) | 12 (`statevector`, no certificate: declined) | 12, each with a certificate | 0 / 12 | 1.4 s | 20.9 s |
 
 The last row is the price of the proof where a dense simulation decides in
 milliseconds: about two seconds per check, which is why `auto` does not pay
@@ -1760,8 +1846,11 @@ asked for: `certificate.finish` takes a version 1.1 certificate as it is (no
 linking step: it already holds the program text where there is one). So the
 evidence is found once. `_cert11.equivalence` / `state`, the path after a
 check by another engine, are the same two steps for the one verdict that
-engine reported, with the smaller budgets of `EMIT_BUDGET`; a declined
-`interval` there now says that `engine="interval"` takes the claim. The
+engine reported, with the smaller budgets of `EMIT_BUDGET` (for `interval` a
+work of `2^28`, for the residue test of a phase-polynomial pass `2^18`
+monomials: building a certificate stays a matter of seconds); a declined
+`interval` or phase-polynomial proof there says that the engine of that name
+takes the claim. The
 certificate of a proof engine's decision and the one built after a check by
 another engine are the same file when the same evidence type is found
 (tested). Fixed-point simulations are remembered while one claim is searched

@@ -1063,7 +1063,12 @@ def equiv(
     ``U_b = D U_a`` with D diagonal) or ``"auto"`` (measured when both circuits
     end in final measurements of every non-ancilla qubit, else unitary).
     ``method`` is ``"auto"``, ``"operator"`` or ``"qcec"``. ``timeout`` (seconds)
-    bounds each QCEC run. ``atol`` bounds the operator-norm distance between
+    bounds each QCEC run: it is the budget of the equivalence checker and of
+    nothing else. A proof engine does not look at it (``auto`` only uses one
+    when its proof is cheap; one that is asked for by name runs until it is
+    done), nor does the dense comparison. For a wall-clock limit on the whole
+    check use ``qassert.run_check(..., timeout=)``, as the command line, the
+    MCP server and the pytest helpers do. ``atol`` bounds the operator-norm distance between
     the circuits (the largest distance between their output states over all
     inputs), with the same meaning for every method and width (see the module
     docstring). For instrument comparisons it bounds the diamond distance.
@@ -1319,7 +1324,8 @@ def _equiv(
     if method == "auto":
         # a proof of the claim about the circuits as given (the qucert 1.1 proof methods): `auto` takes it
         # before an equivalence checker when it is cheap, and goes on when the proof engine does not decide
-        claim = _engines.EquivalenceClaim(a, b, bool(up_to_global_phase), bool(measured))
+        claim = _engines.EquivalenceClaim(a, b, bool(up_to_global_phase), bool(measured),
+                                          within_auto_cost=session.mode != "forced")
         strategies.append(Strategy(_engines.EQUIVALENCE_PROOF, (claim,)))
     if method in ("auto", "qcec"):
         strategies.append(Strategy(_engines.EQUIVALENCE, (pa, pb)))
@@ -1702,7 +1708,7 @@ def _proof_check(
             differ = False
             try:
                 unitary = choice.engine.prove_equivalence(
-                    _engines.EquivalenceClaim(claim.a, claim.b, True, False), atol=atol)
+                    _engines.EquivalenceClaim(claim.a, claim.b, True, False, claim.within_auto_cost), atol=atol)
                 differ = isinstance(unitary, _engines.ProofOutcome) and unitary.verdict == "fail"
             except _engines.EngineUnsupported:
                 differ = False
@@ -1729,7 +1735,7 @@ def _proof_check(
             # is the difference a global phase alone? (the same engine, the claim up to a phase)
             try:
                 loose = choice.engine.prove_equivalence(
-                    _engines.EquivalenceClaim(claim.a, claim.b, True, False), atol=atol)
+                    _engines.EquivalenceClaim(claim.a, claim.b, True, False, claim.within_auto_cost), atol=atol)
                 phase_only = isinstance(loose, _engines.ProofOutcome) and loose.verdict == "pass"
             except _engines.EngineUnsupported:
                 phase_only = False
