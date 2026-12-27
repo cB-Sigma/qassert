@@ -1,0 +1,42 @@
+name: macOS
+
+# The test suite on macOS, apart from CI (ci.yml): the free plan runs only a few macOS jobs at a
+# time across the organisation and cancels queued ones, which made the CI run on main fail for
+# want of a runner. This workflow runs weekly, on demand and on release tags, so a cancelled
+# macOS job never marks a commit on main red.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"   # Mondays 04:17 UTC
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  # A newer scheduled or manual run may replace an older one; a tag run is never cancelled.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  test:
+    name: pytest (macos-latest, Python 3.12)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Show versions
+        run: python -m pip list | grep -i -E "qiskit|qcec|numpy|mcp|pytest"
+      - name: Test
+        run: python -m pytest -q -ra

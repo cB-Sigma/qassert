@@ -45,7 +45,8 @@ pip install "qassert[cirq]"    # accept cirq.Circuit input (see Cirq and PennyLa
 pip install "qassert[pennylane]"  # accept PennyLane tapes, QNodes and quantum functions
 ```
 
-Requires Python >= 3.11.5 (tested on 3.11–3.13, Linux and macOS), Qiskit 2.x,
+Requires Python >= 3.11.5 (tested on 3.11–3.13 on Linux in CI, and on macOS with
+Python 3.12 in a separate weekly workflow, `.github/workflows/macos.yml`), Qiskit 2.x,
 mqt.qcec 3.x and `qiskit_qasm3_import` (the OpenQASM 3 parser, installed
 automatically). One package is optional:
 
