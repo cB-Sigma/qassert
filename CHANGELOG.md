@@ -5,7 +5,7 @@ All notable changes to qassert are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - Unreleased
+## [0.4.0] - 2026-12-27
 
 ### Added
 
@@ -72,7 +72,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PauliEvolutionGate`, whose matrix is the exact exponential while its
   definition is a product formula) instead of reading its definition, and reads
   `Barrier` and `Measure` by class.
-
 - CI: the macOS tests run in their own workflow (`macos.yml`: weekly, on demand
   and on release tags) instead of the main CI matrix, where jobs queued for
   the organisation's few macOS runners were cancelled.
