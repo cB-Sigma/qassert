@@ -76,7 +76,11 @@
       "version": "0.2.0"
     },
     "summary": "The circuits are equivalent up to a global phase (0.392699 rad).",
-    "finding_codes": ["QA204"]
+    "finding_codes": ["QA204"],
+    "sources": {
+      "a": "no program text: not asked for (link_source=False, --no-certificate-source)",
+      "b": "no program text: not asked for (link_source=False, --no-certificate-source)"
+    }
   },
-  "sha256": "932f1d680654559dfbdc33c30cb82812c6f98fffcdbc6ce66d826e1d9e58e8ae"
+  "sha256": "d453613c0f668e455075bdfb8a5ad685f82c13a0a1a64f5c9961bc7e18b4eda3"
 }

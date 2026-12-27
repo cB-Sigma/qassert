@@ -4,7 +4,8 @@
 
 These are certificates as qassert emits them for checks that the exact engine
 does not certify: angles that are not multiples of pi/2^k, and circuits wider
-than 14 qubits. ``tests/test_certificates_v11.py`` runs this and requires
+than 14 qubits; and three certificates of the exact engine, which carry the
+program text by default and are therefore 1.1 files too. ``tests/test_certificates_v11.py`` runs this and requires
 byte-identical files, so after a change to the emitter run it again and commit
 the result.
 """
@@ -35,12 +36,12 @@ def cases() -> list[tuple[str, str, tuple[str, ...], dict, str]]:
          "stabilizer-tableau"),
         ("rx-interval-state-pass", "state", ("rx",), {"target": {"0": 8009 / 8192, "1": 183 / 8192}, "atol": 1e-4},
          "interval"),
-        ("bell-linked-exact-state-pass", "state", ("bell",), {"target": "bell", "engine": "exact", "link": True},
+        ("bell-linked-exact-state-pass", "state", ("bell",), {"target": "bell", "engine": "exact"},
          "recompute"),
         # the exact engine compares the two wires the circuits touch; with the text, all five are kept
-        ("idle-linked-exact-equiv-pass", "equiv", ("idle_tt", "idle_s"), {"engine": "exact", "link": True}, "phase"),
+        ("idle-linked-exact-equiv-pass", "equiv", ("idle_tt", "idle_s"), {"engine": "exact"}, "phase"),
         # `cu` with a zero fourth parameter still lowers to u and gphase under the control (section 22.3)
-        ("cu-linked-exact-equiv-pass", "equiv", ("cu", "ch"), {"engine": "exact", "link": True}, "phase"),
+        ("cu-linked-exact-equiv-pass", "equiv", ("cu", "ch"), {"engine": "exact"}, "phase"),
     ]
 
 
@@ -54,13 +55,12 @@ def generate(out: Path) -> list[Path]:
     for name, check, files, kwargs, evidence in cases():
         loaded = [load_circuit_source(str(SOURCES / f"{stem}.qasm")) for stem in files]
         kwargs = dict(kwargs)
-        link = bool(kwargs.pop("link", False))
         path = out / f"{name}.json"
         if check == "state":
-            request = Request(path=path, sources={"circuit": loaded[0][1]}, link_source=link)
+            request = Request(path=path, sources={"circuit": loaded[0][1]})
             result = qassert.assert_state(loaded[0][0], kwargs.pop("target"), certificate=request, **kwargs)
         else:
-            request = Request(path=path, sources={"a": loaded[0][1], "b": loaded[1][1]}, link_source=link)
+            request = Request(path=path, sources={"a": loaded[0][1], "b": loaded[1][1]})
             result = qassert.equiv(loaded[0][0], loaded[1][0], certificate=request, **kwargs)
         info = result.details["certificate"]
         if not info.get("path"):

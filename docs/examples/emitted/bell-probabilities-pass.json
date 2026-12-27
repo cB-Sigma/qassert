@@ -64,7 +64,10 @@
       "version": "0.2.0"
     },
     "summary": "The circuit's probabilities match the target (fidelity 1).",
-    "finding_codes": []
+    "finding_codes": [],
+    "sources": {
+      "circuit": "no program text: not asked for (link_source=False, --no-certificate-source)"
+    }
   },
-  "sha256": "9939cfbacaa6cc33f472e1341c56e2b7bcc31cf6f8c3054c4b8523909ba6e682"
+  "sha256": "d21c05c0be80fbbee4fbbe1d55ecf58f6978f2aea3180c3b96988647d70bf7ed"
 }

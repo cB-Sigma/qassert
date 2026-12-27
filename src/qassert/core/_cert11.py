@@ -35,8 +35,8 @@ from qassert._version import __version__
 from qassert.core import _certprove as _prove
 from qassert.core import _certsource as _source
 
-__all__ = ["Declined", "QUCERT_VERSION", "equivalence", "estimated_work", "link_sources", "lower", "state",
-           "to_qiskit", "widen"]
+__all__ = ["Declined", "QUCERT_VERSION", "equivalence", "estimated_work", "link_sources", "lower", "not_linked",
+           "state", "to_qiskit", "widen"]
 
 QUCERT_VERSION = "1.1"
 MAX_K = 10
@@ -308,21 +308,27 @@ def _linked_source(n: int, gates: list[dict[str, Any]], source: dict[str, Any] |
                    max_k: int) -> dict[str, Any] | None:
     """The ``source`` member with the program text, when a program in the profile lowers to the gate list:
     the caller's own text if it does, else the program :func:`_certsource.export` writes for the gate list."""
+    return _link_attempt(n, gates, source, max_k)[0]
+
+
+def _link_attempt(n: int, gates: list[dict[str, Any]], source: dict[str, Any] | None,
+                  max_k: int) -> tuple[dict[str, Any] | None, str | None]:
+    """:func:`_linked_source`, and when it finds no program text, why not."""
     text = getattr(source, "text", None)
     name = source.get("name") if source else None
     if isinstance(text, str):
         try:
             if _source.lower(text, max_k) == (n, gates):
-                return _text_source(text, name)
+                return _text_source(text, name), None
         except _source.OutOfProfile:
             pass
     try:
         text = _source.export(n, gates)
         if _source.lower(text, max_k) != (n, gates):  # cannot happen; a text that does not lower is never written
-            return None
-    except _source.OutOfProfile:
-        return None
-    return _text_source(text, None)
+            return None, "internal: the program written for the gate list does not lower back to it"
+    except _source.OutOfProfile as exc:
+        return None, f"the gate list has no program in the profile qasm2-flat ({exc})"
+    return _text_source(text, None), None
 
 
 def _text_source(text: str, name: Any) -> dict[str, Any]:
@@ -896,14 +902,17 @@ def link_sources(certificate: dict[str, Any], sources: dict[str, Any] | None = N
     max_k = int(certificate["angle_rule"]["max_k"])
     circuits = {}
     linked = False
+    missing: dict[str, str] = {}
     for name, circuit in certificate["circuits"].items():
-        source = _linked_source(circuit["num_qubits"], circuit["gates"], sources.get(name), max_k)
+        source, why = _link_attempt(circuit["num_qubits"], circuit["gates"], sources.get(name), max_k)
         circuits[name] = dict(circuit)
         if source is not None:
             circuits[name]["source"] = source
             linked = True
+        else:
+            missing[name] = f"no program text: {why}"
     if not linked:
-        return certificate
+        return not_linked(certificate, missing)
     out = {key: value for key, value in certificate.items() if key != "sha256"}
     out["qucert_version"] = QUCERT_VERSION
     out["requires"] = _requires(circuits)
@@ -921,4 +930,21 @@ def link_sources(certificate: dict[str, Any], sources: dict[str, Any] | None = N
     ordered = {key: out[key] for key in ("qucert_version", "requires", "generator", "angle_rule", "ring_order",
                                          "circuits", "claim", "evidence", "context") if key in out}
     ordered["sha256"] = _cert.sha256(ordered)
+    try:
+        _cert.check_limits(ordered)
+    except _cert.NoCertificate as exc:
+        return not_linked(certificate, {
+            name: f"no program text: with it the certificate would be beyond the limits of section 11 ({exc})"
+            for name in certificate["circuits"]})
     return ordered
+
+
+def not_linked(certificate: dict[str, Any], reasons: dict[str, str]) -> dict[str, Any]:
+    """``certificate`` (version 1.0, unchanged apart from ``context``) with ``context.sources`` saying, for each
+    circuit, why it carries no program text. The checker ignores ``context``; ``sha256`` is recomputed."""
+    out = {key: value for key, value in certificate.items() if key != "sha256"}
+    context = dict(out.get("context") or {})
+    context["sources"] = {str(name): str(reason)[:2000] for name, reason in reasons.items()}
+    out["context"] = _cert._plain(context)
+    out["sha256"] = _cert.sha256(out)
+    return out

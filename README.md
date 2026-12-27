@@ -223,7 +223,7 @@ original qubits.
 - **Exit codes.** `0` pass, `1` fail, `2` inconclusive, `3` error (invalid input
   or internal error). With `--certificate` only: `4` when the check reached
   pass or fail but no certificate was written (see below).
-- **`--certificate PATH`** (`state`, `equiv`): write a proof certificate of the
+- **`--certificate PATH`** (`state`, `equiv`, `function`): write a proof certificate of the
   verdict to `PATH`; see [Proof certificates](#proof-certificates). Without
   `--engine` it selects the engine `exact`, the only one whose verdicts have
   certificates. A `proven` pass or fail writes the file and exits `0` or `1` as
@@ -234,6 +234,12 @@ original qubits.
   certificate of this run. A certificate is written to a temporary file and
   moved into place, so `PATH` never holds half of one. `inconclusive` and
   `error` keep `2` and `3`.
+- **`--no-certificate-source`** (with `--certificate`): a certificate of the
+  exact engine carries the program text of each circuit by default (a format
+  1.1 file; see *the source program* under
+  [Proof certificates](#proof-certificates)); this flag leaves the text out,
+  so the file stays version 1.0 for a 1.0 checker. `--certificate-source` is
+  accepted for compatibility and does nothing (it is the default).
 - **`--timeout SECONDS`** (`state`, `equiv`, `trace`, `cost`): wall-clock limit.
   A check that runs longer is stopped; the verdict is `inconclusive` with QA903
   (exit code 2). Default: no limit. For `equiv`, QCEC gets slightly less than the
@@ -304,6 +310,8 @@ It also has a resource, `qassert://codes`.
 the [proof certificate](#proof-certificates) inline, as the member `certificate`
 of the result (and select the engine `exact` unless `engine` is given).
 `details.certificate` says whether one was emitted and, if not, why.
+A certificate of the engine `exact` carries the program text by default;
+`certificate_source: false` leaves it out (a version 1.0 certificate).
 
 Every tool takes **OpenQASM 2 or 3 text**. The server never accepts file paths or
 Python files, and only `qelib1.inc` / `stdgates.inc` may be included, so an agent
@@ -493,8 +501,11 @@ option listed under [Checks](#checks) works here. The plain functions
   decimal places.
 - **`certificate`** (only when one was asked for and emitted): the proof
   certificate, see [Proof certificates](#proof-certificates).
-  `details.certificate` then says `{"emitted": true, "sha256", "scope"}` (and
-  `path` when it was written to a file), or `{"emitted": false, "reason"}`.
+  `details.certificate` then says `{"emitted": true, "sha256", "scope",
+  "source_text"}` (and `path` when it was written to a file; `version` and
+  `evidence` for a 1.1 certificate; `source_not_linked`, circuit name to
+  reason, when a circuit has no program text), or `{"emitted": false,
+  "reason"}`.
 
 ## Checks
 
@@ -1104,16 +1115,24 @@ integers, JSON and SHA-256 only.
 r = qassert.equiv(a, b, engine="exact", certificate="proof.json")  # written to the file
 r = qassert.assert_state(qc, "ghz", engine="exact", certificate=True)
 r.certificate                      # the certificate (a dict), also in r.to_dict()
-r.details["certificate"]           # {"emitted": True, "sha256": "...", "scope": "float"}
+r.details["certificate"]           # {"emitted": True, "sha256": "...", "scope": "float", "version": "1.1",
+                                   #  "evidence": "recompute", "source_text": ["circuit", "target"]}
+r = qassert.assert_state(qc, "ghz", engine="exact",
+                         certificate=qassert.certificate.Request(link_source=False))  # a 1.0 file, no program text
 ```
 
 ```
 qassert equiv a.qasm b.qasm --certificate proof.json     # exit 4 if nothing could be certified
 qassert state c.qasm -t '{"00": 0.5, "11": 0.5}' --certificate proof.json
+qassert state c.qasm -t ghz --certificate proof.json --no-certificate-source   # 1.0, for a 1.0 checker
 ```
 
-- The exact engine writes certificates of format version 1.0 for its `proven`
-  results. When a certificate is asked for and the check ends with pass or
+- The exact engine writes a certificate for its `proven` results. By default
+  it carries the program text of each circuit (next list, *the source
+  program*), which makes it a format version 1.1 file; with
+  `--no-certificate-source` / `Request(link_source=False)` (MCP:
+  `certificate_source: false`) it is a version 1.0 file, which a 1.0 checker
+  also accepts. When a certificate is asked for and the check ends with pass or
   fail without one (another engine ran, the angles are not multiples of
   `pi/2^k`, the circuit is too wide), qassert looks for a **version 1.1**
   proof of the same verdict (next list). If there is none either,
@@ -1159,9 +1178,16 @@ qassert state c.qasm -t '{"00": 0.5, "11": 0.5}' --certificate proof.json
   certificate then proves the claim about that program, which you can read or
   load elsewhere, and `context.sources` says which case it is. Circuits with
   gates the profile cannot express (`iswap`, a global phase, open controls)
-  get no program text. Certificates of the exact engine get the text with
-  `--certificate-source` / `Request(link_source=True)`; that makes them 1.1
-  files, which a 1.0 checker reports as `unsupported`.
+  get no program text. Certificates of the exact engine get the text by
+  default, which makes them 1.1 files (a 1.0 checker reports them as
+  `unsupported`); `--no-certificate-source` / `Request(link_source=False)` /
+  MCP `certificate_source: false` turns that off. `--certificate-source` is
+  still accepted and does nothing (it was the opt-in before 0.3.0). When no
+  circuit has a program in the profile, or the text would take the
+  certificate beyond the limits, the 1.0 certificate is written as before,
+  without an error: `details.certificate.source_not_linked` (and the
+  certificate's `context.sources`) says, per circuit, why it has no text, and
+  `details.certificate.source_text` lists the circuits that have one.
 - **Not covered by 1.1:** an inconclusive check (the proof procedures are not
   engines: they certify a verdict, they do not produce one), exact
   equivalence of wide Clifford+T circuits outside the two wide families (ZX
@@ -1190,7 +1216,8 @@ qassert state c.qasm -t '{"00": 0.5, "11": 0.5}' --certificate proof.json
   qassert.certificate.source_info(text, "openqasm2")})` to do the same.
 - qassert does not check its own certificates; that would prove nothing.
   Examples as qassert writes them: [docs/examples/emitted/](docs/examples/emitted/)
-  (1.0) and [docs/examples/v1.1/emitted/](docs/examples/v1.1/emitted/) (1.1).
+  (1.0, written with `--no-certificate-source`, and the fallback when no
+  program text exists) and [docs/examples/v1.1/emitted/](docs/examples/v1.1/emitted/) (1.1).
 
 **Cross-check.** `engine="cross-check"` runs the two strongest *independent*
 engines (different implementations) that support the input and compares their

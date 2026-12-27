@@ -1,0 +1,89 @@
+{
+  "qucert_version": "1.0",
+  "generator": {
+    "name": "qassert",
+    "version": "0.2.0"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "z", "q": [0]},
+        {"g": "gphase", "q": [], "a": [[1, 1, "3ff921fb54442d18"]]}
+      ],
+      "sha256": "04e32ce0705f0784bc3fb4a1edc301211a6200564033d5dadf3051663487fa6b",
+      "source": {
+        "format": "openqasm3",
+        "sha256": "beba5be030cd32bc98f2ed5fdac89385cd64f57966533a856a72e62bc6746b7d",
+        "size": 72,
+        "name": "gphase_z.qasm"
+      }
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "s", "q": [0]},
+        {"g": "s", "q": [0]},
+        {"g": "gphase", "q": [], "a": [[1, 1, "3ff921fb54442d18"]]}
+      ],
+      "sha256": "c1c0dfddb34fd63921c5be2224e6f32b7c62fbb8e4d0745ff88dfd3cce6ce58c",
+      "source": {
+        "format": "openqasm3",
+        "sha256": "966fa4f69160bb72a08295a24909a5f02445c60b05a58db472b3235cdb0a125b",
+        "size": 80,
+        "name": "gphase_ss.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": false
+  },
+  "evidence": {
+    "type": "phase",
+    "power": 0
+  },
+  "context": {
+    "tool": "equiv",
+    "arguments": {
+      "up_to_global_phase": false,
+      "compare": "unitary"
+    },
+    "atol": {
+      "float64": "3e45798ee2308c3a",
+      "repr": "1e-08"
+    },
+    "lowering": {
+      "num_qubits_compared": 1,
+      "layout_applied": {
+        "a": false,
+        "b": false
+      },
+      "wire_to_original_qubit": [0]
+    },
+    "not_checked": "The gate lists are what qassert's exact engine simulated. How they were obtained from the user's circuit (gate definitions expanded, final measurements stripped, layouts undone, idle qubits dropped, as recorded here) is not checked by a certificate checker.",
+    "engine": {
+      "name": "exact",
+      "implementation": "qassert-exact",
+      "version": "0.2.0"
+    },
+    "summary": "The circuits are equivalent.",
+    "finding_codes": [],
+    "sources": {
+      "a": "no program text: the gate list has no program in the profile qasm2-flat (a 'gphase' gate with these controls has no statement in the profile)",
+      "b": "no program text: the gate list has no program in the profile qasm2-flat (a 'gphase' gate with these controls has no statement in the profile)"
+    }
+  },
+  "sha256": "11f3a3061da4804ba28ee7f563d2af860adfd291de0176c51099cad5884a1c17"
+}

@@ -13,8 +13,8 @@ Certificates for [part II of the specification](../../certificates.md#part-ii-ve
   text: the bytes of the source file where a file was given, a program written
   by qassert for a named target state. `bell-linked-exact-state-pass.json`,
   `idle-linked-exact-equiv-pass.json` and `cu-linked-exact-equiv-pass.json` are
-  certificates of the exact engine (1.0 evidence) with the program text added
-  on request, which makes them 1.1 files.
+  certificates of the exact engine (1.0 evidence) with the program text, which
+  qassert adds by default (since 0.3.0) and which makes them 1.1 files.
 
 A 1.0 checker answers `unsupported` (`unknown_member`: `requires`) for every
 file here. All files fit `schemas/qucert-v1.1.schema.json`.

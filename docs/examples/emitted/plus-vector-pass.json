@@ -67,7 +67,10 @@
       "version": "0.2.0"
     },
     "summary": "The circuit's state matches the target (fidelity 1).",
-    "finding_codes": []
+    "finding_codes": [],
+    "sources": {
+      "circuit": "no program text: not asked for (link_source=False, --no-certificate-source)"
+    }
   },
-  "sha256": "861224b6497220f8b6879e979095ec85215b0798ba1632dab3d9417ba019706d"
+  "sha256": "67177cc8443a41471b35fe30e9712add61e006f4e5a750ec7500128cadedb959"
 }

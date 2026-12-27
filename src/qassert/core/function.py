@@ -1745,8 +1745,9 @@ def _attach_certificate(result: CheckResult, request: Any, circuit: Any, carrier
         from qassert.certificate import Request
 
         sources = {"a": request.sources["circuit"]} if "circuit" in request.sources else {}
+        inner = Request(path=request.path, sources=sources, link_source=request.link_source)
         other = equiv(circuit, reference, up_to_global_phase=bool(up_to_global_phase), atol=float(atol),
-                      method="operator", engine="exact", certificate=Request(path=request.path, sources=sources))
+                      method="operator", engine="exact", certificate=inner)
     except Exception as exc:  # noqa: BLE001 - the verdict stands without its certificate
         return no(f"internal error while building the certificate ({type(exc).__name__}: {exc})"[:500])
     theirs = other.details.get("certificate") if isinstance(other.details, dict) else None

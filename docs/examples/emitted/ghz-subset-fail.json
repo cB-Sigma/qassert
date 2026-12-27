@@ -71,7 +71,11 @@
       "version": "0.2.0"
     },
     "summary": "The circuit's state on qubits [0] does not match the target (fidelity 0.5); likely cause: The state matches the target after applying H on qubit 0 at the start of the circuit.",
-    "finding_codes": ["QA101", "QA106"]
+    "finding_codes": ["QA101", "QA106"],
+    "sources": {
+      "circuit": "no program text: not asked for (link_source=False, --no-certificate-source)",
+      "target": "no program text: not asked for (link_source=False, --no-certificate-source)"
+    }
   },
-  "sha256": "4d3e01746b945f2567d772b3d2aeb549cf5427dd4a92ceca5e79035fe9abbd29"
+  "sha256": "2496cbefda0323566117ab2f4550a0149db6596619a25cef918133d26bf0f991"
 }

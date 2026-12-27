@@ -687,15 +687,21 @@ def test_reasons_when_no_certificate_exists():
     assert "1.1" not in off.details["certificate"]["reason"]
 
 
-def test_exact_engine_certificates_stay_version_1_0_unless_the_text_is_asked_for():
+def test_exact_engine_certificates_carry_the_text_unless_opted_out():
     qc = QuantumCircuit(2)
     qc.h(0)
     qc.cx(0, 1)
-    plain = qassert.assert_state(qc, "bell", engine="exact", certificate=True)
+    plain = qassert.assert_state(qc, "bell", engine="exact", certificate=Request(link_source=False))
     assert plain.certificate["qucert_version"] == "1.0" and "requires" not in plain.certificate
     jsonschema.Draft202012Validator(SCHEMA_10).validate(plain.certificate)
     jsonschema.Draft202012Validator(SCHEMA).validate(plain.certificate)
+    assert plain.details["certificate"]["source_text"] == []
+    assert set(plain.details["certificate"]["source_not_linked"]) == {"circuit", "target"}
+    assert all("not asked for" in note for note in plain.certificate["context"]["sources"].values())
+    # the default (certificate=True) and an explicit request give the same certificate
+    default = qassert.assert_state(qc, "bell", engine="exact", certificate=True).certificate
     linked = qassert.assert_state(qc, "bell", engine="exact", certificate=Request(link_source=True))
+    assert default == linked.certificate and "source_not_linked" not in linked.details["certificate"]
     certificate = linked.certificate
     assert certificate["qucert_version"] == "1.1" and certificate["requires"] == ["source-text"]
     assert certificate["evidence"] == plain.certificate["evidence"] and certificate["claim"] == plain.certificate["claim"]
@@ -818,19 +824,30 @@ def test_cli_writes_a_1_1_certificate_with_the_users_program(tmp_path, capsys):
     assert certificate["circuits"]["b"]["source"]["sha256"] == hashlib.sha256(b.read_bytes()).hexdigest()
     assert "byte for byte" in certificate["context"]["sources"]["a"]
     assert decide(certificate) is True
-    # a circuit the exact engine takes still gets its 1.0 certificate; --certificate-source adds the text
+    # a circuit the exact engine takes gets its 1.0 evidence with the user's program (by default, and with the
+    # accepted no-op --certificate-source); --no-certificate-source keeps the 1.0 file
     t = tmp_path / "t.qasm"
     t.write_text('OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[1];\nt q[0];\nt q[0];\n')
     s = tmp_path / "s.qasm"
     s.write_text('OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[1];\ns q[0];\n')
-    assert main(["equiv", str(t), str(s), "--certificate", str(out)]) == 0
-    capsys.readouterr()
-    assert json.loads(out.read_text())["qucert_version"] == "1.0"
-    assert main(["equiv", str(t), str(s), "--certificate", str(out), "--certificate-source"]) == 0
-    capsys.readouterr()
-    linked = json.loads(out.read_text())
-    assert linked["qucert_version"] == "1.1" and linked["evidence"]["type"] == "phase"
-    assert linked["circuits"]["a"]["source"]["text"] == t.read_text()
+    for flags in ([], ["--certificate-source"]):
+        assert main(["equiv", str(t), str(s), "--certificate", str(out), *flags]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["details"]["certificate"]["source_text"] == ["a", "b"]
+        linked = json.loads(out.read_text())
+        assert linked["qucert_version"] == "1.1" and linked["evidence"]["type"] == "phase"
+        assert linked["circuits"]["a"]["source"]["text"] == t.read_text()
+        assert decide_linked(linked)
+    assert main(["equiv", str(t), str(s), "--certificate", str(out), "--no-certificate-source"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    plain = json.loads(out.read_text())
+    assert plain["qucert_version"] == "1.0" and "text" not in plain["circuits"]["a"]["source"]
+    assert plain["circuits"]["a"]["source"]["sha256"] == hashlib.sha256(t.read_bytes()).hexdigest()
+    assert set(report["details"]["certificate"]["source_not_linked"]) == {"a", "b"}
+    # one or the other
+    assert main(["equiv", str(t), str(s), "--certificate", str(out), "--certificate-source",
+                 "--no-certificate-source"]) != 0
+    assert "not allowed with argument" in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------- gates by class, the profile on tokens
@@ -1000,7 +1017,7 @@ def test_the_gate_list_of_cu_is_the_lowering_of_section_22_3():
     assert _cert11.lower(circuit, "circuit") == (n, gates)
     sources = {name: cert_module.source_info(text, "openqasm2") for name in ("a", "b")}
     linked = qassert.equiv(circuit, circuit.copy(), engine="exact",
-                           certificate=Request(link_source=True, sources=sources)).certificate
+                           certificate=Request(sources=sources)).certificate
     assert linked["evidence"]["type"] == "phase"
     for name in ("a", "b"):
         assert linked["circuits"][name]["gates"] == gates
@@ -1074,8 +1091,8 @@ def test_a_linked_exact_certificate_keeps_the_idle_wires():
     def run(text_a, text_b, **kw):
         a, b = (qasm2.loads(t, custom_instructions=qasm2.LEGACY_CUSTOM_INSTRUCTIONS) for t in (text_a, text_b))
         sources = {"a": cert_module.source_info(text_a, "openqasm2"), "b": cert_module.source_info(text_b, "openqasm2")}
-        plain = qassert.equiv(a, b, engine="exact", certificate=Request(sources=sources), **kw)
-        linked = qassert.equiv(a, b, engine="exact", certificate=Request(link_source=True, sources=sources), **kw)
+        plain = qassert.equiv(a, b, engine="exact", certificate=Request(link_source=False, sources=sources), **kw)
+        linked = qassert.equiv(a, b, engine="exact", certificate=Request(sources=sources), **kw)
         assert plain.verdict == linked.verdict
         return plain.certificate, linked.certificate
 
@@ -1137,3 +1154,141 @@ def test_a_linked_exact_certificate_keeps_the_idle_wires():
     plain, linked = run(ta, ta)
     assert _cert11.widen(plain) is None and linked["circuits"]["a"]["source"]["text"] == ta
     assert "idle_qubits_kept" not in linked["context"]["lowering"]
+
+
+# --------------------------------------------------------------------------- the source text by default
+
+
+GPHASE_Z = 'OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[1] q;\ngphase(pi/2);\nz q[0];\n'
+GPHASE_SS = 'OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[1] q;\ns q[0];\ns q[0];\ngphase(pi/2);\n'
+
+
+def _loaded(*texts):
+    from qassert.io import load_circuit_source
+
+    return [load_circuit_source(text) for text in texts]
+
+
+def test_the_source_text_is_linked_by_default():
+    a, b = HEADER + "qreg q[1];\nt q[0];\nt q[0];\n", HEADER + "qreg q[1];\ns q[0];\n"
+    (ca, sa), (cb, sb) = _loaded(a, b)
+    r = qassert.equiv(ca, cb, engine="exact", certificate=Request(sources={"a": sa, "b": sb}))
+    assert r.confidence == "proven" and r.certificate["qucert_version"] == "1.1"
+    assert r.certificate["requires"] == ["source-text"] and r.certificate["evidence"]["type"] == "phase"
+    assert r.certificate["circuits"]["a"]["source"]["text"] == a and r.certificate["circuits"]["b"]["source"]["text"] == b
+    info = r.details["certificate"]
+    assert info["version"] == "1.1" and info["source_text"] == ["a", "b"] and "source_not_linked" not in info
+    assert decide_linked(r.certificate)
+    # certificate=True is the same request
+    assert qassert.equiv(ca, cb, engine="exact", certificate=True).certificate["qucert_version"] == "1.1"
+
+
+def test_opting_out_keeps_the_1_0_certificate():
+    (ca, sa), (cb, sb) = _loaded(HEADER + "qreg q[1];\nt q[0];\nt q[0];\n", HEADER + "qreg q[1];\ns q[0];\n")
+    r = qassert.equiv(ca, cb, engine="exact", certificate=Request(sources={"a": sa, "b": sb}, link_source=False))
+    c = r.certificate
+    assert c["qucert_version"] == "1.0" and "requires" not in c and "text" not in c["circuits"]["a"]["source"]
+    jsonschema.Draft202012Validator(SCHEMA_10).validate(c)
+    assert cert_module.sha256({k: v for k, v in c.items() if k != "sha256"}) == c["sha256"]
+    assert r.details["certificate"]["source_text"] == []
+    assert all("not asked for" in why for why in r.details["certificate"]["source_not_linked"].values())
+    assert c["context"]["sources"] == r.details["certificate"]["source_not_linked"]
+    # a 1.1 evidence type carries the text all the same
+    rot = QuantumCircuit(1)
+    rot.rx(0.3, 0)
+    rot.rx(0.4, 0)
+    merged = QuantumCircuit(1)
+    merged.rx(0.7, 0)
+    wide = qassert.equiv(rot, merged, certificate=Request(link_source=False))
+    assert wide.certificate["evidence"]["type"] == "interval" and wide.details["certificate"]["source_text"] == ["a", "b"]
+
+
+def test_no_program_in_the_profile_falls_back_to_the_1_0_certificate():
+    (ca, sa), (cb, sb) = _loaded(GPHASE_Z, GPHASE_SS)
+    r = qassert.equiv(ca, cb, engine="exact", up_to_global_phase=False, certificate=Request(sources={"a": sa, "b": sb}))
+    assert r.verdict == "pass" and r.confidence == "proven"
+    c = r.certificate
+    assert c["qucert_version"] == "1.0" and "requires" not in c
+    jsonschema.Draft202012Validator(SCHEMA_10).validate(c)
+    assert cert_module.sha256({k: v for k, v in c.items() if k != "sha256"}) == c["sha256"]
+    # the binding by hash of the 1.0 certificate is kept
+    assert c["circuits"]["a"]["source"]["sha256"] == hashlib.sha256(GPHASE_Z.encode()).hexdigest()
+    info = r.details["certificate"]
+    assert info["emitted"] and "version" not in info and info["source_text"] == []
+    assert set(info["source_not_linked"]) == {"a", "b"} and c["context"]["sources"] == info["source_not_linked"]
+    assert all("qasm2-flat" in why and "gphase" in why for why in info["source_not_linked"].values())
+    # the same certificate as with the opt-out, apart from the context
+    plain = qassert.equiv(ca, cb, engine="exact", up_to_global_phase=False,
+                          certificate=Request(sources={"a": sa, "b": sb}, link_source=False)).certificate
+    def strip(x):
+        return {k: v for k, v in x.items() if k not in ("sha256", "context")}
+
+    assert strip(plain) == strip(c)
+
+
+def test_one_circuit_without_a_program_the_other_with_one():
+    (ca, sa), (cb, sb) = _loaded(GPHASE_Z, 'OPENQASM 3.0;\ninclude "stdgates.inc";\nqubit[1] q;\ns q[0];\ns q[0];\n')
+    r = qassert.equiv(ca, cb, engine="exact", certificate=Request(sources={"a": sa, "b": sb}))
+    assert r.verdict == "pass"
+    c = r.certificate
+    assert c["qucert_version"] == "1.1" and "text" not in c["circuits"]["a"]["source"]
+    assert "text" in c["circuits"]["b"]["source"]
+    info = r.details["certificate"]
+    assert info["source_text"] == ["b"] and list(info["source_not_linked"]) == ["a"]
+    assert "qasm2-flat" in c["context"]["sources"]["a"]
+    assert decide_linked(c)
+
+
+def test_beyond_the_limits_with_the_text_falls_back_to_the_1_0_certificate(monkeypatch):
+    real = cert_module.check_limits
+
+    def limits(certificate):
+        if "requires" in certificate:
+            raise cert_module.NoCertificate("the file would be too large (test)")
+        return real(certificate)
+
+    monkeypatch.setattr(cert_module, "check_limits", limits)
+    r = qassert.assert_state(QuantumCircuit(1), "zero", engine="exact", certificate=True)
+    assert r.certificate["qucert_version"] == "1.0"
+    assert all("beyond the limits" in why and "too large (test)" in why
+               for why in r.details["certificate"]["source_not_linked"].values())
+
+
+def test_an_internal_error_while_linking_keeps_the_1_0_certificate(monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_cert11, "link_sources", broken)
+    r = qassert.assert_state(QuantumCircuit(1), "zero", engine="exact", certificate=True)
+    assert r.verdict == "pass" and r.certificate["qucert_version"] == "1.0"
+    assert all("internal error" in why and "boom" in why for why in r.details["certificate"]["source_not_linked"].values())
+
+
+def test_mcp_links_by_default_and_opts_out():
+    pytest.importorskip("mcp")
+    from qassert import mcp_server as ms
+
+    bell = HEADER + "qreg q[2];\nh q[0];\ncx q[0],q[1];\n"
+    d = ms.assert_state(bell, "bell", certificate=True)
+    assert d["certificate"]["qucert_version"] == "1.1" and d["certificate"]["circuits"]["circuit"]["source"]["text"] == bell
+    assert d["details"]["certificate"]["source_text"] == ["circuit", "target"]
+    d = ms.assert_state(bell, "bell", certificate=True, certificate_source=False)
+    assert d["certificate"]["qucert_version"] == "1.0"
+    assert set(d["details"]["certificate"]["source_not_linked"]) == {"circuit", "target"}
+    d = ms.check_equivalence(GPHASE_Z, GPHASE_SS, certificate=True, up_to_global_phase=False)
+    assert d["certificate"]["qucert_version"] == "1.0"
+    assert all("qasm2-flat" in why for why in d["details"]["certificate"]["source_not_linked"].values())
+    d = ms.assert_state(bell, "bell", certificate=True, certificate_source="yes")
+    assert d["verdict"] == "error" and "certificate_source" in d["summary"]
+
+
+def test_function_certificates_follow_the_request():
+    from qassert.core.function import assert_function
+
+    qc = QuantumCircuit(3)
+    qc.ccx(0, 1, 2)
+    linked = assert_function(qc, "x == 3", inputs=[0, 1], outputs=[2], engine="exact", certificate=True)
+    assert linked.certificate["qucert_version"] == "1.1" and linked.details["certificate"]["source_text"] == ["a", "b"]
+    plain = assert_function(qc, "x == 3", inputs=[0, 1], outputs=[2], engine="exact",
+                            certificate=Request(link_source=False))
+    assert plain.certificate["qucert_version"] == "1.0"

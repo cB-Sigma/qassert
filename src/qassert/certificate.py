@@ -353,10 +353,14 @@ class Request:
 
     path: str | None = None
     sources: dict[str, dict[str, Any]] = field(default_factory=dict)
-    #: Put the program text of each circuit into a certificate of the exact engine as well (which makes it
-    #: a version 1.1 certificate; a 1.0 checker answers ``unsupported``). Certificates with a 1.1 evidence
-    #: type always carry the text when there is one.
-    link_source: bool = False
+    #: Put the program text of each circuit into a certificate of the exact engine as well, when there is
+    #: one (default). That makes it a version 1.1 certificate (a 1.0 checker answers ``unsupported``). When
+    #: no circuit has a program in the profile ``qasm2-flat``, or the text would put the certificate beyond
+    #: the limits, the 1.0 certificate is emitted as before and ``context.sources`` (and
+    #: ``details.certificate.source_not_linked``) says why. ``False``: never add the text to a certificate
+    #: of the exact engine (a 1.0 file). Certificates with a 1.1 evidence type always carry the text when
+    #: there is one.
+    link_source: bool = True
     #: Try the evidence types of version 1.1 when the exact engine has not produced a certificate.
     version_1_1: bool = True
     #: Set by a front end that chose ``engine="exact"`` only because a certificate was asked for: when
@@ -965,16 +969,27 @@ def finish(result: Any, collector: Collector | None, fallback: Any = None) -> An
         else:
             reason = "the proven result was not produced by an exact decision that certificates cover"
     if certificate is not None and request.link_source:
-        try:
-            from qassert.core import _cert11
+        from qassert.core import _cert11
 
+        try:
             wide = None
             if fallback is not None and request.version_1_1:
                 verdict = result.verdict
                 wide = lambda: fallback(verdict)  # noqa: E731 - the circuits as given, with a 1.1 evidence type
-            certificate = _cert11.link_sources(certificate, request.sources, wide)
-        except Exception:  # noqa: BLE001 - the certificate stands without the text
-            pass
+            linked = _cert11.link_sources(certificate, request.sources, wide)
+        except Exception as exc:  # noqa: BLE001 - the certificate stands without the text
+            linked = _cert11.not_linked(certificate, {
+                name: f"no program text: internal error while adding it ({type(exc).__name__}: {exc})"
+                for name in certificate["circuits"]})
+        # never weaker: the linked certificate is the same claim, and states the verdict that was proven
+        if isinstance(linked, dict) and linked.get("claim", {}).get("verdict") == result.verdict:
+            certificate = linked
+    elif certificate is not None:
+        from qassert.core import _cert11
+
+        certificate = _cert11.not_linked(certificate, {
+            name: "no program text: not asked for (link_source=False, --no-certificate-source)"
+            for name in certificate["circuits"]})
     elif certificate is None and fallback is not None and request.version_1_1 and result.verdict in ("pass", "fail"):
         from qassert.core import _cert11
 
@@ -991,16 +1006,22 @@ def finish(result: Any, collector: Collector | None, fallback: Any = None) -> An
         result.certificate = certificate
         version = certificate["qucert_version"]
         info = {"emitted": True, "sha256": certificate["sha256"], "scope": certificate["claim"]["scope"]}
+        with_text = sorted(
+            name for name, circuit in certificate["circuits"].items() if "text" in circuit.get("source", {}))
+        notes = (certificate.get("context") or {}).get("sources") or {}
+        without = {name: str(notes.get(name, "no program text")) for name in sorted(certificate["circuits"])
+                   if name not in with_text}
         if version != QUCERT_VERSION:
             info["version"] = version
             info["evidence"] = certificate["evidence"]["type"]
-            info["source_text"] = sorted(
-                name for name, circuit in certificate["circuits"].items() if "text" in circuit.get("source", {}))
-            if result.confidence != "proven":
-                info["note"] = (
-                    f"the certificate proves the verdict '{result.verdict}' by itself; the engine that reported it "
-                    f"has confidence '{result.confidence}'"
-                )
+        info["source_text"] = with_text
+        if without:
+            info["source_not_linked"] = without
+        if version != QUCERT_VERSION and result.confidence != "proven":
+            info["note"] = (
+                f"the certificate proves the verdict '{result.verdict}' by itself; the engine that reported it "
+                f"has confidence '{result.confidence}'"
+            )
         summary = {"sha256": certificate["sha256"], "scope": certificate["claim"]["scope"]}
         if request.path is not None:
             try:

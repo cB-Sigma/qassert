@@ -26,7 +26,9 @@ from qiskit.circuit.library import CUGate, GlobalPhaseGate, IGate, U1Gate, U2Gat
 import qassert
 from qassert import certificate as cert_mod
 from qassert.cli import EXIT_NO_CERTIFICATE, main
-from qassert.core import _cyclo, _exactsim, _sim
+from qassert.core import _cert11, _cyclo, _exactsim, _sim
+
+REAL_LINK_SOURCES = _cert11.link_sources
 
 jsonschema = pytest.importorskip("jsonschema")
 
@@ -45,6 +47,13 @@ def _version_1_0_only(monkeypatch):
 
     monkeypatch.setattr(_cert11, "equivalence", declined)
     monkeypatch.setattr(_cert11, "state", declined)
+    # the exact engine's certificates get their program text by default (a 1.1 file): kept 1.0 here
+    real_not_linked = _cert11.not_linked
+
+    def unlinked(certificate, sources=None, fallback=None):
+        return real_not_linked(certificate, {name: "switched off in this test" for name in certificate["circuits"]})
+
+    monkeypatch.setattr(_cert11, "link_sources", unlinked)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "schemas" / "qucert-v1.schema.json").read_text(encoding="utf-8"))
@@ -714,7 +723,8 @@ def test_certificate_survives_the_timeout_worker(tmp_path):
 
     path = tmp_path / "worker.json"
     r = _deadline.run_check("equiv", one_qubit(("rz", math.pi / 4)), one_qubit(("t",)), timeout=120,
-                            inline_max_qubits=0, engine="exact", certificate=cert_mod.Request(path=path))
+                            inline_max_qubits=0, engine="exact",
+                            certificate=cert_mod.Request(path=path, link_source=False))  # the worker is not patched
     assert r.verdict == "pass" and r.details.get("timeout_enforced", True)
     c = emitted(r)
     assert json.loads(path.read_text(encoding="utf-8")) == c
@@ -817,7 +827,8 @@ def test_cli_in_a_subprocess(tmp_path):
     out = tmp_path / "sub.json"
     env = {"PYTHONPATH": str(ROOT / "src"), "PATH": "/usr/bin:/bin"}
     proc = subprocess.run(
-        [sys.executable, "-m", "qassert.cli", "state", BELL_QASM, "-t", "bell", "--certificate", str(out)],
+        [sys.executable, "-m", "qassert.cli", "state", BELL_QASM, "-t", "bell", "--certificate", str(out),
+         "--no-certificate-source"],
         capture_output=True, text=True, env=env, timeout=300,
     )
     assert proc.returncode == 0, proc.stderr
@@ -832,15 +843,18 @@ def test_mcp_returns_the_certificate_inline():
     pytest.importorskip("mcp")
     from qassert import mcp_server as ms
 
-    d = ms.assert_state(BELL_QASM, "bell", certificate=True)
+    d = ms.assert_state(BELL_QASM, "bell", certificate=True, certificate_source=False)
     assert d["verdict"] == "pass" and d["confidence"] == "proven" and d["details"]["engine"]["name"] == "exact"
     c = structurally_valid(d["certificate"])
     assert c["circuits"]["circuit"]["source"]["sha256"] == hashlib.sha256(BELL_QASM.encode()).hexdigest()
-    assert d["details"]["certificate"] == {"emitted": True, "sha256": c["sha256"], "scope": "float"}
+    assert d["details"]["certificate"] == {
+        "emitted": True, "sha256": c["sha256"], "scope": "float", "source_text": [],
+        "source_not_linked": {name: "no program text: not asked for (link_source=False, --no-certificate-source)"
+                              for name in ("circuit", "target")}}
     json.dumps(d)
     a = 'OPENQASM 2.0; include "qelib1.inc"; qreg q[1]; rz(pi/4) q[0];'
     b = 'OPENQASM 2.0; include "qelib1.inc"; qreg q[1]; t q[0];'
-    d = ms.check_equivalence(a, b, certificate=True)
+    d = ms.check_equivalence(a, b, certificate=True, certificate_source=False)
     c = structurally_valid(d["certificate"])
     assert c["evidence"] == {"type": "phase", "power": 1} and set(c["circuits"]["b"]["source"]) == {"format", "sha256", "size"}
     # an engine that does not prove: no certificate, and the reason
@@ -873,15 +887,17 @@ def test_every_example_fits_the_schema(path):
     jsonschema.Draft202012Validator(SCHEMA).validate(json.loads(path.read_text(encoding="utf-8")))
 
 
-def test_emitted_examples_regenerate_byte_for_byte(tmp_path):
+def test_emitted_examples_regenerate_byte_for_byte(tmp_path, monkeypatch):
     import importlib.util
+
+    monkeypatch.setattr(_cert11, "link_sources", REAL_LINK_SOURCES)  # as qassert runs: the fallback example
 
     spec = importlib.util.spec_from_file_location("qucert_examples", EXAMPLES / "emitted" / "generate.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     written = module.generate(tmp_path)
     committed = sorted((EXAMPLES / "emitted").glob("*.json"))
-    assert sorted(p.name for p in written) == [p.name for p in committed] and len(committed) == 8
+    assert sorted(p.name for p in written) == [p.name for p in committed] and len(committed) == 9
     for path in committed:
         fresh = (tmp_path / path.name).read_bytes()
         assert fresh == path.read_bytes(), (

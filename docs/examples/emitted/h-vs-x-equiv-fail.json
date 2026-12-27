@@ -78,7 +78,11 @@
       "version": "0.2.0"
     },
     "summary": "The circuits are not equivalent (process fidelity 0.5).",
-    "finding_codes": ["QA201"]
+    "finding_codes": ["QA201"],
+    "sources": {
+      "a": "no program text: not asked for (link_source=False, --no-certificate-source)",
+      "b": "no program text: not asked for (link_source=False, --no-certificate-source)"
+    }
   },
-  "sha256": "498e8b166544009778c50bd2fd9f61e8b4e2a88bb45e8f7fae9de8052569bf13"
+  "sha256": "fd38f64a4b7be45e2492c2e5102e20e5ed258cb22f54712f27ad5d99aec775d1"
 }

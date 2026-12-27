@@ -1381,6 +1381,15 @@ table, so the gate list is derived, not trusted). Code:
   estimates, assembly. Entered from `certificate.finish(result, collector,
   fallback)` after a check that ended with pass or fail and no 1.0
   certificate; the result's verdict and confidence are never changed.
+- Source text by default (0.3.0): `finish` also passes every 1.0 certificate
+  of the exact engine to `_cert11.link_sources` unless `Request.link_source`
+  is False (CLI `--no-certificate-source`, MCP `certificate_source: false`).
+  The linked file has the same claim and evidence and is kept only if it
+  states the verdict that was proven and passes `check_limits`; otherwise,
+  and when no circuit has a program in the profile or linking raises, the 1.0
+  certificate is kept with `context.sources` saying why per circuit
+  (`_cert11.not_linked`), and `details.certificate.source_not_linked` repeats
+  it. Linking never turns a certificate into none.
 - ZX rewrite proofs are specified as a plan only (section 26), for 1.2.
 - Tests: `tests/test_certificates_v11.py` (procedures against numpy/Qiskit,
   emitted certificates re-decided from their JSON, the examples in

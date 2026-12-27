@@ -1001,7 +1001,9 @@ def test_certificate_for_xor_and_phase_oracles(tmp_path):
     import json
     from pathlib import Path
 
-    schema = json.loads((Path(__file__).resolve().parents[1] / "schemas" / "qucert-v1.schema.json").read_text())
+    # by default the certificate carries the program text of both circuits (a 1.1 file)
+    assert cert["qucert_version"] == "1.1" and info["source_text"] == ["a", "b"]
+    schema = json.loads((Path(__file__).resolve().parents[1] / "schemas" / "qucert-v1.1.schema.json").read_text())
     jsonschema.Draft202012Validator(schema).validate(cert)
     assert json.loads(path.read_text()) == cert
     r = fails(assert_function(good, "x == 2", inputs=[0, 1], outputs=[2], engine="exact", certificate=True), "QA501")

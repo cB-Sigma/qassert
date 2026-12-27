@@ -836,7 +836,9 @@ choice. Nothing here binds a checker.
   `result.certificate` (the JSON value), `details.certificate = {"emitted":
   true, "sha256", "scope"}` and `details.exact.certificate = {"sha256",
   "scope"}`, each with `"path"` when the certificate was also written to a
-  file. Any other result has no certificate and
+  file (and, since qassert 0.3.0, `"source_text"` and, when some circuit has
+  no program text, `"source_not_linked"`; section 24). Any other result has no
+  certificate and
   `details.certificate = {"emitted": false, "reason": "..."}`. The CLI exits
   with code 4 when `--certificate` was given, the verdict is pass or fail and
   no file was written.
@@ -2141,9 +2143,16 @@ charges them as they arise, and building the canonical forms costs
   `qassert.core._certsource.export` writes for the gate list (angles as the
   shortest decimal that parses back to the same double), else none.
   `context.sources` says which. A 1.0 certificate of the exact engine gets
-  the text only on request (`Request(link_source=True)`,
-  `--certificate-source`), because it becomes a 1.1 file that a 1.0 checker
-  does not accept.
+  the text as well, by default since qassert 0.3.0, which makes it a 1.1
+  file that a 1.0 checker does not accept; `Request(link_source=False)`,
+  `--no-certificate-source` (MCP `certificate_source: false`) keeps it a 1.0
+  file (`--certificate-source`, the opt-in before 0.3.0, is accepted and does
+  nothing). When no circuit has a program in the profile, or the text would
+  put the certificate beyond the limits of section 11, the 1.0 certificate
+  is emitted unchanged apart from `context.sources`, which says for each
+  circuit why it has no text; `details.certificate.source_text` and
+  `source_not_linked` say the same in the result. The linked certificate has
+  the claim and evidence of the 1.0 one, so it proves the same verdict.
 - **Gate lists follow 22.3.** So that a caller's text can be the source,
   qassert writes the gate list that 22.3 gives for the gates it recognises:
   in particular a `CUGate` is `u` with one control followed by the
