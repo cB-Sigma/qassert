@@ -1,4 +1,4 @@
-# Proof certificates (`qucert` format, versions 1.0 and 1.1)
+# Proof certificates (`qucert` format, versions 1.0, 1.1 and 1.2)
 
 A *certificate* is a JSON file that lets a small program re-verify a verdict
 that qassert reported, without running or trusting qassert, Qiskit or numpy. This document is the format and the verification
@@ -7,16 +7,19 @@ independent checkers written from it must accept exactly the same
 certificates.
 
 - qassert writes certificates (`--certificate PATH`, `certificate=`; sections
-  13 and 24 say what it emits).
+  13, 24 and 35 say what it emits).
 - [`qucert`](https://github.com/cB-Sigma/qucert), a separate package, checks
   them (`pip install qucert`, `qucert check proof.json`): pure Python,
   standard library only. Everything it needs is integer arithmetic, JSON and
   SHA-256.
-- Small hand-checked examples are in [`docs/examples/`](examples/) (1.0) and
-  [`docs/examples/v1.1/`](examples/v1.1/), JSON Schemas for the structure in
-  [`schemas/qucert-v1.schema.json`](../schemas/qucert-v1.schema.json) (1.0)
-  and [`schemas/qucert-v1.1.schema.json`](../schemas/qucert-v1.1.schema.json)
-  (1.0 and 1.1). Where a schema and this text differ, this text is right.
+- Small hand-checked examples are in [`docs/examples/`](examples/) (1.0),
+  [`docs/examples/v1.1/`](examples/v1.1/) and
+  [`docs/examples/v1.2/`](examples/v1.2/), JSON Schemas for the structure in
+  [`schemas/qucert-v1.schema.json`](../schemas/qucert-v1.schema.json) (1.0),
+  [`schemas/qucert-v1.1.schema.json`](../schemas/qucert-v1.1.schema.json)
+  (1.0 and 1.1) and
+  [`schemas/qucert-v1.2.schema.json`](../schemas/qucert-v1.2.schema.json)
+  (1.0 to 1.2). Where a schema and this text differ, this text is right.
 
 **Versions.** Part I (sections 1 to 15) is version 1.0: Clifford+T circuits
 with angles `pi*m/2^k`, re-simulated exactly, up to 14 qubits. Part II
@@ -25,7 +28,12 @@ Clifford circuits and CNOT+phase circuits of any width, and the text of the
 source program, from which a checker derives the gate list itself. A 1.0
 certificate is a valid 1.1 input and means what it meant; a 1.0 checker
 answers `unsupported`, never `valid` or `invalid`, for a file that uses
-anything of part II (16.1).
+anything of part II (16.1). Part III (sections 29 to 37) is version 1.2,
+which adds one evidence type: `zx-rewrite`, an exact equivalence up to a
+global phase proven by a sequence of rewrite steps of the ZX calculus that
+the checker replays, for circuits of any gates and any width. Files of
+versions 1.0 and 1.1 are valid 1.2 inputs and mean what they meant; a 1.0 or
+1.1 checker answers `unsupported` for a file that uses part III (29.1).
 
 The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
@@ -36,8 +44,10 @@ hostile input · 12 versions and extensions · 13 emitting from qassert ·
 14 examples · 15 rationale. Part II: 16 the 1.1 file · 17 results ·
 18 `interval` · 19 `symbolic` · 20 `stabilizer-tableau` ·
 21 `phase-polynomial` · 22 the source text · 23 limits and work ·
-24 emitting 1.1 · 25 examples · 26 planned: rewrite proofs · 27 rationale ·
-28 clarifications within 1.1.
+24 emitting 1.1 · 25 examples · 26 rewrite proofs (now part III) ·
+27 rationale · 28 clarifications within 1.1. Part III: 29 the 1.2 file ·
+30 diagrams · 31 the translation · 32 the rules · 33 evidence `zx-rewrite` ·
+34 limits and work · 35 emitting 1.2 · 36 examples · 37 rationale.
 
 # Part I: version 1.0
 
@@ -1019,7 +1029,7 @@ section 1). Version 1.1 adds:
 Contents of part II: 16 the 1.1 file · 17 results and three-valued tests ·
 18 `interval` · 19 `symbolic` · 20 `stabilizer-tableau` ·
 21 `phase-polynomial` · 22 the source text · 23 limits and work · 24 emitting
-from qassert · 25 examples · 26 planned: rewrite proofs · 27 rationale ·
+from qassert · 25 examples · 26 rewrite proofs (now part III) · 27 rationale ·
 28 clarifications.
 
 ## 16. The 1.1 file
@@ -2208,50 +2218,19 @@ qassert emits. Each reasoning below can be redone on paper.
 
 A 1.0 checker returns `unsupported` for every file in this directory.
 
-## 26. Planned for 1.2: rewrite proofs (informative)
+## 26. Rewrite proofs (now part III)
 
 What 1.1 does not cover is an exact equivalence of wide circuits that are
 neither Clifford nor of the form of section 21: a Clifford+T circuit on 50
-qubits against its optimised version. The route is a certificate that
-carries a *derivation*: a sequence of rewrite steps, each a sound equation
-that a checker verifies locally. It is reserved as evidence `zx-rewrite` and
-not part of 1.1. The design it will follow, and the reasons it is not here:
+qubits against its optimised version. This section used to hold the plan for
+a certificate that carries a *derivation*, a sequence of rewrite steps that a
+checker verifies one by one, reserved as evidence `zx-rewrite`. It is
+specified in part III (sections 29 to 37), as version 1.2, and is not part of
+1.1: a 1.1 checker answers `unsupported` for it (29.1).
 
-- **Object.** A ZX-diagram in graph-like form: an open graph whose vertices
-  are Z-spiders with a phase `(r, d)` as in 16.3 (so angles in radians are
-  phases like any other), whose edges are plain or Hadamard edges, with
-  `n` inputs and `n` outputs. The checker builds the diagram of
-  `U_b^dagger U_a` itself from the two gate lists by a fixed translation
-  (one table: `rz`, `p`, `rx = h rz h`, `cx`, `cz`, `h`; everything else is
-  first expanded by tables like those of sections 20.2 and 22.3), so no
-  diagram is trusted.
-- **Steps.** A small complete-enough set with local side conditions: spider
-  fusion, identity removal, Hadamard-edge cancellation (parallel pairs,
-  self-loops), colour change, local complementation on a spider of phase
-  `+-pi/2`, pivoting on an edge between spiders of phase `0` or `pi`, and
-  the phase-gadget rules (gadget fusion, pivot-gadget). Each step names the
-  vertices it acts on; the checker tests the side condition and applies the
-  rule, at a cost proportional to the degrees involved.
-- **End.** The derivation is accepted when the diagram is the identity: `n`
-  wires from input `q` to output `q`. Both sides are unitaries, so "equal up
-  to a non-zero scalar" is "equal up to a phase": scalars need not be
-  tracked for `up_to_global_phase: true`, and that is the claim it will
-  prove. A strict claim would need exact scalar tracking and is not planned.
-- **Why not in 1.1.** Each rule needs its exact precondition and effect
-  written down and tested against a second implementation, including the
-  normalisation of parallel edges and self-loops that every rule relies on;
-  that is a specification of the size of part II on its own. On the prover's
-  side, PyZX's simplifiers apply these rules but do not record a derivation;
-  qassert would wrap their match-and-rewrite pairs to log each application
-  (feasible: a rule instance is determined by the matched vertices) or run
-  its own logged simplifier of a few hundred lines. And graph-like
-  simplification is not complete for Clifford+T: it does not always reach
-  the identity for equivalent circuits, so the evidence type covers "many",
-  not "all", and its value should be measured on real optimiser output
-  before the format is fixed.
-- **Also reserved:** `decision-diagram` evidence, claims for measured
-  failures and for dynamic circuits, and source profiles for programs with
-  gate definitions and for OpenQASM 3.
+Still reserved, and in no version: `decision-diagram` evidence, claims for
+measured failures and for dynamic circuits, and source profiles for programs
+with gate definitions and for OpenQASM 3.
 
 ## 27. Rationale (1.1)
 
@@ -2343,3 +2322,1035 @@ Two changes on the generator's side accompany these (section 24): qassert's
 gate list for a `CUGate` always has the controlled `gphase`, and a
 certificate of the exact engine that is given a source text keeps the idle
 wires of the caller's register.
+
+# Part III: version 1.2
+
+Sections 29 to 37 are version 1.2. They add to parts I and II and change
+nothing in them: a file with `"qucert_version": "1.0"` or `"1.1"` is checked
+exactly as before, and a 1.2 checker returns for it what a 1.0 or 1.1 checker
+returns (29.1).
+
+What 1.1 does not cover is an exact equivalence of circuits that are wider
+than 8 qubits and neither Clifford circuits nor of the form of section 21: a
+Clifford+T circuit on 50 qubits against its optimised version, a circuit with
+Toffoli gates against its decomposition. Version 1.2 adds one evidence type
+for that:
+
+| | what | section |
+|---|---|---|
+| evidence `zx-rewrite` | an `equivalence`, verdict `pass`, up to a global phase: a *derivation*, a sequence of rewrite steps of the ZX calculus that the checker replays one by one. Any gate of the vocabulary (at most 6 qubits per controlled gate), any angles, up to 16384 wires | 30 to 34 |
+
+The certificate holds no diagram. The checker builds the ZX diagram of
+"circuit `a`, then the inverse of circuit `b`" itself, by a fixed translation
+(section 31), applies the steps (section 32), each of which it tests before it
+applies it, and accepts when what is left is `n` bare wires (section 33).
+Every step is an equation between linear maps up to a factor that is never
+zero, so the circuit "`a`, then the inverse of `b`" is a multiple of the
+identity. Nothing but integers and rationals is involved, and there are no
+approximate tests.
+
+A derivation is *found* by a search (section 35). The format says nothing
+about the search: a derivation that does not exist, or that a generator does
+not find, is no certificate, and no statement about the circuits.
+
+Contents of part III: 29 the 1.2 file · 30 diagrams · 31 the translation ·
+32 the rules · 33 evidence `zx-rewrite` · 34 limits and work · 35 emitting
+from qassert · 36 examples · 37 rationale.
+
+## 29. The 1.2 file
+
+### 29.1 Version and `requires`
+
+A file that uses anything of part III has `"qucert_version": "1.2"`, and its
+`requires` (16.1) has one more feature:
+
+| feature | the file has |
+|---|---|
+| `zx-rewrite` | evidence of type `zx-rewrite` (33) |
+
+The rules of 16.1 hold with this table added to the table of 16.1: in a file
+with minor version 2 or higher, `requires` MUST be exactly the set of the
+features of both tables that the file uses (`malformed` otherwise), sorted
+by byte order (`rational-angles`, `source-text`, `wide`, `zx-rewrite`). A
+generator SHOULD write the lowest version that has everything the file uses:
+1.2 only for a file with evidence `zx-rewrite`.
+
+**Which part applies.** As in 16.1, the minor version decides, and nothing
+else:
+
+- minor version 0: part I alone; minor version 1: parts I and II. For such a
+  file a 1.2 checker returns what 16.1 says. In particular, in a file with
+  minor version 1 the name `zx-rewrite` in `requires` is a name that is not
+  in the table of 16.1: `unsupported` (`feature`); and evidence of type
+  `zx-rewrite` (which then cannot have its feature) is `unsupported`
+  (`evidence_type`). Neither can be `valid` or `invalid`.
+- minor version 2 or higher: parts I, II and III. A minor version above 2 is
+  processed by the rules of 1.2; what such a file has that 1.2 does not
+  define is answered member by member, as `unsupported`.
+
+The order of checks of 16.1 is unchanged; in step 3 the names a 1.2 checker
+knows are the four above when the minor version is 2 or higher, and the three
+of 16.1 when it is 1.
+
+*Why a feature and not only an evidence type.* A 1.1 checker that meets the
+evidence type `zx-rewrite` answers `unsupported` (`evidence_type`) when it
+gets that far. It may not get that far: 16.4 makes a wide circuit with any
+evidence but two `malformed`, and a wide circuit is what this evidence type
+is for. With the feature in `requires`, a 1.1 checker answers `unsupported`
+(`feature`) in step 3 of 16.1, before it looks at a circuit.
+
+### 29.2 The evidence type
+
+The table of 16.2 has one more row:
+
+| `evidence.type` | claims | angles | gates | wires |
+|---|---|---|---|---|
+| `zx-rewrite` | `equivalence` with `verdict: "pass"`, `compare: "unitary"` and `up_to_global_phase: true` | all | all, a controlled gate on at most 6 qubits (31.3) | 16384 (limits of section 34) |
+
+Any other claim with this evidence is `malformed`: a `state` claim, a fail
+claim, `compare: "measured"`, `up_to_global_phase: false`. A circuit with
+`num_qubits > 64` (feature `wide`, 16.4) is allowed with evidence
+`zx-rewrite`, in addition to the two evidence types 16.4 names. The claim is
+that of section 8.2, with the same members and the same distance; the stricter
+rule of 16.2 has nothing to apply to (there is no target circuit).
+
+Sections 5, 6 and 9 apply as they do for 1.1 evidence: an angle `[m, k, f]`
+is verified by section 5 and contributes its shift to `delta`; an angle
+`{"rad": r}` has shift 0; `ring_order` is required and equals the value
+derived from the angles `[m, k]` and `[m, k, f]`, although nothing in part
+III uses a ring.
+
+## 30. Diagrams
+
+### 30.1 Vertices and edges
+
+A *diagram* on `n` wires consists of:
+
+- **Vertices**, each with a number (a non-negative integer). The numbers
+  `0 .. 2n-1` are the *boundary vertices*: `q` is the *input* of wire `q`
+  and `n + q` is its *output*, for `q = 0 .. n-1`. They are always there.
+  Every other vertex is a *spider*; its number is at least `2n`. (All
+  spiders are Z spiders; there are no X spiders and no H-boxes.)
+- A **phase** for every spider (30.2).
+- **Edges**. An edge joins two different vertices and has a *type*, `plain`
+  or `Hadamard`. Below a type is also written as a bit, 0 for plain and 1 for
+  Hadamard, so that types can be added modulo 2 (`XOR`).
+- The **counter** `next`: the number the next new vertex gets. It starts at
+  `2n`. A new vertex takes the number `next`, and `next` is increased by 1.
+  A number is never used again, also not after its vertex is removed.
+
+Every diagram satisfies:
+
+- (G1) there is at most one edge between two vertices;
+- (G2) an edge between two spiders is a Hadamard edge;
+- (G3) every boundary vertex has exactly one edge (to a spider, or to
+  another boundary vertex).
+
+The translation (31) produces such a diagram and every rule (32) keeps the
+three properties, so a checker never has to test them. A spider may have any
+number of edges, also none.
+
+For a vertex `v`: `N(v)` is the set of its *neighbours* (the vertices it has
+an edge to) and `deg(v) = |N(v)|` its *degree*. A spider is *interior* when
+all its neighbours are spiders. A *leaf* is a spider of degree 1 whose
+neighbour is a spider (the edge between them is then a Hadamard edge); that
+neighbour is its *hub*.
+
+`TOGGLE(a, b)`, for two different spiders: if there is an edge between `a`
+and `b`, remove it; otherwise add a Hadamard edge between them.
+
+### 30.2 Phases
+
+A *phase* is a pair `(r, d)` of rational numbers with `0 <= d < 2`. It stands
+for the angle `r + pi*d`, taken modulo `2 pi`. In every phase that occurs,
+`r` and `d` are dyadic rationals (their denominators are powers of two).
+
+- Sum: `(r, d) + (r', d') = (r + r', (d + d') mod 2)`.
+- Negation: `-(r, d) = (-r, (-d) mod 2)`, that is `(-r, 0)` for `d = 0` and
+  `(-r, 2 - d)` otherwise.
+- `0` is `(0, 0)` and `pi` is `(0, 1)`; `pi/2` is `(0, 1/2)` and `3 pi/2`
+  (which is `-pi/2`) is `(0, 3/2)`.
+
+`r` is never reduced; `d` is reduced modulo 2 after every operation. The
+tests of section 32 are tests on the pair:
+
+| "the phase is ..." | means |
+|---|---|
+| `0` | `r = 0` and `d = 0` |
+| `pi` | `r = 0` and `d = 1` |
+| `0` or `pi` | `r = 0` and `d` is `0` or `1` |
+| `pi/2` or `3 pi/2` | `r = 0` and `d` is `1/2` or `3/2` |
+
+These tests are exact: `r + pi*d` is a multiple of `2 pi` exactly when
+`r = 0` and `d` is an even integer, because pi is irrational and `r`, `d` are
+rational. So a spider whose phase is `(0.25, 7/4)`, say, never passes a test
+of this table, however close `0.25 + 7 pi/4` is to a multiple of `pi/2`.
+
+An *angle value* is the pair `(r, d)` of 16.3 for an angle of a gate,
+**not reduced**: `(r, 0)` for `{"rad": r}` (with or without `f`), and
+`(0, m / 2^k)` for `[m, k]` and `[m, k, f]`. Section 31 multiplies angle
+values by fractions such as `-1/2`, componentwise and exactly, before they
+become phases: `rz` by `2 pi` under a control contributes `-pi` to the
+control, which reducing `2 pi` to 0 first would lose. An angle value `(r, d)`
+*as a phase* is `(r, d mod 2)`.
+
+### 30.3 The map of a diagram
+
+A diagram `D` on `n` wires denotes a linear map `[D]` on `n` qubits. Give
+every spider `v` a bit `s_v`, the input of wire `q` the bit `x_q` and the
+output of wire `q` the bit `y_q`, and write `b_v` for the bit of vertex `v`.
+Then the matrix entry of `[D]` from the basis state `x` to the basis state
+`y` (in the convention of section 4: bit `q` of `x` is `x_q`) is
+
+    [D](y, x) = sum over all s of  prod_spiders e^(i phase(v) s_v)  *  prod_edges w(e)
+
+    w(e) = (-1)^(b_u b_v) / sqrt(2)    for a Hadamard edge between u and v
+    w(e) = 1 if b_u = b_v, else 0      for a plain edge between u and v
+
+(the sum is over the bits of the spiders; an empty product is 1). This is the
+usual meaning of a ZX diagram: a spider with phase `alpha` and `k` edges is
+`|0..0> + e^(i alpha) |1..1>` on `k` legs, a Hadamard edge is the matrix
+`[[1, 1], [1, -1]] / sqrt(2)`, a plain edge is a wire.
+
+Two diagrams are *equal up to a factor* when `[D] = c [D']` for a complex
+number `c != 0`. A checker never computes `[D]` or a factor; the definition
+is what the rules of section 32 are sound for.
+
+### 30.4 The identity diagram
+
+A diagram on `n` wires is the *identity diagram* when it has no spider and,
+for every `q`, a plain edge between the input `q` and the output `n + q`. Its
+map is the identity matrix. (By (G3) it then has no other edge. For `n = 0`
+it is the diagram without vertices.)
+
+## 31. The translation
+
+The translation turns a gate list on `n` wires into a diagram. It is a fixed
+procedure: it reads the gates in order, expands each gate into *primitives*
+by the table of 31.3, and each primitive changes the diagram. Two checkers
+arrive at the same diagram, with the same vertex numbers.
+
+### 31.1 State and primitives
+
+The state of the translation is the diagram under construction, and for
+every wire `q`:
+
+- `end[q]`: the vertex the wire has reached, initially the input `q`;
+- `had[q]`: a bit, 1 when a Hadamard gate is pending on the wire,
+  initially 0.
+
+The diagram starts with the `2n` boundary vertices, no spider, no edge, and
+`next = 2n`.
+
+`SPIDER(q)` returns the spider that diagonal operations on wire `q` act on,
+and makes one if the wire has none at this point:
+
+    SPIDER(q):
+        if end[q] is a spider and had[q] = 0:
+            return end[q]
+        v = a new vertex (number next; next = next + 1), with phase 0
+        add an edge between end[q] and v, of type had[q]
+        end[q] = v;  had[q] = 0
+        return v
+
+(The new edge is plain only when `end[q]` is a boundary vertex: if `end[q]`
+is a spider, `had[q]` is 1 here.)
+
+The primitives, with `alpha` an angle value (30.2):
+
+| primitive | effect |
+|---|---|
+| `H(q)` | `had[q] = 1 - had[q]` |
+| `Z(alpha, q)` | `v = SPIDER(q)`; `phase(v) = phase(v) + alpha` (`alpha` as a phase) |
+| `CZ(p, q)` | `u = SPIDER(p)`; then `v = SPIDER(q)`; then `TOGGLE(u, v)` |
+| `SWAP(p, q)` | exchange `end[p]` with `end[q]`, and `had[p]` with `had[q]` |
+| `GADGET(beta, T)` | below |
+
+`GADGET(beta, T)`, for an angle value `beta` and a set `T` of one or more
+wires:
+
+    GADGET(beta, T):
+        if T has one wire q:
+            Z(beta, q)
+        else:
+            for q in T, in ascending order:  w_q = SPIDER(q)
+            h = a new vertex, with phase 0
+            g = a new vertex, with phase beta (as a phase)
+            add a Hadamard edge between h and g
+            for q in T:  add a Hadamard edge between h and w_q
+
+(`h` is made after all `w_q` and before `g`, so its number is smaller than
+that of `g` by one.) The pair `h`, `g` is a *phase gadget*: `g` is a leaf and
+`h` its hub.
+
+Two abbreviations: `CX(c, t)` is `H(t)`, `CZ(c, t)`, `H(t)`; and
+`PHASE(alpha; Q)` is the *phase product* of 31.2.
+
+When all gates are translated, the diagram is completed:
+
+    for q = 0 .. n-1:  add an edge between end[q] and the output n + q, of type had[q]
+
+(If `end[q]` is still an input `p`, this is an edge between two boundary
+vertices: wire `q` is then input `p` with or without a Hadamard gate, and
+nothing else.)
+
+### 31.2 Phase products
+
+`PHASE(alpha; Q)`, for an angle value `alpha` and a set `Q` of `m >= 1`
+wires, is the diagonal operation that multiplies by `e^(i alpha)` the basis
+states in which every wire of `Q` is 1. With `Q = {q_1 < q_2 < ... < q_m}`:
+
+    PHASE(alpha; Q):
+        if m > 6:  the gate is outside the gate set  (invalid, gate_set)
+        for j = 1, 2, ..., 2^m - 1, in this order:
+            T = the set of the q_i for which bit i-1 of j is 1
+            beta = alpha / 2^(m-1) if |T| is odd,  -alpha / 2^(m-1) if |T| is even
+            GADGET(beta, T)
+
+(`j = 1` is `T = {q_1}`, `j = 2` is `{q_2}`, `j = 3` is `{q_1, q_2}`, and so
+on.) The division is that of an angle value: both components, exactly. This
+is the expansion of section 21.1 of a product of bits into parities: the
+product of the bits of `Q` is `2^(1-m)` times the sum over the non-empty
+subsets `T` of `(-1)^(|T|+1)` times the parity of `T`.
+
+### 31.3 Gates
+
+A gate of the gate list (section 4) with controls `c = [[c_1, v_1], ...]` is
+translated as follows. Let `K` be the set of its control qubits and `t`,
+`q0`, `q1` its targets (`q = [t]` or `q = [q0, q1]`).
+
+1. For every control with value 0, in ascending order of the qubit:
+   `H(c_i)`, `Z(pi, c_i)`, `H(c_i)` (an `x` on the control). Here and below
+   the angle value of `pi` is `(0, 1)`, of `pi/2` `(0, 1/2)`, and so on.
+2. The row of the table below for the gate, with `K`.
+3. Step 1 again, in the same order.
+
+A row is a list of operations in the order they are applied. An operation is
+a primitive, a phase product, or *another gate* "with controls `K'`": that
+gate's row is then applied in its place, with `K'` as its set of controls
+(all of value 1; steps 1 and 3 are not repeated). "The same controls" means
+`K`. Angles are angle values; `-theta`, `theta/2` are taken componentwise.
+
+| gate | without controls (`K` empty) | with controls |
+|---|---|---|
+| `z`, `s`, `sdg`, `t`, `tdg`, `p(l)` | `Z(alpha, t)` | `z` with exactly one control `c`: `CZ(c, t)`. Every other case: `PHASE(alpha; K + {t})` |
+| `rz(theta)` | `Z(theta, t)` | `PHASE(theta; K + {t})`, then `PHASE(-theta/2; K)` |
+| `rzz(theta)` | `GADGET(theta, {q0, q1})` | `CX(q0, q1)`, `PHASE(theta; K + {q1})`, `CX(q0, q1)`, `PHASE(-theta/2; K)` |
+| `gphase(gamma)` | nothing | `PHASE(gamma; K)` |
+| `h` | `H(t)` | `ry(-pi/4)` on `t` without controls, `z` on `t` with the same controls, `ry(pi/4)` on `t` without controls |
+| `x` | `H(t)`, `z` on `t` with the same controls, `H(t)` | the same |
+| `sx` | `H(t)`, `s` on `t` with the same controls, `H(t)` | the same |
+| `sxdg` | `H(t)`, `sdg` on `t` with the same controls, `H(t)` | the same |
+| `rx(theta)` | `H(t)`, `rz(theta)` on `t` with the same controls, `H(t)` | the same |
+| `y` | `Z(-pi/2, t)`, `x` on `t` with the same controls, `Z(pi/2, t)` | the same |
+| `ry(theta)` | `Z(-pi/2, t)`, `rx(theta)` on `t` with the same controls, `Z(pi/2, t)` | the same |
+| `r(theta, phi)` | `Z(-phi, t)`, `rx(theta)` on `t` with the same controls, `Z(phi, t)` | the same |
+| `u(theta, phi, lambda)` | `p(lambda)`, `ry(theta)`, `p(phi)` on `t`, each with the same controls | the same |
+| `swap` | `SWAP(q0, q1)` | `CX(q1, q0)`, `x` on `q1` with controls `K + {q0}`, `CX(q1, q0)` |
+| `iswap` | `swap` on `q0, q1`, `s` on `q0`, `s` on `q1`, each with the same controls; then `z` on `q1` with controls `K + {q0}` | the same |
+
+with `alpha = pi`, `pi/2`, `-pi/2`, `pi/4`, `-pi/4`, `l` for `z`, `s`,
+`sdg`, `t`, `tdg`, `p(l)`. `K + {t}` is the set `K` with `t` added; a
+`PHASE` sorts its set itself (31.2), so the target has no special place in
+it.
+
+Written out, for reference (these follow from the table; `K` empty):
+`x` is `H Z(pi) H`; `y` is `Z(-pi/2) H Z(pi) H Z(pi/2)`; `sx` is
+`H Z(pi/2) H`; `rx(theta)` is `H Z(theta) H`; `ry(theta)` is
+`Z(-pi/2) H Z(theta) H Z(pi/2)`; `u(theta, phi, lambda)` is `Z(lambda)`,
+`Z(-pi/2)`, `H`, `Z(theta)`, `H`, `Z(pi/2)`, `Z(phi)`; `iswap` is
+`SWAP(q0, q1)`, `Z(pi/2, q0)`, `Z(pi/2, q1)`, `CZ(q0, q1)`; `x` with one
+control `c` is `H(t)`, `CZ(c, t)`, `H(t)`. And with controls: `x` with
+controls `c1, c2` (a Toffoli gate) is `H(t)`, `PHASE(pi; {c1, c2, t})`,
+`H(t)`, that is seven `GADGET`s between two `H`: `pi/4` on each of the three
+wires (three `Z`), `-pi/4` on each of the three pairs, `pi/4` on the triple.
+
+The largest set of a phase product that a gate leads to has `|K| + 1` wires,
+except `|K| + 2` for `swap` and `iswap` and `|K|` for `gphase`. A gate for
+which that is more than 6 is outside the gate set: `invalid` (`gate_set`).
+Every gate without controls, and every gate with at most 4 controls, is in
+the gate set.
+
+*Why the rows are right.* Up to a factor of modulus 1 for the rows without
+controls, and exactly for the rows with controls (where a factor would be a
+relative phase): `X = H Z H`; `SX = H S H`; `Y = S X S^-1`;
+`rx(theta) = H rz(theta) H`; `ry(theta) = S rx(theta) S^-1`;
+`r(theta, phi) = P(phi) rx(theta) P(-phi)`;
+`u(theta, phi, lambda) = P(phi) ry(theta) P(lambda)`;
+`H = ry(pi/4) Z ry(-pi/4)`; `rz(theta) = e^(-i theta/2) P(theta)`, so under
+controls it is the controlled `P(theta)` and the phase `-theta/2` on the
+controls; `rzz(theta)` is `e^(-i theta/2)` times the phase `theta` on the
+parity of its two qubits, and `CX(q0, q1)` puts that parity on `q1`; a
+controlled `swap` is `CX(q1, q0)`, a Toffoli gate on `q1`, `CX(q1, q0)`;
+`iswap` is `swap`, `S` on both qubits and `CZ` (section 20.2). Conjugating a
+gate by gates that are not controlled gives the controlled gate when the
+inner gate is controlled, which is why only the innermost gate of a row
+carries the controls.
+
+### 31.4 What the translation produces
+
+*Claim.* For a gate list `C` on `n` wires with unitary `U_C`, the diagram
+`D(C)` of this section satisfies `[D(C)] = c U_C` with `c != 0`.
+
+*Why.* By the remark of 31.3 the primitives of the gates, in order, multiply
+to `U_C` up to a factor of modulus 1, where `H(q)` is the Hadamard gate,
+`Z(alpha, q)` is `diag(1, e^(i alpha))` on `q`, `CZ` the controlled `Z`,
+`SWAP` the exchange of two wires and `GADGET(beta, T)` the diagonal gate
+that multiplies by `e^(i beta)` the basis states with an odd number of ones
+on `T`. In the diagram, the gates on a wire between two Hadamard gates are
+all diagonal, and a product of diagonal gates on a wire is one spider with a
+leg for each of them (spider fusion): `Z` adds to its phase;
+`CZ = sqrt(2) *` (a Hadamard edge between the spiders of its two wires), and
+two of them between the same spiders cancel, which `TOGGLE` does (the
+factor is 1/2); `GADGET(beta, T)` is, up to the factor
+`2^((1 - |T|)/2)`, the hub with its leaf: summing the bits `s_h`, `s_g` of
+30.3 gives `2^((1 - |T|)/2) e^(i beta p)` with `p` the parity of the bits of
+the `w_q`. A Hadamard gate ends the spider of its wire; two of them in a row
+cancel, which the bit `had[q]` does. All factors are non-zero.
+
+## 32. The rules
+
+A *step* names a rule and the vertices it acts on. Each rule has a
+*condition*, which the checker tests on the diagram as it is before the
+step, and an *effect*. A step whose condition does not hold is `invalid`
+(`rewrite_step`); this includes a step that names a number that is not a
+vertex of the diagram at that point, or a boundary vertex where the rule
+asks for a spider. "Remove a spider" removes the spider and all its edges.
+
+There are seven rules. For each, `[D] = c [D']` holds for the diagram `D`
+before the step and `D'` after it, with the factor `c` given, which is never
+zero (32.8). The *work* of a step is what section 34 charges for it;
+degrees and sets in it are those of the diagram before the step.
+
+### 32.1 `id`: removing an identity
+
+    ["id", v]
+
+*Condition:* `v` is a spider, its phase is 0 and `deg(v) = 2`.
+
+*Effect:* let `a` and `b` be the two neighbours of `v`, and `s`, `t` the
+types of the edges from `v` to `a` and to `b`. Remove `v`. Then:
+
+- both `a` and `b` are spiders (then `s = t = 1`): let `a` be the one with
+  the smaller number. `FUSE(a, b)`.
+- exactly one of them is a boundary vertex, say `a`: add an edge between `a`
+  and `b` of type `s XOR 1`.
+- both are boundary vertices: add an edge between `a` and `b` of type
+  `s XOR t`.
+
+`FUSE(a, b)`, for two different spiders, merges `b` into `a`:
+
+    FUSE(a, b):
+        phase(a) = phase(a) + phase(b)
+        if there is an edge between a and b:  remove it;  phase(a) = phase(a) + pi
+        for every other edge of b, to a vertex w, of type k:
+            remove it
+            if w is a boundary vertex:  add an edge between a and w of type k
+            else:  TOGGLE(a, w)
+        remove b
+
+(A boundary vertex `w` has no edge to `a` before, by (G3). The number `a`
+stays, the number `b` is gone.)
+
+*Work:* `1 + deg(a) + deg(b)` when both neighbours are spiders, else 1.
+
+*Factor:* `c = 1` with a boundary neighbour. With two spiders,
+`c = 2^(-p - e/2)`, where `p` is the number of common neighbours of `a` and
+`b` other than `v`, and `e` is 1 if `a` and `b` are joined by an edge, else 0.
+
+### 32.2 `lc`: local complementation
+
+    ["lc", u]
+
+*Condition:* `u` is an interior spider whose phase is `pi/2` or `3 pi/2`.
+
+*Effect:* for every unordered pair `{a, b}` of different neighbours of `u`:
+`TOGGLE(a, b)`. For every neighbour `a` of `u`:
+`phase(a) = phase(a) - phase(u)`. Remove `u`.
+
+*Work:* `1 + k + k (k - 1) / 2` with `k = deg(u)`.
+
+*Factor:* `c = e^(i e pi/4) * 2^((k-1)(k-2)/4 - m)`, with `e = 1` for the
+phase `pi/2` and `e = -1` for `3 pi/2`, and `m` the number of pairs of
+neighbours of `u` that were joined by an edge before the step.
+
+### 32.3 `pivot`
+
+    ["pivot", u, v]
+
+*Condition:* `u` and `v` are interior spiders joined by an edge, and the
+phase of each is 0 or `pi`.
+
+*Effect:* let `A = N(u) - N(v) - {v}`, `B = N(v) - N(u) - {u}` and
+`C = N(u) & N(v)` (the neighbours of `u` only, of `v` only, of both), as
+they are before the step.
+`TOGGLE(x, y)` for every `x` in `A` and `y` in `B`, every `x` in `A` and `y`
+in `C`, and every `x` in `B` and `y` in `C`. Then, with the phases `pu` of
+`u` and `pv` of `v`: `phase(x) = phase(x) + pv` for `x` in `A`;
+`phase(x) = phase(x) + pu` for `x` in `B`;
+`phase(x) = phase(x) + pu + pv + pi` for `x` in `C`. Remove `u` and `v`.
+
+*Work:* `1 + deg(u) + deg(v) + |A| |B| + |A| |C| + |B| |C|`.
+
+*Factor:* `c = z * 2^((|A||B| + |A||C| + |B||C| - |A| - |B| - 2|C| + 1)/2 - m)`,
+with `z = -1` if both phases are `pi` and `z = 1` otherwise, and `m` the
+number of the toggled pairs that were joined by an edge before the step.
+
+### 32.4 `unfuse`: splitting a spider
+
+    ["unfuse", v, [s_1, ..., s_j], f]
+
+`s_1 < s_2 < ... < s_j` are vertex numbers, `j >= 0`, and `f` is 0 or 1 (a
+step of another form is `malformed`, 33).
+
+*Condition:* `v` is a spider and every `s_i` is a neighbour of `v` (a spider
+or a boundary vertex).
+
+*Effect:* make two new vertices, first `x`, then `w` (so `w = x + 1`). `x`
+has phase 0. If `f = 1`: `w` gets the phase of `v`, and the phase of `v`
+becomes 0. If `f = 0`: `w` has phase 0 and `v` keeps its phase. For every
+`s_i`: remove the edge between `v` and `s_i` and add an edge between `w` and
+`s_i` of the same type. Add a Hadamard edge between `v` and `x` and one
+between `x` and `w`.
+
+*Work:* `1 + j`.
+
+*Factor:* `c = 1`. (This is `id` on `x` read backwards.)
+
+With `j = 0` and `f = 1` the phase of `v` moves to a new leaf `w` with hub
+`x`: a phase gadget on the single spider `v`.
+
+### 32.5 `gf`: fusing two phase gadgets
+
+    ["gf", g1, g2]
+
+*Condition:* `g1` and `g2` are leaves, `g1 != g2`; their hubs `h1`, `h2` are
+different, interior, and both have phase 0; and
+`N(h1) - {g1} = N(h2) - {g2}`.
+
+*Effect:* `phase(g1) = phase(g1) + phase(g2)`. Remove `g2` and `h2`.
+
+*Work:* `1 + deg(h1) + deg(h2)`.
+
+*Factor:* `c = 2^((1 - k)/2)` with `k = deg(h1) - 1`.
+
+### 32.6 `neg`: a hub with phase pi
+
+    ["neg", g]
+
+*Condition:* `g` is a leaf and the phase of its hub `h` is `pi`.
+
+*Effect:* `phase(h) = 0`; `phase(g) = -phase(g)`.
+
+*Work:* 1.
+
+*Factor:* `c = e^(i alpha)` with `alpha` the phase of `g` before the step.
+
+### 32.7 `copy`: a leaf with phase 0 or pi
+
+    ["copy", g]
+
+*Condition:* `g` is a leaf whose phase is 0 or `pi`, and its hub `h` is
+interior.
+
+*Effect:* for every neighbour `w` of `h` other than `g`:
+`phase(w) = phase(w) + phase(g)`. Remove `g` and `h`.
+
+*Work:* `1 + deg(h)`.
+
+*Factor:* `c = 2^((1 - k)/2) * e^(i a beta)`, with `k = deg(h) - 1`, `beta`
+the phase of `h`, and `a = 0` for the phase 0 of `g`, `a = 1` for `pi`.
+
+### 32.8 Why the rules are sound
+
+Each rule is an equation `[D] = c [D']` between the maps of 30.3, for every
+diagram that satisfies its condition, with the `c` stated above. The
+equations are standard in the ZX calculus; the derivations below are from
+the sum of 30.3 directly, so that nothing has to be taken from the
+literature but the names. In each, the bits of the removed spiders are
+summed out; all other factors of the sum are untouched. A Hadamard edge is
+the factor `(-1)^(s s') / sqrt(2)`, so *multiplying by `(-1)^(s_a s_b)`* is
+`TOGGLE(a, b)` up to a factor: `sqrt(2)` when an edge is added, `1/sqrt(2)`
+when one is removed. Multiplying by `e^(i gamma s_a)` adds `gamma` to the
+phase of `a`.
+
+- **`id`.** The sum over `s_v` of the two edge factors of `v` is the product
+  of the two edge matrices: `H H = 1`, `H 1 = H`, so two Hadamard edges make
+  a plain edge and a Hadamard and a plain edge a Hadamard edge (`s XOR t`).
+  A plain edge between two spiders `a`, `b` forces `s_a = s_b`: one spider
+  with the sum of the phases and all the edges of both (spider fusion). Two
+  Hadamard edges from it to the same spider `w` give
+  `((-1)^(s s_w))^2 / 2 = 1/2`: they cancel (the Hopf law). A Hadamard edge
+  from it to itself gives `(-1)^(s s) / sqrt(2) = (-1)^s / sqrt(2)`: the
+  phase `pi`.
+- **`lc`.** With `sigma` the sum of the bits of the neighbours and `e = +-1`:
+  `sum over s_u of e^(i e pi/2 s_u) (-1)^(s_u sigma) = 1 + e i (-1)^sigma =
+  sqrt(2) e^(i e pi/4) (-e i)^(sigma^2)`, because `sigma^2` is 0 modulo 4 for
+  an even `sigma` and 1 modulo 4 for an odd one. And
+  `sigma^2 = sum_a s_a + 2 sum_{a<b} s_a s_b` (as `s_a^2 = s_a`), so
+  `(-e i)^(sigma^2) = prod_a e^(-i e pi/2 s_a) prod_{a<b} (-1)^(s_a s_b)`:
+  the phase of `u` subtracted from every neighbour and every pair toggled.
+- **`pivot`.** With `pu = a pi`, `pv = b pi`, and `sigma_u`, `sigma_v` the
+  sums of the bits of `N(u) - {v}` and `N(v) - {u}`: the sum over `s_u`,
+  `s_v` of `(-1)^(s_u (a + sigma_u) + s_v (b + sigma_v) + s_u s_v)` is
+  `2 (-1)^((a + sigma_u)(b + sigma_v))`
+  `= 2 (-1)^(ab) (-1)^(b sigma_u) (-1)^(a sigma_v) (-1)^(sigma_u sigma_v)`.
+  The second factor adds `pv` to every neighbour of `u`, the third `pu` to
+  every neighbour of `v`. In `sigma_u sigma_v`, a pair of different vertices
+  of `C` occurs twice and cancels, a vertex `x` of `C` with itself gives
+  `s_x` (the phase `pi`), and what is left are the pairs between `A` and
+  `B`, `A` and `C`, `B` and `C`.
+- **`unfuse`.** The sum over `s_x` of the two Hadamard edges of `x` forces
+  `s_v = s_w`, as in `id`; `v` and `w` have no common neighbour and no edge
+  between them, so nothing cancels and the merged spider is the old `v`.
+- **`gf`.** A gadget with leaf phase `beta` on the set `T` of spiders
+  contributes, after summing `s_h` and `s_g`, `2^((1 - |T|)/2) e^(i beta p)`
+  with `p` the parity of the bits of `T` (31.4). Two on the same set
+  multiply to one with the sum of the phases, times `2^((1 - |T|)/2)`.
+- **`neg`.** Summing `s_g` leaves, as a function of `s_h`,
+  `f_alpha(s_h) = (1 + e^(i alpha) (-1)^(s_h)) / sqrt(2)`, and
+  `(-1)^(s_h) f_alpha(s_h) = e^(i alpha) f_(-alpha)(s_h)`.
+- **`copy`.** For `alpha = a pi`, `f_alpha(s_h)` is `sqrt(2)` for `s_h = a`
+  and 0 otherwise: the hub is fixed to `a`, its phase gives `e^(i a beta)`,
+  and each of its other edges becomes `(-1)^(a s_w) / sqrt(2)`: the phase
+  `a pi` on `w`.
+
+Every `c` is a power of `sqrt(2)` times a number of modulus 1: none is zero.
+That holds for every instance, also the degenerate ones: `lc` on a spider
+without neighbours (`c = sqrt(2) e^(+-i pi/4)`, the value `1 +- i` of that
+spider), `pivot` on two spiders with no other neighbours (`c = sqrt(2)` or
+`-sqrt(2)`), `gf` and `copy` on gadgets whose hub has no other neighbour
+(`k = 0`). No rule removes a part of a diagram whose value could be zero: a
+spider without neighbours and with phase `pi`, whose value is
+`1 + e^(i pi) = 0`, satisfies the condition of no rule, and a diagram that
+contains one is never the identity diagram.
+
+*Sources.* Spider fusion, the identity rule, the Hopf law and the copy rules
+are the rules of the ZX calculus of Coecke and Duncan, "Interacting quantum
+observables: categorical algebra and diagrammatics" (New J. Phys. 13, 2011);
+J. van de Wetering, "ZX-calculus for the working quantum computer scientist"
+(arXiv:2012.13966) collects them with their factors. Graph-like diagrams
+(30.1), local complementation and pivoting as simplifications are from R.
+Duncan, A. Kissinger, S. Perdrix and J. van de Wetering, "Graph-theoretic
+Simplification of Quantum Circuits with the ZX-calculus" (Quantum 4, 279,
+2020; section 5, Lemmas 5.2 and 5.3); the underlying statement about graph
+states is M. Van den Nest, J. Dehaene and B. De Moor, "Graphical description
+of the action of local Clifford transformations on graph states" (Phys. Rev.
+A 69, 2004). Phase gadgets, their fusion and the pivot that produces one are
+from A. Kissinger and J. van de Wetering, "Reducing the number of
+non-Clifford gates in quantum circuits" (Phys. Rev. A 102, 2020). The rules
+here are those of that literature restricted to graph-like diagrams, with
+the removal of parallel edges and self-loops made part of `FUSE` instead of
+being rules of their own.
+
+## 33. Evidence `zx-rewrite`
+
+```json
+{"type": "zx-rewrite", "steps": [["lc", 3], ["id", 2], ["id", 4]]}
+```
+
+| member | meaning |
+|---|---|
+| `steps` | The derivation: a list of steps, in the order they are applied. It may be empty. |
+
+Another member is `unsupported` (`unknown_member`, 16.1). A step is a JSON
+array whose first element is the name of a rule, a string; the other
+elements are its arguments:
+
+| rule | step | section |
+|---|---|---|
+| `id` | `["id", v]` | 32.1 |
+| `lc` | `["lc", u]` | 32.2 |
+| `pivot` | `["pivot", u, v]` | 32.3 |
+| `unfuse` | `["unfuse", v, [s_1, ..., s_j], f]` | 32.4 |
+| `gf` | `["gf", g1, g2]` | 32.5 |
+| `neg` | `["neg", g]` | 32.6 |
+| `copy` | `["copy", g]` | 32.7 |
+
+A vertex number is a JSON integer `v` with `0 <= v < 2^53` (a "small
+integer" of section 3: never a string, never `true` or `false`). In
+`unfuse`, the list is a JSON array of vertex numbers in strictly ascending
+order (it may be empty), and `f` is the JSON integer 0 or 1.
+
+**The check.** After everything that sections 2 to 6, 16 and 22 require of
+the file (structure, hashes, `requires`, the angles and `delta`, the ring
+order, a source text), for the circuits `a` and `b` of the claim, of width
+`n`:
+
+1. *The claim.* It is an `equivalence` claim with `verdict: "pass"`,
+   `compare: "unitary"` and `up_to_global_phase: true` (`malformed`
+   otherwise, 29.2).
+2. *The form of the derivation*, in this order:
+   - `steps` is present and is a JSON array (`malformed` otherwise);
+   - it has at most `2^22` steps (`unsupported`, `resource_limit`,
+     otherwise);
+   - every step is a non-empty JSON array whose first element is a string
+     (`malformed` otherwise);
+   - the first element of every step is one of the seven names above. A
+     name that is not is a rule of a later version: `unsupported`
+     (`rewrite_rule`);
+   - every step has the number of arguments and the argument forms of the
+     table (`malformed` otherwise).
+
+   All of this is decided for all steps before any step is applied.
+3. *The tolerance.* `tau >= 0`, with `tau` as in section 8 (`atol`, or
+   `atol - delta` for scope `float`). Otherwise the pass test is false:
+   `invalid` (`not_proven`).
+4. *The circuit.* Let `C` be the gate list: the gates of `a` in order,
+   followed by the inverse of `b`, which is, for the gates of `b` from the
+   last to the first, the gates that section 20.4 gives as the inverse of
+   each (in the order 20.4 lists them: for `iswap(q0, q1)` these are
+   `iswap(q0, q1)`, `z(q0)`, `z(q1)`, with the controls of the gate). An
+   angle is negated as an angle value: `(r, d)` becomes `(-r, -d)`.
+5. *The diagram.* `D_0 = D(C)`, the translation of `C` on `n` wires
+   (section 31). A gate outside the gate set is `invalid` (`gate_set`).
+6. *The replay.* For each step in order: test its condition on the current
+   diagram (`invalid`, `rewrite_step`, if it does not hold); charge its work
+   (section 34); apply its effect.
+7. *The end.* The final diagram is the identity diagram (30.4). Otherwise:
+   `invalid` (`not_proven`).
+
+If all of this holds, the certificate is `valid`.
+
+**What `valid` means.** `[D_0] = c U_C` with `c != 0` (31.4), and
+`U_C = U_b^-1 U_a`. Every step keeps the map up to a non-zero factor
+(32.8), and the map of the identity diagram is the identity. So
+`U_b^-1 U_a = c' * 1` with `c' != 0`, and since the left side is unitary,
+`|c'| = 1`: `U_a = e^(it) U_b` for a real `t`. The distance of section 8.2
+for `up_to_global_phase: true` is exactly 0, which is at most `tau`. With
+scope `float` the float circuits are within `delta <= atol` of the circuits
+as read (section 9).
+
+**The global phase is not tracked.** A checker does not compute the factors
+of 32, and a `gphase` without controls contributes nothing to the diagram:
+this evidence proves equality up to a phase and nothing about the phase.
+That is why the claim must have `up_to_global_phase: true`. It is also why
+it matters that no factor can be zero: a rule that held "up to a factor"
+with a factor that vanishes for some instances would let a diagram whose map
+is zero be rewritten to anything. Here every diagram of a derivation has a
+non-zero map: `[D_0]` is a non-zero multiple of a unitary, and every `c` of
+32 is non-zero.
+
+**What `invalid` means here.** A derivation with a step that does not
+apply, or one that does not end in the identity diagram, is a broken proof:
+the certificate is `invalid` (`rewrite_step`, `not_proven`), as a 1.0
+certificate with a wrong `phase` hint is. It is *not* a statement that the
+circuits differ. No certificate with this evidence can show that two
+circuits are not equivalent: a fail claim is `malformed`, and for circuits
+that differ there is simply no valid certificate. (The three statuses of
+section 17 are those of an approximate test, which this is not: a replay has
+one outcome, and two checkers agree on it step by step.)
+
+**Results.** Section 10 applies. New reasons:
+
+| status | code | when |
+|---|---|---|
+| `invalid` | `rewrite_step` | A step names something that is not a vertex of the kind its rule asks for, or its condition does not hold (32). |
+| `invalid` | `gate_set` | Also: a gate whose translation needs a phase product of more than 6 wires (31.3). |
+| `invalid` | `not_proven` | Also: `tau < 0`, or the derivation does not end in the identity diagram. |
+| `unsupported` | `rewrite_rule` | A step names a rule that is not in the table of this section. |
+| `unsupported` | `resource_limit` | Also: a limit of section 34. |
+
+A checker SHOULD report the number of steps, the work `W` and, for an
+`invalid` replay, the index of the step (from 0) at which it stopped.
+
+**The source text.** Section 22 applies unchanged: a circuit may carry its
+program text, the checker lowers it and compares the gate lists, and the
+translation of this part starts from those gate lists. So with a text the
+chain is: program text, gate list (22), diagram (31), derivation (32).
+
+## 34. Limits and work (1.2)
+
+The limits of section 11 on file size, nesting depth, Integer strings and
+gates per circuit apply, and `num_qubits` is at most 64 without `wide` and
+16384 with it (section 23). For evidence `zx-rewrite` (exceeding one is
+`unsupported`, `resource_limit`):
+
+| what | limit |
+|---|---|
+| steps | `2^22` |
+| spiders the translation makes | `2^22` (every new vertex of section 31, counted as it is made) |
+| a phase product | 6 wires (beyond: `invalid`, `gate_set`, 31.3) |
+| total work | `W <= 2^32`, as below |
+
+The work is counted in edge and phase operations:
+
+    W = 2n + (the work of the translation) + (the work of the steps)
+
+- *Translation.* Every primitive that is carried out is charged: 1 for each
+  `H`, `Z`, `CZ` and `SWAP`; `|T| + 2` for a `GADGET(beta, T)` with two or
+  more wires, and 1 for one with a single wire (it is a `Z`). `CX` is its
+  three primitives; a `PHASE` is its `GADGET`s. `SPIDER` is not charged
+  separately.
+- *Steps.* The work stated with each rule in section 32, computed on the
+  diagram before the step.
+
+`W` is a function of the certificate alone: the translation and the replay
+are deterministic. It is known only as the replay proceeds, so a checker
+charges as it goes: each primitive when it is carried out and each step
+after its condition has been tested and before its effect is applied. When
+the sum exceeds the budget the check ends with `unsupported`
+(`resource_limit`), unless it has found the certificate `invalid` before
+that point. As in section 11, a checker MUST NOT refuse a certificate for
+work when `W` is within its budget and MUST NOT return `valid` when it is
+not; the default budget is `2^32`.
+
+What the budget bounds:
+
+- *Time.* The condition of a step can be tested in time proportional to the
+  degrees of the vertices it names, and its effect carried out in time
+  proportional to its work, with a set of neighbours per vertex. (`gf`
+  compares two sets of neighbours: `deg(h1) + deg(h2)`. `pivot` splits two
+  sets of neighbours into `A`, `B`, `C`: `deg(u) + deg(v)`.)
+- *Memory.* An edge is made only by an operation that is charged, so a
+  diagram never has more than `W + 2n` edges. A checker stores a diagram as
+  it finds practical; nothing requires a matrix of `V^2` bits.
+- *Numbers.* A phase `(r, d)` has dyadic components. `d` is reduced modulo
+  2 and has a denominator of at most `2^29` (an angle `[m, k]` has
+  `k <= 24`, and a phase product divides by at most `2^5`). `r` is a sum of
+  angle values in radians and their multiples; within the limits above
+  `|r| < 2^62`, and its denominator is at most `2^1105`. So a phase is at
+  most about 20 machine words, and `W` counts phase operations, not their
+  length, as section 11 does for coefficients.
+- *Vertex numbers.* A new vertex is made only by the translation and by
+  `unfuse`, so every vertex number is below `2n + 2^22 + 2 * 2^22 < 2^25`
+  within the limits. A step may name any integer below `2^53`; one that is
+  not a vertex is `invalid` (`rewrite_step`).
+
+**The file.** The derivation is part of the file and counts toward its 64
+MiB (section 11). A step takes about 10 to 25 bytes, so a file of that size
+holds a few million steps: the file limit is reached at about the limit on
+steps. A generator that would exceed it with the program texts of the
+circuits leaves the texts out, as for the other evidence types (24).
+
+## 35. Emitting 1.2 certificates from qassert (informative)
+
+- **The engine.** `engine="zx"` (`--engine zx`) decides `equiv` with a
+  derivation, or not at all; its result has confidence `proven` and the
+  certificate is the derivation it found. It takes two static circuits
+  without measurements in the middle, layouts or qubit maps, as the other
+  proof engines do (24), and only the claim up to a global phase: with
+  `up_to_global_phase=False` or for measured circuits it declines.
+- **The search.** `qassert.core._zxprove` simplifies the diagram of section
+  33 with the rules of section 32, in the order of PyZX's `full_reduce`
+  (without PyZX): `id`, `lc` and `pivot` on interior spiders as long as one
+  applies; `unfuse` with `j = 0`, `f = 1` followed by `pivot`, which turns
+  the phase of an interior spider that is not a multiple of `pi/2` into a
+  phase gadget; `unfuse` of a boundary edge followed by `pivot` and `id`,
+  which moves a boundary spider's neighbour to the boundary; `neg`, `gf`
+  and `copy` on gadgets. It stops when the diagram is the identity or no
+  step applies. It is a heuristic: graph-like simplification does not reach
+  the identity for every pair of equivalent circuits, and then there is no
+  certificate.
+- **Self-check.** Every step is applied through the same code that tests
+  its condition, and the finished derivation is replayed from the gate lists
+  by the procedure of section 33 (points 2 and 4 to 7) before it is handed
+  out. `qassert.core._zxcheck` checks a 1.2 file as a whole (a reference
+  implementation of this part for qassert's tests and examples; it shares
+  the diagram code with the search and is not an independent checker), and
+  `tests/zxspec.py` is a second implementation of sections 30 to 34 written
+  from this text, which the tests compare with the first on every diagram,
+  step and work count.
+- **Exactness.** The derivation is exact, so it exists only for circuits
+  that are exactly equal up to a phase as read: `rz(0.3) rz(0.4)` against
+  `rz(0.7)` has none (the doubles do not add up), and neither has the output
+  of an optimiser that re-synthesises rotations in floating point and leaves
+  angles that are not within 8 ulp of a multiple of `pi/2^10`. Those are for
+  evidence `interval`, up to 8 qubits.
+- **When.** `auto` asks the engine `zx` only when the check would otherwise
+  end "inconclusive" (no other engine took the circuits, or the one that did
+  gave no verdict), and then for a work of at most `2^23`, which is two to
+  three seconds. A certificate after a check by another engine (24): the 1.1
+  evidence types are tried first, then a derivation with the same cap; a
+  certificate of version 1.0 or 1.1 is never replaced by one of 1.2, and
+  `Request(version_1_2=False)` leaves 1.2 out. Asked for by name, the engine
+  searches up to the checker's budget of `2^32`.
+- **Limits.** qassert issues a certificate only within every limit of
+  section 34 and of section 11; a derivation whose certificate would be
+  beyond them is reported as "not decided".
+
+## 36. Examples (1.2)
+
+[`docs/examples/v1.2/`](examples/v1.2/): certificates written by hand and
+replayed on paper below, certificates that qassert emits
+([`emitted/`](examples/v1.2/emitted/)), and files that must be rejected
+([`invalid/`](examples/v1.2/invalid/)). Vertex numbers: with `n = 1` the
+input is 0, the output is 1 and the first spider is 2; with `n = 2` the
+inputs are 0 and 1, the outputs 2 and 3, and the first spider is 4.
+
+**`hth-rx-pass.json`: `h t h` equals `rx(pi/4)`.** `C` is `h`, `t`, `h`,
+then the inverse of `rx(pi/4)`, which is `rx(-pi/4)`. Primitives: `H`;
+`Z(pi/4)`; `H`; and for `rx(-pi/4)`: `H`, `Z(-pi/4)`, `H`.
+
+| primitive | diagram |
+|---|---|
+| `H(0)` | `had[0] = 1` |
+| `Z(pi/4, 0)` | `SPIDER(0)` makes spider 2 with a Hadamard edge to the input 0; `end[0] = 2`, `had[0] = 0`; `phase(2) = pi/4` |
+| `H(0)`, `H(0)` | `had[0] = 1`, then `had[0] = 0` |
+| `Z(-pi/4, 0)` | `SPIDER(0)` is spider 2 (`had[0] = 0`); `phase(2) = pi/4 + 7 pi/4 = 0` |
+| `H(0)` | `had[0] = 1` |
+| end | a Hadamard edge between spider 2 and the output 1 |
+
+`D_0`: input 0, Hadamard edge, spider 2 with phase 0, Hadamard edge, output
+1. `W` so far: `2 + 6 = 8`. The derivation is `[["id", 2]]`: spider 2 has
+phase 0 and degree 2, both neighbours are boundary vertices, and the new
+edge between 0 and 1 has type `1 XOR 1 = 0`: plain. That is the identity
+diagram. `W = 9`.
+
+**`hsh-sdg-h-sdg-pass.json`: `h s h` equals `sdg h sdg` up to a phase.**
+`C` is `h`, `s`, `h`, then `s`, `h`, `s` (the inverses of `sdg`, `h`, `sdg`
+in reverse order). `D_0`: input 0, Hadamard edge, spider 2 (`pi/2`),
+Hadamard edge, spider 3 (`pi/2`), Hadamard edge, spider 4 (`pi/2`), plain
+edge, output 1. (`W = 2 + 6`.) The derivation:
+
+| step | condition | effect | work |
+|---|---|---|---|
+| `["lc", 3]` | phase `pi/2`; its neighbours 2 and 4 are spiders | `TOGGLE(2, 4)` adds a Hadamard edge; `phase(2) = phase(4) = pi/2 - pi/2 = 0`; 3 is removed | `1 + 2 + 1` |
+| `["id", 2]` | phase 0; neighbours: input 0 (Hadamard) and spider 4 (Hadamard) | 2 is removed; an edge between 0 and 4 of type `1 XOR 1`: plain | 1 |
+| `["id", 4]` | phase 0; neighbours: input 0 (plain) and output 1 (plain) | 4 is removed; a plain edge between 0 and 1 | 1 |
+
+`W = 14`.
+
+**`cx-cx-cx-swap-pass.json`: three `cx` equal a `swap`.** `n = 2`. `C` is
+`cx(0,1)`, `cx(1,0)`, `cx(0,1)`, `swap(0,1)` (written with the control
+first; the inverse of `swap` is `swap`).
+
+| primitives | diagram |
+|---|---|
+| `H(1)`, `CZ(0, 1)`, `H(1)` | `SPIDER(0)`: spider 4, plain edge to the input 0. `SPIDER(1)`: spider 5, Hadamard edge to the input 1. A Hadamard edge 4-5. Then `had[1] = 1` |
+| `H(0)`, `CZ(1, 0)`, `H(0)` | `SPIDER(1)`: spider 6, Hadamard edge 5-6. `SPIDER(0)`: spider 7, Hadamard edge 4-7. A Hadamard edge 6-7. Then `had[0] = 1` |
+| `H(1)`, `CZ(0, 1)`, `H(1)` | `SPIDER(0)`: spider 8, Hadamard edge 7-8. `SPIDER(1)`: spider 9, Hadamard edge 6-9. A Hadamard edge 8-9. Then `had[1] = 1` |
+| `SWAP(0, 1)` | `end[0] = 9`, `had[0] = 1`; `end[1] = 8`, `had[1] = 0` |
+| end | a Hadamard edge between 9 and the output 2; a plain edge between 8 and the output 3 |
+
+All phases are 0, and `W = 4 + 9 + 1 = 14` so far. The edges between spiders
+are 4-5, 4-7, 5-6, 6-7, 6-9, 7-8, 8-9.
+
+| step | condition | effect | work |
+|---|---|---|---|
+| `["pivot", 6, 7]` | 6 and 7 are joined, interior, phase 0 | `A = {5, 9}` (neighbours of 6 only), `B = {4, 8}`, `C` empty. `TOGGLE`: 5-4 removed, 5-8 added, 9-4 added, 9-8 removed. No phase changes. 6 and 7 removed | `1 + 3 + 3 + 4` |
+| `["id", 4]` | neighbours: input 0 (plain), spider 9 (Hadamard) | a Hadamard edge between the input 0 and 9 | 1 |
+| `["id", 5]` | neighbours: input 1 (Hadamard), spider 8 (Hadamard) | a plain edge between the input 1 and 8 | 1 |
+| `["id", 8]` | neighbours: input 1 (plain), output 3 (plain) | a plain edge between 1 and 3 | 1 |
+| `["id", 9]` | neighbours: input 0 (Hadamard), output 2 (Hadamard) | a plain edge between 0 and 2 | 1 |
+
+The identity diagram; `W = 29`.
+
+**`rzz-cx-rz-cx-pass.json`: `rzz(0.3)` equals `cx rz(0.3) cx` up to a
+phase**, for the double `0.3`, the angle value `(th, 0)` with
+`th = 5404319552844595 / 2^54`. `C` is `rzz(th)` on wires 0, 1, then
+`cx(0,1)`, `rz(-th)` on wire 1, `cx(0,1)`.
+
+| primitives | diagram |
+|---|---|
+| `GADGET(th, {0, 1})` | spiders 4 and 5 with plain edges to the inputs 0 and 1; hub 6 (phase 0), leaf 7 (phase `(th, 0)`); Hadamard edges 6-7, 6-4, 6-5 |
+| `H(1)`, `CZ(0, 1)`, `H(1)` | `SPIDER(0)` is 4. `SPIDER(1)`: spider 8, Hadamard edge 5-8. A Hadamard edge 4-8. `had[1] = 1` |
+| `Z(-th, 1)` | spider 9, Hadamard edge 8-9, phase `(-th, 0)` |
+| `H(1)`, `CZ(0, 1)`, `H(1)` | `had[1] = 1`; `SPIDER(0)` is 4; `SPIDER(1)`: spider 10, Hadamard edge 9-10. A Hadamard edge 4-10. `had[1] = 1` |
+| end | a plain edge between 4 and the output 2; a Hadamard edge between 10 and the output 3 |
+
+`W = 4 + 4 + 3 + 1 + 3 = 15` so far.
+
+| step | condition | effect | work |
+|---|---|---|---|
+| `["unfuse", 9, [], 1]` | 9 is a spider | new vertices 11 (phase 0) and 12 (phase `(-th, 0)`); `phase(9) = 0`; Hadamard edges 9-11, 11-12 | 1 |
+| `["pivot", 8, 9]` | joined, interior, phase 0 | `A = {4, 5}` (neighbours of 8 only), `B = {10, 11}`, `C` empty. `TOGGLE`: 4-10 removed, 4-11 added, 5-10 added, 5-11 added. 8 and 9 removed | `1 + 3 + 3 + 4` |
+| `["id", 10]` | phase 0; neighbours: output 3 (Hadamard), spider 5 (Hadamard) | a plain edge between 5 and the output 3 | 1 |
+| `["gf", 7, 12]` | leaves; hubs 6 and 11, interior, phase 0; `N(6) - {7} = N(11) - {12} = {4, 5}` | `phase(7) = (th, 0) + (-th, 0) = 0`; 12 and 11 removed | `1 + 3 + 3` |
+| `["copy", 7]` | a leaf with phase 0; its hub 6 is interior | nothing is added (phase 0); 7 and 6 removed | `1 + 3` |
+| `["id", 4]`, `["id", 5]` | phase 0, two plain boundary edges each | plain edges 0-2 and 1-3 | 1 each |
+
+`W = 41`. The phases `(th, 0)` and `(-th, 0)` cancel as rationals; with
+`rz(0.3000001)` in `b` the leaf 7 would keep a phase that is neither 0 nor
+`pi`, no rule would remove it, and there would be no derivation.
+
+**The emitted examples** ([`emitted/`](examples/v1.2/emitted/), from the
+OpenQASM files in `emitted/sources/`, each with its program text):
+
+| file | what it shows |
+|---|---|
+| `toffoli-clifford-t-equiv-pass.json` | `ccx` against its decomposition into `h`, `t`, `tdg` and `cx`: the seven gadgets of 31.3 against seven `t` gates (21 steps) |
+| `layers12-cx-rz-equiv-pass.json` | two layers of `rzz` and `rx` on 12 qubits, angles in radians, against the same with `rzz = cx rz cx` and `rx = h rz h` (131 steps) |
+| `clifford-t5-pyzx-equiv-pass.json` | a Clifford+T circuit on 5 qubits against what PyZX's `basic_optimization` made of it (74 steps, with `lc` and `neg`) |
+| `clifford-t70-optimised-equiv-pass.json` | a Clifford+T circuit on 70 qubits against the output of Qiskit's transpiler at level 3 (196 steps, `W = 3449`; `wide`) |
+
+Together the four use every rule of section 32.
+
+**Files that must be rejected**, each with its reason at the end of
+`context.description`:
+
+| file | what is wrong | result |
+|---|---|---|
+| `invalid/missing-step.json` | the second example without its last step: spider 4 is left | `invalid` (`not_proven`) |
+| `invalid/lc-on-wrong-phase.json` | `["lc", 3]` on an interior spider with phase `pi/4` | `invalid` (`rewrite_step`) |
+| `invalid/lc-on-boundary-spider.json` | `["lc", 2]` on a spider with phase `pi/2` that is joined to the input. The claim (`s h s h s` equals `h`) is true and has a derivation; this is not one | `invalid` (`rewrite_step`) |
+| `invalid/pivot-not-adjacent.json` | the third example with `["pivot", 6, 8]`: no edge between 6 and 8 | `invalid` (`rewrite_step`) |
+| `invalid/vertex-reused.json` | the second example with `["id", 2]` twice: the second names a vertex that is gone | `invalid` (`rewrite_step`) |
+| `invalid/t-vs-tdg.json` | `t` against `tdg` with `[["id", 2]]`: the phase is `pi/2`, not 0 | `invalid` (`rewrite_step`) |
+| `invalid/zero-scalar.json` | `x` against the empty circuit. `["unfuse", 2, [0, 1], 0]` leaves the spider with phase `pi` hanging beside the wire, a part whose value would be `1 + e^(i pi) = 0` if it could be cut off; `["id", 4]` then treats the wire's spider as an identity. It has degree 3 | `invalid` (`rewrite_step`) |
+| `invalid/fail-claim.json` | a fail claim | `invalid` (`malformed`) |
+| `invalid/strict-claim.json` | `up_to_global_phase: false` | `invalid` (`malformed`) |
+| `invalid/unfuse-unsorted.json` | an `unfuse` with the list `[1, 0]` | `invalid` (`malformed`) |
+| `invalid/missing-feature.json` | `requires` without `zx-rewrite` | `invalid` (`malformed`) |
+| `invalid/six-controls.json` | an `x` with six controls: a phase product of seven wires | `invalid` (`gate_set`) |
+| `unsupported/unknown-rule.json` | a step `["supp", 2, 3]` | `unsupported` (`rewrite_rule`) |
+| `unsupported/version-1.1.json` | the first example with `"qucert_version": "1.1"` | `unsupported` (`feature`) |
+
+A 1.0 checker returns `unsupported` (`unknown_member`) and a 1.1 checker
+`unsupported` (`feature`) for every file of this directory.
+
+## 37. Rationale (1.2)
+
+**Why up to a global phase only.** Tracking the factor exactly is possible:
+every `c` of section 32 is a power of `sqrt(2)` times `e^(i (r + pi d))`,
+and the translation would have to keep the phase of every gate. It would
+double what a checker has to get right (a second quantity through every
+rule and every row of the gate table, with half-angles) to prove a
+statement that sections 20 and 21 already cannot make for most circuits
+either, and that the user rarely asks for. The cost of leaving it out is
+one obligation, which is met: no factor may vanish (33, *The global phase is
+not tracked*).
+
+**Why graph-like diagrams and seven rules.** A general ZX diagram has two
+kinds of spiders, parallel edges and self-loops, and a derivation in it
+needs a dozen rules (colour change, bialgebra, the copy rules in both
+colours) with as many matching conventions. In graph-like form there is one
+kind of spider and a simple graph, the translation produces that form
+directly, and what the general rules achieve is done by two graph
+operations, `lc` and `pivot`. Colour change, the bialgebra and Hopf laws and
+Hadamard cancellation are not missing: they are what makes the translation
+and `FUSE` correct, used once in the argument of 31.4 and 32.8 instead of
+being steps. `unfuse` is the one rule that makes a diagram larger; it is
+what lets `lc` and `pivot` be stated for interior spiders only and still be
+used at the boundary and on spiders with any phase.
+
+**Why the checker builds the diagram.** A diagram in the certificate would
+have to be proven to be the circuit's, which is the translation again. The
+translation fuses as it goes (a spider per run of diagonal gates on a wire),
+so the diagram is the size of the circuit's non-diagonal structure and a
+derivation does not begin with one fusion step per gate.
+
+**Why one circuit and not two diagrams.** The alternative, rewriting the
+diagrams of `a` and of `b` to a common form and comparing them under a
+vertex map, needs a graph comparison at the end and two derivations.
+"`a`, then the inverse of `b`" is one gate list by a table that part II
+already has (20.4), one translation, and a final test that reads `n` edges.
+
+**Why vertex numbers are fixed by a counter.** A step has to name vertices,
+and the checker must find the same ones. The numbers follow from the gate
+list (31) and from the steps (`unfuse` makes the next two), never from a
+choice a checker could make differently; and a number is not used again, so
+a step that names a removed vertex fails instead of meaning another vertex.
+`FUSE` keeps the smaller number for the same reason: no choice.
+
+**Why a broken derivation is `invalid` and not `unsupported`.** `unsupported`
+says that this checker cannot decide; another might. A derivation that does
+not replay will not replay for any checker. What must not be read into
+`invalid` is a verdict on the circuits (33).
+
+**Why this is not complete.** There are equivalent circuits for which the
+search of section 35 finds no derivation, and the rule set is not claimed to
+be complete for diagrams with arbitrary phases. The format does not depend
+on it: more rules can be added by a minor version (a checker answers
+`unsupported`, `rewrite_rule`, for one it does not know), and a better
+search needs no change at all.
