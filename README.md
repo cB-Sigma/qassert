@@ -485,7 +485,8 @@ option listed under [Checks](#checks) works here. The plain functions
   because the circuit is too large or the check timed out.
 - **`confidence`**, strongest first:
   - `proven`: decided in exact arithmetic, no floating point (the `exact` engine; `details.exact`
-    lists the float angles that were read as multiples of pi/2^k)
+    lists the float angles that were read as multiples of pi/2^k), or by a proof engine (`tableau`,
+    `phasepoly`, `interval`, `symbolic`; `details.proof` names the evidence)
   - `formal`: from a decision procedure (QCEC)
   - `exact`: from exact simulation in floating point
   - `bounded`: from an approximate engine with a rigorous error bound (the `mps` engine; see
@@ -495,7 +496,8 @@ option listed under [Checks](#checks) works here. The plain functions
 - **`details.engine`**: which engine did the work (`name`, `version`,
   `guarantee`, `operation`) and why it was selected (`selection`). Every check
   takes `engine="auto"` (default), an engine name (`statevector`,
-  `stabilizer`, `qcec`, `branch`, `aer`, `mps`, `exact`, or a plugin) or
+  `stabilizer`, `qcec`, `branch`, `aer`, `mps`, `exact`, `tableau`, `phasepoly`,
+  `interval`, `symbolic`, or a plugin) or
   `engine="cross-check"`; see [Engines](#engines).
 - **Numbers**: complex numbers are `[re, im]`, and floats are rounded to 10
   decimal places.
@@ -974,7 +976,7 @@ unsupported construct the trace stops there with QA301 (verdict `pass`,
 | QA905 | A loop did not terminate within the iteration bound |
 | QA906 | The requested engine cannot handle this input (the finding lists the engines that can), or a third-party engine failed |
 | QA907 | Engines disagree in a cross-check (a bug in qassert or in an engine; both results are attached) |
-| QA908 | The engine's result cannot decide the check (heuristic or approximate engine, or a cross-check with only one engine) |
+| QA908 | The engine's result cannot decide the check (heuristic or approximate engine, a proof engine whose method does not settle the claim, or a cross-check with only one engine) |
 
 ## Cost backends
 
@@ -1015,8 +1017,9 @@ Every check (`assert_state`, `equiv`, `trace`) hands the simulation or the
 formal reasoning to an *engine* and decides from what comes back. You normally
 do not choose one: `engine="auto"` takes the first strategy that some engine
 supports (dense statevector, then stabilizer, then matrix-product state for
-`assert_state`; dense operators, then QCEC for `equiv`) and within it the
-strongest guarantee.
+`assert_state`; dense operators, then a cheap proof, then QCEC for `equiv`)
+and within it the strongest guarantee. Where the engine it took does not
+decide, it tries a proof engine before it answers `inconclusive`.
 
 | engine | what it does | guarantee | limit | needs |
 |---|---|---|---|---|
@@ -1027,6 +1030,10 @@ strongest guarantee.
 | `aer` | dense statevectors and operators by Qiskit Aer | exact | 28 qubits, lowered to what memory holds; `QASSERT_AER_MAX_QUBITS` | `qassert[aer]` |
 | `mps` | matrix-product states with a rigorous error bound | bounded | none (bond dimension 256: `QASSERT_MPS_MAX_BOND`) | - |
 | `exact` | exact arithmetic for Clifford+T circuits with angles that are multiples of pi/2^k | proven | 14 qubits (7 for operators), fewer for fine angles | - |
+| `tableau` | proof by stabilizer tableaux: `assert_state` and `equiv` of Clifford circuits, up to a global phase, and `equiv` of measured circuits | proven | 16384 qubits | - |
+| `phasepoly` | proof by phase polynomials: `equiv` of circuits of `x`, `cx`, `swap` and diagonal gates (`rz`, `p`, `t`, `cz`, `cp`, `ccz`, ...) with any angles, with or without the global phase | proven | 16384 qubits | - |
+| `interval` | proof by fixed-point simulation with a rigorous error bound: any gates and angles | proven | 16 qubits for `assert_state`, 8 for `equiv` | - |
+| `symbolic` | proof of an exact identity in the angles (`equiv`, pass only); with unbound parameters, the proof for all parameter values | proven | 7 qubits, 8 symbols | `exact` |
 
 ```bash
 qassert engines                       # what is installed, with operations, guarantees and limits
@@ -1037,6 +1044,8 @@ qassert equiv a.qasm b.qasm --engine cross-check
 ```python
 qassert.assert_state(qc, "ghz", engine="mps")       # this engine, or verdict "error" (QA906)
 qassert.equiv(a, b, engine="exact").confidence      # "proven": decided without floating point
+qassert.equiv(wide_a, wide_b).details["engine"]     # {"name": "tableau", "guarantee": "proven", ...}
+qassert.assert_state(qc16, target, engine="interval", certificate="proof.json")
 qassert.engines.available(details=True)             # the same list as `qassert engines`
 ```
 
@@ -1055,6 +1064,47 @@ byte-for-byte the same). Above that:
   and `{bitstring: probability}` targets on any qubits; it lists no
   amplitude-level diagnoses, and reduced states of a qubit subset are
   `inconclusive` there.
+- `equiv` above 10 qubits: Clifford circuits go to `tableau` and circuits of
+  CNOTs and diagonal gates to `phasepoly` when the proof is cheap (about a
+  second of work; in practice always), whatever their width. They decide in
+  milliseconds what QCEC often does not finish (a 50-qubit random Clifford
+  circuit with `sdg`, `sx`, `cy` and `swap` gates times out after 30 s), and
+  the result is `proven` instead of `formal`. When the proof engine does not
+  decide (a pass in which the global phase of a Clifford circuit counts, a
+  difference too close to `atol` for a witness), QCEC runs as before;
+  `details.engine.selection.undecided` records the attempt.
+- A check that would end `inconclusive` gets a second chance from a proof
+  engine: outcome probabilities of many qubits of a wide Clifford circuit, a
+  circuit with a user-defined gate that is merely called `h` or `cx`.
+
+**Proof engines.** `tableau`, `phasepoly`, `interval` and `symbolic` are the
+four proof methods of the certificate format (below), run as the decision of
+the check. They differ from the other engines in one way: they answer `pass`
+or `fail` only when the method proves it, and otherwise do not decide.
+`engine="tableau"` on a claim it cannot settle is `inconclusive` (QA908), on a
+circuit outside its gate set `error` (QA906). A decision has confidence
+`proven`, `details.proof` names the evidence, and with `certificate=` the
+certificate is that evidence: nothing is searched for twice.
+
+- `interval` decides at a distance from `atol`: it simulates with 128-bit
+  fixed-point numbers and a proven bound `e` on its own error (about 1e-36
+  per gate), passes when the distance is at most `atol - e` and fails when
+  it is more than `atol + e`. For `equiv` the pass test bounds the operator
+  distance by the Frobenius norm, so a difference that is within `atol` but
+  not far within it may stay undecided. It is pure Python: 16 qubits and 60
+  gates take about two seconds, which is why `auto` leaves a dense simulation
+  to `statevector`. Use it to get a proof (and a certificate) for circuits
+  with arbitrary angles: `--engine interval`.
+- `tableau` does not hold the global phase: with `up_to_global_phase=False`
+  it proves a fail (different tableaux) but never a pass.
+- `phasepoly` proves a pass by comparing canonical forms exactly, also for
+  angles like `0.3` (the double is taken as the rational number it is). A fail
+  needs an input on which the phases differ by more than `atol`, which it
+  searches for.
+- In a cross-check a proof engine is the partner where there was a single
+  engine before (`stabilizer` with `tableau` for a wide Clifford state,
+  `qcec` with `tableau` or `phasepoly` for a wide equivalence); the pairs of
+  the dense widths are unchanged.
 
 **Guarantees.** `exact` and `formal` results stand as computed. A `bounded`
 engine reports a bound `e` on its own error, and the check states its distance
@@ -1161,7 +1211,13 @@ qassert state c.qasm -t ghz --certificate proof.json --no-certificate-source   #
 
   Such a certificate proves the verdict by itself, whatever engine reported it:
   the result keeps the engine's confidence, and `details.certificate` has
-  `"version": "1.1"`, the evidence type and a note saying so. Angles that are
+  `"version": "1.1"`, the evidence type and a note saying so. Each kind of
+  evidence is also an engine (`phasepoly`, `tableau`, `symbolic`, `interval`,
+  see [Engines](#engines)): when one of them decided the check, the result is
+  `proven` and the certificate is the evidence it decided with. After a check
+  by another engine qassert spends at most a second or two on `interval`
+  evidence; `--engine interval` goes up to what a checker accepts (16 qubits
+  for a state, 8 for an equivalence, an estimated work of 2^32). Angles that are
   not multiples of `pi/2^k` are written as the exact rational number the
   double is, so nothing is rounded. With `--certificate` and no `--engine`,
   the command line runs the exact engine first and falls back to the default

@@ -27,6 +27,14 @@ Engines: ``assert_state_ok``, ``assert_equiv_ok`` and the fixture's ``state``,
 name, see ``qassert.engines.available()``); it is passed on to the check, also
 into the worker process that enforces a timeout. A "bounded" pass (e.g. from the
 ``mps`` engine) counts as a pass: its error bound has already been accounted for.
+The proof engines ``tableau`` (Clifford circuits, up to 16384 qubits),
+``phasepoly`` (x, cx, swap and diagonal gates with any angles; equivalence),
+``interval`` (any angles; states up to 16 qubits, equivalence up to 8) and
+``symbolic`` (exact identities in the angles; with unbound parameters the
+proof for all values) decide with a proof (confidence "proven") or not at all:
+``engine="tableau"`` on a claim it cannot settle is "inconclusive" (QA908),
+which fails the assertion unless ``allow_inconclusive=True``. ``engine="auto"``
+uses them by itself where no other engine decides.
 """
 
 from __future__ import annotations

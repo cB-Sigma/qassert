@@ -31,7 +31,10 @@ CERTIFICATE_HELP = ("write a proof certificate of the verdict to PATH (qucert fo
                     "--no-certificate-source is given (version 1.0). When that engine cannot take the circuits "
                     "(angles that are not multiples of pi/2^k, too many qubits) the default engine runs and a "
                     "version 1.1 certificate is built for its verdict where one exists (any angles up to 8 qubits, "
-                    "Clifford and CNOT+phase circuits of any width). If the check reaches pass or fail but no "
+                    "Clifford and CNOT+phase circuits of any width); when a proof engine (tableau, phasepoly, "
+                    "interval, symbolic) decided the check, the certificate is the evidence it decided with. "
+                    "--engine interval takes the 16-qubit states and 8-qubit equivalences that are too much "
+                    "work for a certificate after the check. If the check reaches pass or fail but no "
                     "certificate can be written, nothing is written to PATH, the reason goes to stderr (and "
                     "details.certificate) and the exit code is 4")
 CERTIFICATE_SOURCE_HELP = ("accepted for compatibility; this is the default. With --certificate, a certificate of the "
@@ -59,7 +62,14 @@ FUNCTION_INLINE_QUBITS = 8
 
 ENGINE_HELP = ("engine that does the work: auto (default: the strongest guarantee that supports the input), "
                "cross-check (two independent engines must agree), or an engine name; `qassert engines` lists "
-               "them with their guarantees (proven, formal, exact, bounded, heuristic)")
+               "them with their guarantees (proven, formal, exact, bounded, heuristic). Besides the simulators "
+               "(statevector, stabilizer, qcec, branch, aer, mps, exact) there are the proof engines, which "
+               "decide a check with a proof or not at all and give confidence 'proven': tableau (Clifford "
+               "circuits, up to 16384 qubits), phasepoly (x, cx, swap and diagonal gates with any angles, up "
+               "to 16384 qubits; equiv only), interval (any gates and angles; state up to 16 qubits, equiv up "
+               "to 8), symbolic (exact identities in the angles, equiv up to 7 qubits; with unbound "
+               "parameters: the proof for all values). auto uses them where no other engine decides, and "
+               "before QCEC when the proof is cheap")
 
 
 def _int_list(text: str) -> list[int]:
@@ -454,6 +464,8 @@ def render_text(result: CheckResult) -> str:
                 auto = ""
                 if low:
                     auto = " (not used by auto)" if limit is not None and low > limit else f" (auto from {low})"
+                if cap.get("auto_max_cost") is not None:
+                    auto += " (auto and cross-check: only while the estimated cost is small)"
                 lines.append(f"      {cap['operation']}: {cap['guarantee']}, gate set {cap['gate_set']}, "
                              f"max qubits {'none' if limit is None else limit}" + auto)
     sym = det.get("symbolic") if isinstance(det, dict) else None
