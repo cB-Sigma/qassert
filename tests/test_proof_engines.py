@@ -1600,6 +1600,148 @@ def test_a_changed_circuit_object_is_read_again():
     assert result.verdict == "fail" and result.details["engine"]["name"] == "tableau"
 
 
+# --------------------------------------------------------------------------- review: the reading of a circuit
+
+
+def _matrix_and_definition_disagree():
+    """A gate class whose matrix (``to_matrix``, no ``__array__``) is Z and whose definition is X."""
+    import numpy as np
+    from qiskit.circuit import Gate
+
+    class Disagreeing(Gate):
+        def __init__(self):
+            super().__init__("disagreeing", 1, [])
+
+        def _define(self):
+            body = QuantumCircuit(1)
+            body.x(0)
+            self.definition = body
+
+        def to_matrix(self):
+            return np.diag([1, -1]).astype(complex)
+
+    return Disagreeing()
+
+
+def _evolution():
+    """A circuit with a ``PauliEvolutionGate`` (its matrix is the exact exponential, its definition a product
+    formula: 0.83 apart in operator norm here) and the circuit of that definition."""
+    from qiskit.circuit.library import PauliEvolutionGate
+    from qiskit.quantum_info import SparsePauliOp
+
+    qc = QuantumCircuit(2)
+    qc.append(PauliEvolutionGate(SparsePauliOp(["XI", "ZZ", "IY"]), time=0.7), [0, 1])
+    return qc, qc.decompose(reps=4)
+
+
+def test_a_gate_with_a_matrix_of_its_own_is_not_read_through_its_definition():
+    """``Operator`` and the dense engines take a gate's own ``to_matrix``; a proof about its definition is a
+    proof about another circuit (it was a proven pass for a state the dense engine fails at fidelity 0.71)."""
+    evolved, formula = _evolution()
+    assert qassert.assert_state(evolved, formula).verdict == "fail"
+    assert qassert.equiv(evolved, formula).verdict == "fail"
+    for name in ("interval", "tableau"):
+        result = qassert.assert_state(evolved, formula, engine=name)
+        assert result.verdict == "error" and result.findings[0].code == "QA906", result
+    for name in PROOF_ENGINES:
+        result = qassert.equiv(evolved, formula, engine=name)
+        assert result.verdict == "error" and result.findings[0].code == "QA906", result
+        assert "floating-point matrix" in result.summary
+    # the same for a user class, in both directions (its matrix is Z, its definition X)
+    gate = _matrix_and_definition_disagree()
+    qc = QuantumCircuit(1)
+    qc.append(gate, [0])
+    z = QuantumCircuit(1)
+    z.z(0)
+    x = QuantumCircuit(1)
+    x.x(0)
+    assert qassert.equiv(qc, z).verdict == "pass" and qassert.equiv(qc, x).verdict == "fail"
+    for name in PROOF_ENGINES + ("exact",):
+        for other in (z, x):
+            assert qassert.equiv(qc, other, engine=name).verdict == "error"
+    for name in ("interval", "tableau", "exact"):
+        assert qassert.assert_state(qc, "zero", engine=name).verdict == "error"
+    with pytest.raises(_cert11.Declined, match="floating-point matrix"):
+        _cert11.lower(qc, "the circuit")
+    # wide enough for `auto` to come to the proof engines: they are not used
+    wide = ghz(14)
+    wide.append(gate, [3])
+    result = qassert.equiv(wide, ghz(14), timeout=20)
+    assert result.confidence != "proven" and result.details["engine"]["name"] not in PROOF_ENGINES
+
+
+def test_library_gates_that_are_their_definition_are_still_read():
+    """The rule above leaves the gates alone whose matrix *is* their definition's: the standard gates, the
+    gates of an OpenQASM 2 program, ``QFTGate``."""
+    from qiskit import qasm2
+    from qiskit.circuit.library import CCZGate, DCXGate, ECRGate, QFTGate, RXXGate, RZXGate, XXPlusYYGate
+
+    for gate in (ECRGate(), DCXGate(), CCZGate(), RXXGate(0.3), RZXGate(1.1), XXPlusYYGate(0.4, 0.2), QFTGate(3)):
+        qc = QuantumCircuit(gate.num_qubits)
+        qc.append(gate, range(gate.num_qubits))
+        result = qassert.equiv(qc, qc.decompose(), engine="interval")
+        assert result.verdict == "pass" and result.confidence == "proven", (gate.name, result)
+    program = qasm2.loads('OPENQASM 2.0; include "qelib1.inc"; gate mine a, b { h a; cx a, b; } qreg q[2]; mine q[0], q[1];')
+    assert qassert.equiv(program, ghz(2), engine="tableau").verdict == "pass"
+
+
+def test_barrier_and_measure_are_recognised_by_class_when_a_circuit_is_read():
+    """A gate that is merely *called* ``barrier`` or ``measure`` is a gate. The checks refuse such a circuit
+    before any engine sees it; an engine that is called directly reads it itself."""
+    def named(name):
+        body = QuantumCircuit(1)
+        body.x(0)
+        gate = body.to_gate()
+        gate.name = name
+        qc = QuantumCircuit(1)
+        qc.append(gate, [0])
+        return qc
+
+    idle = QuantumCircuit(1)
+    fake = named("barrier")
+    assert _cert11.lower(fake, "the circuit") == (1, [{"g": "x", "q": [0]}])
+    for name in ("tableau", "interval"):
+        engine = registry.get(name)
+        assert engine.prove_equivalence(EquivalenceClaim(fake, idle), atol=1e-8).verdict == "fail"
+        assert engine.prove_state(StateClaim(fake, "zero"), atol=1e-8).verdict == "fail"
+        assert engine.prove_state(StateClaim(fake, "one"), atol=1e-8).verdict == "pass"
+    fake = named("measure")
+    with pytest.raises(_cert11.Declined):
+        _cert11.lower(fake, "the circuit")
+    for name in ("tableau", "interval"):
+        with pytest.raises(engines.EngineUnsupported):
+            registry.get(name).prove_equivalence(EquivalenceClaim(fake, idle), atol=1e-8)
+    for circuit in (named("barrier"), named("measure")):
+        assert qassert.equiv(circuit, idle, engine="tableau").verdict == "error"
+        assert qassert.assert_state(idle, circuit, engine="tableau").verdict == "error"
+    # the real ones are what they were
+    real = QuantumCircuit(1, 1)
+    real.x(0)
+    real.barrier()
+    real.measure(0, 0)
+    assert _cert11.lower(real, "the circuit") == (1, [{"g": "x", "q": [0]}])
+
+
+def test_an_engine_called_directly_reads_a_changed_circuit_again():
+    """Nothing is remembered about a circuit object outside a check (it was: the second call below reported
+    the pass of the circuit as it had been)."""
+    from qiskit.circuit.library import ZGate
+
+    a = QuantumCircuit(1)
+    a.x(0)
+    b = QuantumCircuit(1)
+    b.x(0)
+    engine = registry.get("tableau")
+    claim = EquivalenceClaim(a, b)
+    assert engine.estimate(claim, EQUIVALENCE_PROOF) is not None
+    assert engine.prove_equivalence(claim, atol=1e-8).verdict == "pass"
+    a.data[0] = a.data[0].replace(operation=ZGate())  # same length, width and phase
+    assert engine.prove_equivalence(claim, atol=1e-8).verdict == "fail"
+    assert _cert11._LOWERED == []
+    assert qassert.equiv(ghz(12), ghz(12)).details["engine"]["name"] == "tableau"
+    assert _cert11._LOWERED == []  # and a check leaves nothing behind
+
+
 def test_zz_every_certificate_was_checked():
     """(the last test of this file) the helpers above did check certificates."""
     if CHECKED["qucert"] + CHECKED["redecided"] == 0:

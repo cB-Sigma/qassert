@@ -1246,7 +1246,13 @@ through its `definition`, the definition's global phase included (under
 controls it becomes a controlled phase). So a user-defined gate *called* `h`
 whose definition is an X is an X. A gate defined by a float matrix that is not
 a standard gate (`UnitaryGate`, a custom class with `__array__`, a standard
-gate that was renamed) is declined: its entries are floats.
+gate that was renamed) is declined: its entries are floats. "A matrix of its
+own" is `_sim.has_own_matrix`: `__array__`, or a `to_matrix` that is not the
+one every `Gate` inherits. That matrix, not the definition, is what `Operator`
+and the dense kernel take, and the two can differ: `PauliEvolutionGate`
+(`to_matrix` is the exact exponential, the definition a product formula), a
+user class whose `to_matrix` and `_define` disagree. Reading such a gate
+through its definition would prove something about another circuit.
 
 **The one interpretation step: angles.** Qiskit stores angles as floats, and
 no non-zero float is a rational multiple of pi. `_cyclo.recognise_angle` reads
@@ -1566,7 +1572,11 @@ that the test implies the criterion is the cited one. What is *not* proven is
 the lowering itself (the reading of a `QuantumCircuit` as a gate list, by the
 gate's class and Qiskit's definitions): the same trust as for the `exact`
 engine, discharged for flat OpenQASM 2 sources by the source text of a
-certificate (section 22), which a checker lowers itself.
+certificate (section 22), which a checker lowers itself. The lowering reads
+by class throughout (`Barrier` and `Measure` too, so that an engine called
+directly does not drop a gate that is merely named like them) and declines a
+gate with a matrix of its own, as the `exact` engine does (above, *How an
+operation is read*).
 
 - `tableau`, equivalence (20.6). *Pass, up to a phase:* the tableaux (the
   images of every `X_q`, `Z_q` under conjugation, with signs) are equal, so
@@ -1678,9 +1688,11 @@ anyway; `engine="cross-check"` is the independent second opinion).
   comparison.
 - *Never slower by more than the reading of the circuit.* Where `auto`
   reaches the proof strategy it lowers both circuits once (10 to 25
-  microseconds per gate, remembered between estimate and run and forgotten
-  at the start of the next check); a proof engine that declines costs that
-  and nothing else. `auto_max_cost` bounds what a proof may cost before
+  microseconds per gate, remembered between estimate and run while the
+  check runs and at no other time: `session.run` empties the memory when a
+  check starts and when it ends, and an engine that is called directly reads
+  the circuit every time); a proof engine that declines costs that and
+  nothing else. `auto_max_cost` bounds what a proof may cost before
   another engine is tried.
 - *Forced* (`engine="tableau"` ...): the engine or QA906, as for every engine;
   `auto_max_cost` does not apply, the work limit of a certificate checker

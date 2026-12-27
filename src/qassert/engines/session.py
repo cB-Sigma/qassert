@@ -503,16 +503,33 @@ def run(tool: str, engine: Any, body: Callable[[Session], CheckResult]) -> Check
     problem = _request_error(tool, engine)
     if problem is not None:
         return no_engine(problem, "the engine argument was rejected", requested=str(engine))
+    global _running
     _forget_memories()
-    if engine == CROSS_CHECK:
-        return _cross_check(tool, body)
-    session = Session(tool, engine)
-    return finalize(_run_body(session, body), session)
+    _running += 1
+    try:
+        if engine == CROSS_CHECK:
+            return _cross_check(tool, body)
+        session = Session(tool, engine)
+        return finalize(_run_body(session, body), session)
+    finally:
+        _running -= 1
+        _forget_memories()
+
+
+#: Checks in progress (a proof engine may run a check of its own inside one).
+_running = 0
+
+
+def checking() -> bool:
+    """True while a check is running. Only then do the proof engines remember a circuit they have read
+    (between the estimate and the run): outside a check nothing says when a circuit object was changed."""
+    return _running > 0
 
 
 def _forget_memories() -> None:
     """Empty what the proof engines remember about circuit objects between an estimate and a run: a check
-    reads the circuits it is given, also when the same objects were changed since the last check."""
+    reads the circuits it is given, also when the same objects were changed since the last check, and
+    nothing is kept when it ends."""
     import sys
 
     module = sys.modules.get("qassert.core._cert11")

@@ -131,9 +131,10 @@ def _lower_operation(operation: Any, qubits: list[int], controls: tuple[tuple[in
                 _lower_operation(base, rest, inner, gates, max_k, what, depth + 1)
             return
     # a gate of an OpenQASM 2 program (`gate name ... { ... }`) has a matrix as a convenience and is defined by
-    # its body; any other gate with a matrix of its own is floating point
+    # its body; any other gate with a matrix of its own (`__array__`, or a `to_matrix` of its class: that
+    # matrix, not the definition, is what `Operator` and the dense engines take) is floating point
     from_program = type(operation).__module__ == "qiskit.qasm2.parse"
-    if (hasattr(operation, "__array__") and not _sim.is_standard_gate(operation) and cls not in by_definition
+    if (_sim.has_own_matrix(operation) and not _sim.is_standard_gate(operation) and cls not in by_definition
             and not from_program):
         raise Declined(f"{what}: gate '{name}' is defined by a floating-point matrix (class "
                        f"{type(operation).__name__}), not by gates")
@@ -159,6 +160,7 @@ def _lower_operation(operation: Any, qubits: list[int], controls: tuple[tuple[in
 def lower(circuit: Any, what: str, max_k: int = MAX_K) -> tuple[int, list[dict[str, Any]]]:
     """``(num_qubits, gates)`` of a static, unitary ``QuantumCircuit`` in the certificate vocabulary."""
     from qiskit import QuantumCircuit
+    from qiskit.circuit import Barrier, Measure
 
     if not isinstance(circuit, QuantumCircuit):
         raise Declined(f"{what} is not a QuantumCircuit")
@@ -176,9 +178,10 @@ def lower(circuit: Any, what: str, max_k: int = MAX_K) -> tuple[int, list[dict[s
         for instruction in circuit.data:
             op = instruction.operation
             qubits = [index[q] for q in instruction.qubits]
-            if op.name == "barrier":
+            # by class: a user-defined gate that is merely *called* `barrier` or `measure` is a gate
+            if isinstance(op, Barrier):
                 continue
-            if op.name == "measure":  # final measurements are dropped, as the checks themselves do
+            if isinstance(op, Measure):  # final measurements are dropped, as the checks themselves do
                 measured.update(qubits)
                 continue
             if instruction.clbits or getattr(op, "condition", None):
@@ -678,8 +681,9 @@ class Proof:
 
 
 #: The last few circuits lowered: a proof engine lowers a circuit for its estimate and again to run. The
-#: memory lasts for one check: `engines.session.run` empties it before a check starts (`forget_lowered`), so
-#: a circuit object that is changed between two checks is read again.
+#: memory lasts for one check: `engines.session.run` empties it before a check starts and when it ends
+#: (`forget_lowered`), and nothing is remembered outside a check (`session.checking`), so a circuit object
+#: that is changed between two checks, or between two direct calls of an engine, is read again.
 _LOWERED: list[tuple[Any, tuple[Any, ...], Any]] = []
 _WHAT = "\x00"
 
@@ -691,10 +695,14 @@ def forget_lowered() -> None:
 def lowered(circuit: Any, what: str) -> tuple[int, list[dict[str, Any]]]:
     """:func:`lower` with the default ``max_k``, remembered for the last few circuit objects (see
     ``_LOWERED``). The gate list that is returned is shared: it must not be modified."""
+    from qassert.engines import session as _checks
+
     key: tuple[Any, ...]
     try:
         key = (len(circuit.data), circuit.num_qubits, float(circuit.global_phase))
     except Exception:  # noqa: BLE001 - not a circuit, or symbolic: lower() says so
+        key = ()
+    if not _checks.checking():
         key = ()
     outcome: Any = None
     for known, known_key, found in _LOWERED:

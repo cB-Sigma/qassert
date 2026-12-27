@@ -493,7 +493,7 @@ class _Compiler:
                     self.add(base, rest, inner, index, here, depth + 1)
                 return
         # 3. a matrix that is not a standard gate's: floating point, nothing exact can be said
-        if hasattr(operation, "__array__") and not _sim.is_standard_gate(operation) and cls not in by_definition:
+        if _sim.has_own_matrix(operation) and not _sim.is_standard_gate(operation) and cls not in by_definition:
             raise Declined(
                 f"gate '{here}' is defined by a floating-point matrix (class {type(operation).__name__}), "
                 "not by exact gates"
