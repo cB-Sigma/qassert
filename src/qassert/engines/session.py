@@ -227,7 +227,8 @@ class Session:
 
     # ---- used by the checks
 
-    def select(self, strategies: Sequence[Strategy], *, only: str | None = None) -> Choice | None:
+    def select(self, strategies: Sequence[Strategy], *, only: str | None = None,
+               last_resort: bool = False) -> Choice | None:
         """Choose the engine for one of ``strategies`` (most informative first).
 
         Returns None when ``auto`` finds no engine that supports the input: the
@@ -236,7 +237,9 @@ class Session:
         A later call replaces the choice of an earlier one. ``only`` restricts
         ``auto`` to the strategies of that operation (the pool of a cross-check
         still holds every strategy). Engines recorded by :meth:`retry` are not
-        chosen again.
+        chosen again. ``last_resort``: ``auto`` chooses among the engines it keeps
+        for the end (``Capability.auto_last_resort``) instead of the others; a
+        check passes it when nothing else has decided.
         """
         engines = [registry.get(name) for name in registry.names()]
         self._backing = None
@@ -253,7 +256,7 @@ class Session:
         else:
             evaluation = select.evaluate(
                 strategies, engines, respect_auto_limit=True, budget=self.budget,
-                stop_at_first=not self.collect_all, only=only, without=tried,
+                stop_at_first=not self.collect_all, only=only, without=tried, last_resort=last_resort,
             )
             self.evaluation = evaluation
             if self.collect_all:
