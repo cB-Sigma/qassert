@@ -573,8 +573,9 @@ r = qassert.assert_state(qc, target, engine="interval", certificate="proof.json"
 
 ### `zx`: rewrite proofs
 
-`qassert/engines/proof.py` (`ZXEngine`). The proof method of version 1.2 of
-the [certificate format](certificates.md) (part III, evidence `zx-rewrite`):
+`qassert/engines/proof.py` (`ZXEngine`). The proof method of versions 1.2
+and 1.3 of the [certificate format](certificates.md) (parts III and IV,
+evidence `zx-rewrite`):
 `equiv` up to a global phase, pass only. The diagrams, the translation and
 the rules are `qassert/core/_zx.py`, the search is `qassert/core/_zxprove.py`,
 and `qassert/core/_zxcheck.py` is a reference checker for the certificates.
@@ -584,12 +585,14 @@ r = qassert.equiv(circuit, optimised, engine="zx", certificate="proof.json")
 r.verdict, r.confidence          # ("pass", "proven"), or "inconclusive" when no derivation was found
 r.details["proof"]               # {"evidence": "zx-rewrite", "format": "qucert 1.2", "steps": 1329,
                                  #  "work": 1452932, "spiders": 1931, "scope": "float", ...}
+                                 # ("qucert 1.3" when the derivation has a step of the rule `pp`)
 ```
 
 - *What it proves.* The ZX diagram of "circuit `a`, then the inverse of
   circuit `b`" is built from the gate lists (the lowering of the other proof
   engines, then the table of section 31) and rewritten with seven rules
-  (section 32) until it is `n` bare wires. Every rule keeps the linear map up
+  (section 32), and where those stop with an eighth (`pp`, section 40),
+  until it is `n` bare wires. Every rule keeps the linear map up
   to a factor that is never zero, so the circuits are equal up to a phase.
   Nothing is simulated: 300 qubits and 6000 gates take seconds.
 - *Circuits.* Every gate of the vocabulary with any angles; a controlled gate
@@ -605,12 +608,25 @@ r.details["proof"]               # {"evidence": "zx-rewrite", "format": "qucert 
   differ, may be equal only approximately (`rz(0.1) rz(0.2)` against
   `rz(0.3)`; a circuit whose single-qubit runs an optimiser re-synthesised
   to `1e-12`), or may be equal in a way the simplification does not find.
-  One family is known to have no derivation under the seven rules at all
+  The engine never reports a fail.
+- *The rule `pp`.* One family has no derivation under the seven rules at all
   (section 37 of the format): a gate that is its own inverse against itself
   when it is `x`, `y`, `z` or `h` with three or more controls, or `swap` or
   `iswap` with two or more. What is left of such a pair is a "spider nest"
-  of phases that are not multiples of `pi/2`, each on its own set of wires.
-  The engine never reports a fail.
+  of phases that are not multiples of `pi/2`, each on its own set of wires,
+  which are the identity only together. Format 1.3 has a rule for that
+  (*phase-polynomial rewriting*, section 40): one step gives the gadgets new
+  phases when their phase polynomial stays the same function of the bits of
+  their spiders, which a checker decides exactly (the test of section 21.3).
+  The search uses it only where the seven rules stop: it solves a linear
+  system modulo a power of two for phases that leave as few gadgets as it
+  finds, applies them in one step, and goes on. A derivation without such a
+  step is what it was before, and is a 1.2 file. With the rule, every gate
+  of the vocabulary with every number of controls the engine takes is proven
+  against itself (271 cases, 235 without it). What it does not reach: two
+  groups of gadgets that cancel only through a part of the circuit that is
+  neither diagonal nor Clifford, as in a gate with four or more controls
+  against Qiskit's recursive decomposition of it.
 - *Out of scope* (QA906 when forced): `up_to_global_phase=False`,
   `compare="measured"`, `assert_state`, and what is out of scope for every
   proof engine (layouts, qubit maps, dynamic circuits, a gate given as a
@@ -628,7 +644,8 @@ r.details["proof"]               # {"evidence": "zx-rewrite", "format": "qucert 
   cross-checked on against each other, can be by `tableau` and `zx`.
 - *Certificates.* A decision has a version 1.2 certificate with the
   derivation it found (a checker for 1.0 or 1.1 answers `unsupported` for
-  such a file). The derivation is replayed from the gate lists before it is
+  such a file), or a version 1.3 certificate when the derivation has a `pp`
+  step (a checker for 1.2 answers `unsupported` for that one). The derivation is replayed from the gate lists before it is
   returned, and one that would be beyond the limits of the format (work,
   file size, and the size of a diagram: at most `2**22` spiders and `2**22`
   edges at any time, section 34) is reported as "not decided". The search

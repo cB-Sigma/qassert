@@ -1056,7 +1056,7 @@ qassert.assert_state(qc, "ghz", engine="mps")       # this engine, or verdict "e
 qassert.equiv(a, b, engine="exact").confidence      # "proven": decided without floating point
 qassert.equiv(wide_a, wide_b).details["engine"]     # {"name": "tableau", "guarantee": "proven", ...}
 qassert.assert_state(qc16, target, engine="interval", certificate="proof.json")
-qassert.equiv(circuit, optimised, engine="zx", certificate="proof.json")   # a rewrite proof (qucert 1.2)
+qassert.equiv(circuit, optimised, engine="zx", certificate="proof.json")   # a rewrite proof (qucert 1.2 or 1.3)
 qassert.engines.available(details=True)             # the same list as `qassert engines`
 ```
 
@@ -1101,7 +1101,7 @@ byte-for-byte the same). Above that:
 
 **Proof engines.** `tableau`, `phasepoly`, `interval`, `symbolic` and `zx`
 are the proof methods of the certificate format (below; the first four of
-version 1.1, `zx` of version 1.2), run as the decision of the check. They differ from the other engines in one way: they answer `pass`
+version 1.1, `zx` of versions 1.2 and 1.3), run as the decision of the check. They differ from the other engines in one way: they answer `pass`
 or `fail` only when the method proves it, and otherwise do not decide.
 `engine="tableau"` on a claim it cannot settle is `inconclusive` (QA908), on a
 circuit outside its gate set `error` (QA906). A decision has confidence
@@ -1322,6 +1322,25 @@ qassert state c.qasm -t ghz --certificate proof.json --no-certificate-source   #
   in steps (`2^22`) and in the size of its diagrams (`2^22` spiders and
   `2^22` edges at any time), so that a checker's time and memory are
   bounded by the file; qassert hands out none beyond these.
+- **Version 1.3: the rule `pp`.** The seven rewrite rules of 1.2 add the
+  phases of two phase gadgets only when both are on the same wires. Some
+  identities need more: an `x` with three controls applied twice leaves 15
+  gadgets with phases `+-pi/4`, each on its own set of wires, that are the
+  identity only together (a "spider nest"). Version 1.3 (part IV of the
+  specification) adds one rule for that, *phase-polynomial rewriting*: a
+  step gives any number of gadgets new phases when their phase polynomial
+  stays the same function of the wires' bits modulo `2 pi`, which the
+  checker decides exactly, with the test that 1.1 has for CNOT+phase
+  circuits. The search turns to this rule only where the seven rules stop,
+  so a claim that had a 1.2 certificate gets the same one, byte for byte; a
+  derivation that uses the rule is a 1.3 file with the feature `zx-pp`, for
+  which a checker of version 1.2 answers `unsupported`, never `valid` or
+  `invalid`. With it every gate of the vocabulary, with every number of
+  controls that a rewrite proof takes (up to five), is proven against
+  itself (271 cases; 235 without the rule), among them
+  `c3x`, `c4x`, a `z` with three controls on either target, and controlled
+  `swap` and `iswap` with two or more controls.
+  `qassert.core._zxcheck` checks 1.3 files; `qucert` 0.2.0 does not yet.
 - **Not covered:** an equivalence that holds only within `atol` on more than
   8 qubits (the proofs for wide circuits are exact), strict global-phase
   passes of circuits outside the phase-polynomial gate set beyond 8 qubits,

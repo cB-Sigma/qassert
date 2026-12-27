@@ -1421,7 +1421,8 @@ table, so the gate list is derived, not trusted). Code:
   (`_cert11.not_linked`), and `details.certificate.source_not_linked` repeats
   it. Linking never turns a certificate into none.
 - ZX rewrite proofs are version 1.2 of the format (part III), with their own
-  modules and engine: see "Rewrite proofs".
+  modules and engine, and version 1.3 (part IV) adds one rule to them: see
+  "Rewrite proofs".
 - Tests: `tests/test_certificates_v11.py` (procedures against numpy/Qiskit,
   emitted certificates re-decided from their JSON, the examples in
   `docs/examples/v1.1/`). Schema: `schemas/qucert-v1.1.schema.json`.
@@ -1992,6 +1993,97 @@ the bound without them is above the limit, so the limit costs nothing on
 the way. It is a heuristic and not complete: when it ends without the
 identity nothing is known. It never reports a fail.
 
+**The rule `pp`** (format 1.3, part IV; `Diagram.rule_pp`,
+`Search.phase_polynomial`). The seven rules add two phases that are not
+multiples of `pi/2` only when they sit on the same set of spiders (`gf`), and
+section 37 of the format shows that this cannot prove a *spider nest*: the
+15, 31 or 63 gadgets with phases `+-pi/4`, `pi/8`, `pi/16` that a gate with a
+phase product of four, five or six wires leaves when it meets itself, which
+are the identity only as a polynomial identity. 36 of the 271 cases "a gate
+of the vocabulary with 0 to 5 controls against itself" had no derivation for
+that reason. Design:
+
+- *The rule is a re-phasing, not a removal.* A step lists leaves of gadgets
+  with new phases `pi m/2^k`; its condition is that
+  `sum_i (old_i - new_i) * parity(P_i)` is an even multiple of pi for every
+  assignment of bits to the spiders, decided by the monomial coefficients of
+  section 21.3 (every coefficient an even integer). Removal is the case "new
+  phase 0, then `copy`". Re-phasing costs a checker nothing more (the same
+  sums, from differences) and covers what removal does not: gadgets that are
+  not the identity but more than they need to be. A controlled `iswap`
+  against itself needs exactly that: a pivot carries gadgets onto sums of
+  spiders, where a controlled `s` on `u + v`, one on `v` and a controlled
+  `z` on both are a controlled `s` on `u`; a first version of the search,
+  which only looked for the new phases 0 and `pi/2`, closed 30 of the 36
+  cases and none of the six with `iswap`.
+- *The factor is 1.* Nothing is made or removed, so no scalar and no question
+  of a zero. The conditions on the gadgets (hub of phase 0, interior, hubs
+  pairwise different and not joined) are what makes the gadgets independent
+  factors `e^(i beta parity)`; the one instance that would go wrong without
+  them is two spiders that are each other's leaf and hub, which a step naming
+  both could turn into the number 0 (`pi/2` and `3 pi/2`).
+- *Cost is bounded before it is spent.* The number of sets a step sums over
+  can be astronomical (a hub with 100 neighbours and a phase with denominator
+  `2^29`). It is a closed formula of degrees and denominators, so the checker
+  computes it first, refuses above `2^22` (a limit on memory, like the limits
+  on the size of a diagram), charges it as work, and only then enumerates.
+  That puts a part of the condition after the work, which no other rule does;
+  section 40.4 fixes the order.
+- *The search* runs the 1.2 search unchanged first, and goes on with `pp`
+  from the diagram where that stopped, within the same work limit. For each
+  group of gadgets that share spiders it solves for new phases: a linear
+  system modulo `2^(K+1)`, one equation per set of at most `K + 1` spiders,
+  one unknown per gadget and one per spider (the phase of a spider enters and
+  leaves a step through `unfuse` and `id`). Elimination with the rows packed
+  into Python integers, pivots chosen by 2-adic valuation, and the columns
+  ordered so that the unknowns that are wanted 0 come last: gadgets on large
+  sets, and before all others the gadgets on a spider that the polynomial
+  does not depend on. The solution is applied only if it leaves fewer
+  gadgets with a phase, or fewer with a phase that is not a multiple of
+  `pi/2`. Systems above `2^22` coefficients are not attempted (a tenth of a
+  second).
+- *Version.* 1.3, with the feature `zx-pp` in `requires` so that a 1.2
+  checker stops with `unsupported` (`feature`). A derivation without a `pp`
+  step is written as 1.2 and is byte for byte what it was (the examples of
+  `docs/examples/v1.2` and the 56 proofs of the benchmark are unchanged).
+
+Tested (`tests/test_zx13.py`): on 1500 random diagrams with gadgets, a step
+is accepted exactly when (A) holds and the two polynomials agree on every
+assignment (brute force), and every accepted step leaves the numpy tensor of
+the diagram unchanged; `tests/zxspec.py` implements sections 40 to 42 from
+the text and agrees on every step, work count and refusal. What stays open:
+identities that hold only through Hadamard edges between spiders with phases
+that are not multiples of `pi/2` (a gate with four or more controls against
+Qiskit's decomposition, which for `c4x` is built with relative-phase
+Toffolis). The polynomial of a `pp` step is over independent bits, and those
+identities are not polynomial identities in them.
+
+Measured for the rule (`scripts/bench_zx.py --vocabulary`, and the benchmark
+below run with 0.5.0 and with this version):
+
+- every gate of the vocabulary against itself, with 0 to 5 controls, closed
+  and open, angles `pi/8` and in radians: 235 of 271 claims proven with the
+  seven rules, 271 of 271 with `pp`. The 36 are `x`, `y`, `z`, `h` with 3 to
+  5 controls and `swap`, `iswap` with 2 to 4. One `pp` step each (two for
+  `iswap` with 3 or 4 controls), of 15 to 135 entries and 64 to 2618 terms;
+  the largest work of a new proof is 22283. The search over all 271 takes
+  0.73 s with the seven rules and 0.84 s with `pp`, the 36 new proofs
+  included.
+- the 56 pairs of the benchmark below: all proven before and after, with the
+  same derivations (steps, work and certificate bytes are equal pair by
+  pair), in 19.2 s and 19.5 s for the proofs alone. `pp` is not reached by
+  any of them. In `auto` the 56 have the same verdicts; one pair (rotation
+  layers on 200 qubits) is decided by QCEC in 7 s in two runs of three and
+  by `zx` after QCEC's time limit in the third, with either version.
+- 250 random claims about a gate with 1 to 5 controls and a random control
+  state (against the same with `x` gates around closed controls, against
+  Qiskit's decomposition, against itself; 216 of them true): 163 proven
+  before, 205 now, none of the 34 false ones. The 11 true ones that are left
+  are gates with 4 or 5 controls against Qiskit's decomposition. On the
+  other families of that sweep (Clifford+T against rearranged, optimised and
+  PyZX-reduced versions, rotation layers, controlled global phases, wide
+  circuits; 1500 claims) nothing changed, in result or in time.
+
 **Why the size of a diagram is limited** (section 34, added as a
 clarification within 1.2). The work bounds time, not memory: `lc` on a
 spider with `k` neighbours makes up to `k (k - 1) / 2` edges, for `k` gates
@@ -2055,8 +2147,9 @@ are not for each other.
 
 **Certificates.** `_cert11` treats `zx-rewrite` as a fifth evidence type,
 tried last: `Proof.certificate` writes a version 1.2 file with the feature
-`zx-rewrite` in `requires` (29.1), with the program texts as for the other
-types. After a check by another engine a derivation is searched for only when
+`zx-rewrite` in `requires` (29.1), or a version 1.3 file with `zx-pp` as
+well when the derivation has a `pp` step (39.1), with the program texts as
+for the other types. After a check by another engine a derivation is searched for only when
 no 1.1 evidence proves the verdict, with the cap of `auto`; and where a
 certificate of version 1.0 or 1.1 exists, it is kept (the path that puts idle
 wires back, `link_sources`, calls the fallback without the rewrite method),
