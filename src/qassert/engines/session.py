@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Any, Callable, Sequence
 
 from qassert.engines import registry, select
-from qassert.engines.base import Engine, EngineUnsupported, guarantee_rank
+from qassert.engines.base import PROOF_OPERATIONS, Engine, EngineUnsupported, guarantee_rank
 from qassert.engines.select import Candidate, Strategy
 from qassert.engines.verdict import decide
 from qassert.result import CheckResult, Finding
@@ -222,20 +222,26 @@ class Session:
         self.reason: str = "no engine was run"
         self._backing: tuple[str, str | None] | None = None
         self._evidence: dict[str, float | None] = {}
+        #: proof engines that were run for this check and did not decide: ``{name, operation, reason}``
+        self.undecided: list[dict[str, Any]] = []
 
     # ---- used by the checks
 
-    def select(self, strategies: Sequence[Strategy]) -> Choice | None:
+    def select(self, strategies: Sequence[Strategy], *, only: str | None = None) -> Choice | None:
         """Choose the engine for one of ``strategies`` (most informative first).
 
         Returns None when ``auto`` finds no engine that supports the input: the
         check then reports that itself (typically "inconclusive", QA902).
         Raises :class:`EngineRefused` when a forced engine cannot run it.
-        A later call replaces the choice of an earlier one.
+        A later call replaces the choice of an earlier one. ``only`` restricts
+        ``auto`` to the strategies of that operation (the pool of a cross-check
+        still holds every strategy). Engines recorded by :meth:`retry` are not
+        chosen again.
         """
         engines = [registry.get(name) for name in registry.names()]
         self._backing = None
         self._evidence = {}
+        tried = [entry["name"] for entry in self.undecided]
         if self.forced:
             evaluation = select.evaluate(strategies, engines, respect_auto_limit=False)
             candidate = select.choose_forced(evaluation, self.requested)
@@ -246,11 +252,13 @@ class Session:
             self.reason = f"engine '{candidate.name}' was requested; it runs '{candidate.operation}'"
         else:
             evaluation = select.evaluate(
-                strategies, engines, respect_auto_limit=True, budget=self.budget, stop_at_first=not self.collect_all
+                strategies, engines, respect_auto_limit=True, budget=self.budget,
+                stop_at_first=not self.collect_all, only=only, without=tried,
             )
             self.evaluation = evaluation
             if self.collect_all:
-                self.pool = select.evaluate(strategies, engines, respect_auto_limit=False, budget=self.budget)
+                self.pool = select.evaluate(strategies, engines, respect_auto_limit=False, budget=self.budget,
+                                            respect_auto_cost=True)
             candidate = select.choose_auto(evaluation)
             if candidate is None:
                 self.choice = None
@@ -263,6 +271,30 @@ class Session:
             self.reason = _auto_reason(candidate, rivals)
         self.choice = Choice(candidate)
         return self.choice
+
+    def retry(self, strategies: Sequence[Strategy], reason: str, *, only: str | None = None) -> Choice | None:
+        """The selected (proof) engine did not decide: record that and choose again without it.
+
+        Returns the next choice, or None when there is none. A forced engine has no
+        successor: None is returned and the choice stays (the check reports
+        "inconclusive" for that engine).
+        """
+        choice = self.choice
+        if choice is not None:
+            self.undecided.append({"name": choice.name, "operation": choice.operation, "reason": str(reason)[:500]})
+        if self.forced:
+            # nothing was proved: the engine's declared guarantee backs no result of this check
+            self.back("heuristic", by="the proof engine did not decide")
+            return None
+        return self.select(strategies, only=only)
+
+    def snapshot(self) -> tuple[Any, ...]:
+        """The selection as it stands, for :meth:`restore` (a check that tries a proof engine after its own
+        engine did not decide puts the first selection back when the proof engine does not decide either)."""
+        return (self.choice, self.evaluation, self.pool, self.reason, self._backing, dict(self._evidence))
+
+    def restore(self, saved: tuple[Any, ...]) -> None:
+        self.choice, self.evaluation, self.pool, self.reason, self._backing, self._evidence = saved
 
     def back(self, guarantee: str, by: str | None = None) -> None:
         """State the guarantee of the result the verdict rests on (``by`` names what produced it)."""
@@ -300,6 +332,8 @@ class Session:
             selection["candidates"] = [c.to_dict() for c in sorted(self.evaluation.candidates, key=select.auto_key)]
             if self.evaluation.rejections:
                 selection["rejected"] = [r.to_dict() for r in self.evaluation.rejections]
+        if self.undecided:
+            selection["undecided"] = [dict(entry) for entry in self.undecided]
         info["selection"] = selection
         return info
 
@@ -415,6 +449,22 @@ def finalize(result: CheckResult, session: Session) -> CheckResult:
     return result
 
 
+def undecided_result(tool: str, engine: str, reason: str, metrics: dict[str, Any], details: dict[str, Any],
+                     findings: Sequence[Finding] = ()) -> CheckResult:
+    """The result of a check whose (forced) proof engine did not decide: "inconclusive", QA908."""
+    message = f"Engine '{engine}' did not decide the check: {reason}."
+    finding = Finding(
+        "QA908",
+        message,
+        severity="warning",
+        hint="A proof engine reports pass or fail only when its method proves it. Use engine='auto' to let "
+        "qassert try the other engines.",
+        data={"engine": engine, "reason": reason},
+    )
+    return CheckResult(tool, "inconclusive", message, confidence="none", metrics=metrics,
+                       findings=[finding] + list(findings), details=details)
+
+
 def no_engine(result: CheckResult, reason: str, requested: str | None = None) -> CheckResult:
     """Record ``details.engine`` on a result no engine was involved in."""
     selection: dict[str, Any] = {"mode": "none", "reason": reason}
@@ -453,10 +503,21 @@ def run(tool: str, engine: Any, body: Callable[[Session], CheckResult]) -> Check
     problem = _request_error(tool, engine)
     if problem is not None:
         return no_engine(problem, "the engine argument was rejected", requested=str(engine))
+    _forget_memories()
     if engine == CROSS_CHECK:
         return _cross_check(tool, body)
     session = Session(tool, engine)
     return finalize(_run_body(session, body), session)
+
+
+def _forget_memories() -> None:
+    """Empty what the proof engines remember about circuit objects between an estimate and a run: a check
+    reads the circuits it is given, also when the same objects were changed since the last check."""
+    import sys
+
+    module = sys.modules.get("qassert.core._cert11")
+    if module is not None:
+        module.forget_lowered()
 
 
 # --------------------------------------------------------------------------- cross-check
@@ -483,18 +544,52 @@ def _cross_check(tool: str, body: Callable[[Session], CheckResult]) -> CheckResu
         # rejected before any engine ran (bad input), or no engine supports the input
         first.details["engine"]["cross_check"] = {"engines": [], "agree": None, "status": "not_run"}
         return first
-    one, two = select.choose_pair(probe.pool)
-    assert one is not None
     auto_name = probe.choice.name
+    # A proof engine may not decide. One that did not is not a member of the pair: the next candidate takes
+    # its place (the ones `auto` already tried are left out from the start).
+    skipped = {entry["name"] for entry in probe.undecided}
+    done: dict[str, tuple[CheckResult, Session]] = {}
+    replaced: list[dict[str, Any]] = [dict(entry) for entry in probe.undecided]
+    while True:
+        one, two = select.choose_pair(probe.pool, without=skipped)
+        if one is None:
+            # every candidate was a proof engine that did not decide
+            first.details["engine"]["cross_check"] = {"engines": [], "agree": None, "status": "not_run",
+                                                      "undecided": replaced}
+            return first
+        if two is None:
+            break
+        runs: list[tuple[CheckResult, Session]] = []
+        again = False
+        for candidate in (one, two):
+            if candidate.name == auto_name and candidate.operation == probe.choice.operation:
+                runs.append((first, probe))
+                continue
+            if candidate.name not in done:
+                session = Session(tool, candidate.name, mode=CROSS_CHECK)
+                done[candidate.name] = (finalize(_run_body(session, body), session), session)
+            result, session = done[candidate.name]
+            if candidate.operation in PROOF_OPERATIONS and result.verdict == "inconclusive":
+                skipped.add(candidate.name)
+                replaced.append({"name": candidate.name, "operation": candidate.operation,
+                                 "reason": result.summary[:500]})
+                again = True
+                break
+            runs.append((result, session))
+        if not again:
+            break
 
     if two is None:
         engine_info = first.details["engine"]
         engine_info["cross_check"] = {"engines": [_member(first, probe)], "agree": None, "status": "single_engine"}
+        if replaced:
+            engine_info["cross_check"]["undecided"] = replaced
         if first.verdict == "error":
             return first
         others = sorted({c.name for c in probe.pool.candidates} - {auto_name})
         why = (
             f"the other engine(s) that support it ({', '.join(others)}) share its implementation"
+            + (" or did not decide" if replaced else "")
             if others
             else "no other engine supports it"
         )
@@ -515,13 +610,6 @@ def _cross_check(tool: str, body: Callable[[Session], CheckResult]) -> CheckResu
         first.findings = [finding] + list(first.findings)
         return first
 
-    runs: list[tuple[CheckResult, Session]] = []
-    for candidate in (one, two):
-        if candidate.name == auto_name and candidate.operation == probe.choice.operation:
-            runs.append((first, probe))
-            continue
-        session = Session(tool, candidate.name, mode=CROSS_CHECK)
-        runs.append((finalize(_run_body(session, body), session), session))
     # report on the result of the engine `auto` would have used when it is one of the two
     order = sorted(range(2), key=lambda i: (runs[i][1] is not probe, i))
     (primary, primary_session), (secondary, secondary_session) = runs[order[0]], runs[order[1]]
@@ -535,6 +623,8 @@ def _cross_check(tool: str, body: Callable[[Session], CheckResult]) -> CheckResu
         f"'{members[0]['name']}' ({members[0]['guarantee']}) and '{members[1]['name']}' ({members[1]['guarantee']})"
     )
     block: dict[str, Any] = {"engines": members, "agree": verdicts[0] == verdicts[1], "status": "run"}
+    if replaced:
+        block["undecided"] = replaced
     engine_info["cross_check"] = block
 
     if set(verdicts) == {"pass", "fail"}:

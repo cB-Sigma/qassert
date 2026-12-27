@@ -16,8 +16,13 @@ forced (``engine="<name>"``)
 
 ``cross-check``
     All candidates of all strategies are pooled and ordered by guarantee, then
-    strategy, cost, built-in first and name; the first one and the next one that is
-    *independent* of it (different ``implementation``) are both run.
+    strategy, cost, built-in first and name, the proof engines after the
+    others; the first one and the next one that is *independent* of it
+    (different ``implementation``) are both run. A proof engine that does not
+    decide is replaced by the next candidate.
+
+Proof engines (operations ``state_proof`` and ``equivalence_proof``) may not
+decide; the check then selects again without them (``Session.retry``).
 
 This module imports nothing heavy.
 """
@@ -30,7 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
 from qassert.engines import registry
-from qassert.engines.base import Engine, guarantee_rank
+from qassert.engines.base import PROOF_OPERATIONS, Engine, guarantee_rank
 
 #: Largest cost ``auto`` accepts (None: no limit beyond the engines' own). Costs are in
 #: "complex amplitude updates", see ``Engine.estimate``. When None, the environment variable
@@ -122,9 +127,11 @@ def auto_key(c: Candidate) -> tuple[int, int, float, bool, str]:
     return (c.strategy, guarantee_rank(c.guarantee), c.cost, not c.builtin, c.name)
 
 
-def pool_key(c: Candidate) -> tuple[int, int, float, bool, str]:
-    """Order in which ``cross-check`` picks its pair (strongest guarantee first)."""
-    return (guarantee_rank(c.guarantee), c.strategy, c.cost, not c.builtin, c.name)
+def pool_key(c: Candidate) -> tuple[bool, int, int, float, bool, str]:
+    """Order in which ``cross-check`` picks its pair: the engines that compute the compared object first
+    (strongest guarantee first), then the proof engines (operations ``state_proof`` / ``equivalence_proof``),
+    which so become a partner exactly where no second independent engine of the first kind supports the input."""
+    return (c.operation in PROOF_OPERATIONS, guarantee_rank(c.guarantee), c.strategy, c.cost, not c.builtin, c.name)
 
 
 def evaluate_strategy(
@@ -134,8 +141,15 @@ def evaluate_strategy(
     *,
     respect_auto_limit: bool,
     budget: float | None = None,
+    respect_auto_cost: bool | None = None,
 ) -> Evaluation:
-    """Ask every engine that declares ``strategy.operation`` for an estimate."""
+    """Ask every engine that declares ``strategy.operation`` for an estimate.
+
+    ``respect_auto_limit`` applies the width limits that only ``auto`` obeys; ``respect_auto_cost``
+    (default: the same) applies ``Capability.auto_max_cost``, which ``cross-check`` obeys as well.
+    """
+    if respect_auto_cost is None:
+        respect_auto_cost = respect_auto_limit
     out = Evaluation()
     operation = strategy.operation
     for engine in engines:
@@ -173,6 +187,11 @@ def evaluate_strategy(
             total += float(cost)
         if reason is None and budget is not None and total > budget:
             reason = f"estimated cost {total:.3g} is over the budget {budget:.3g}"
+        if reason is None and respect_auto_cost and cap.auto_max_cost is not None and total > cap.auto_max_cost:
+            reason = (
+                f"estimated cost {total:.3g} is above what 'auto' and 'cross-check' spend on this engine "
+                f"({cap.auto_max_cost:.3g}); engine='{name}' runs it"
+            )
         if reason is not None:
             out.rejections.append(Rejection(name, operation, reason))
         else:
@@ -208,11 +227,24 @@ def evaluate(
     respect_auto_limit: bool,
     budget: float | None = None,
     stop_at_first: bool = False,
+    respect_auto_cost: bool | None = None,
+    only: str | None = None,
+    without: Iterable[str] = (),
 ) -> Evaluation:
-    """Evaluate strategies in order; with ``stop_at_first`` stop after the first that has a candidate."""
+    """Evaluate strategies in order; with ``stop_at_first`` stop after the first that has a candidate.
+
+    ``only``: evaluate just the strategies of that operation (indices are kept). ``without``: names of
+    engines that are left out (they were tried for this check and did not decide).
+    """
     out = Evaluation()
+    skipped = frozenset(without)
+    if skipped:
+        engines = [engine for engine in engines if engine.name not in skipped]
     for index, strategy in enumerate(strategies):
-        part = evaluate_strategy(index, strategy, engines, respect_auto_limit=respect_auto_limit, budget=budget)
+        if only is not None and strategy.operation != only:
+            continue
+        part = evaluate_strategy(index, strategy, engines, respect_auto_limit=respect_auto_limit, budget=budget,
+                                 respect_auto_cost=respect_auto_cost)
         out.candidates.extend(part.candidates)
         out.rejections.extend(part.rejections)
         if stop_at_first and part.candidates:
@@ -235,10 +267,14 @@ def independent(a: Engine, b: Engine) -> bool:
     return a.name != b.name and a.implementation != b.implementation
 
 
-def choose_pair(evaluation: Evaluation) -> tuple[Candidate | None, Candidate | None]:
-    """The two strongest independent candidates (one per engine); the second is None when there is none."""
+def choose_pair(evaluation: Evaluation, without: Iterable[str] = ()) -> tuple[Candidate | None, Candidate | None]:
+    """The two strongest independent candidates (one per engine); the second is None when there is none.
+    ``without``: engine names to leave out."""
     best: dict[str, Candidate] = {}
+    skipped = frozenset(without)
     for c in sorted(evaluation.candidates, key=pool_key):
+        if c.name in skipped:
+            continue
         best.setdefault(c.name, c)
     pool = sorted(best.values(), key=pool_key)
     if not pool:

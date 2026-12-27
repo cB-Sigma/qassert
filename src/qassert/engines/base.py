@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 # --------------------------------------------------------------------------- guarantees
 
@@ -72,6 +72,18 @@ EXACT_STATE = "exact_state"
 #: :class:`ExactArray` of shape ``(2**n, 2**n)`` (rows are outputs).
 EXACT_UNITARY = "exact_unitary"
 
+#: A decision of ``assert_state``'s own criterion with a proof: ``prove_state(claim, atol=)`` for a
+#: :class:`StateClaim` returns a :class:`ProofOutcome`.
+STATE_PROOF = "state_proof"
+#: A decision of ``equiv``'s own criterion with a proof: ``prove_equivalence(claim, atol=)`` for an
+#: :class:`EquivalenceClaim` returns a :class:`ProofOutcome`.
+EQUIVALENCE_PROOF = "equivalence_proof"
+
+#: The operations that decide a check's criterion themselves and hand back the evidence (the
+#: ``qucert`` 1.1 proof methods). Their input is the claim: the ``QuantumCircuit`` objects as given
+#: and what is asserted about them.
+PROOF_OPERATIONS: frozenset[str] = frozenset({STATE_PROOF, EQUIVALENCE_PROOF})
+
 OPERATIONS: tuple[str, ...] = (
     STATEVECTOR,
     TRAJECTORY,
@@ -84,11 +96,13 @@ OPERATIONS: tuple[str, ...] = (
     QUERY_STATE,
     EXACT_STATE,
     EXACT_UNITARY,
+    STATE_PROOF,
+    EQUIVALENCE_PROOF,
 )
 
 #: Gate sets an engine can declare. The vocabulary is open (any string is accepted); these are the
 #: ones qassert itself uses.
-GATE_SETS: tuple[str, ...] = ("any", "clifford", "clifford+t", "clifford+t+pi/2^k")
+GATE_SETS: tuple[str, ...] = ("any", "clifford", "clifford+t", "clifford+t+pi/2^k", "clifford-form", "cnot+diagonal")
 
 #: Names that select a mode instead of an engine; no engine may use them.
 RESERVED_NAMES: tuple[str, ...] = ("auto", "cross-check")
@@ -124,6 +138,11 @@ class Capability:
     as rejected); a forced engine and ``engine="cross-check"`` ignore it. It is
     for engines that are only worth using where another engine stops, so that
     installing them changes nothing below that width.
+    ``auto_max_cost`` keeps ``engine="auto"`` and ``engine="cross-check"`` from
+    using the engine for this operation when its estimate is above that cost
+    (it is then listed as rejected); a forced engine ignores it. It is for
+    engines whose run time has no other bound: ``auto`` only spends on them
+    what is cheap.
     """
 
     operation: str
@@ -132,6 +151,7 @@ class Capability:
     max_qubits: int | None = None
     notes: str = ""
     auto_min_qubits: int | None = None
+    auto_max_cost: float | None = None
 
     def __post_init__(self) -> None:
         guarantee_rank(self.guarantee)
@@ -140,6 +160,10 @@ class Capability:
         low = self.auto_min_qubits
         if low is not None and (isinstance(low, bool) or not isinstance(low, int) or low < 0):
             raise ValueError(f"auto_min_qubits must be an integer >= 0 or None, got {low!r}")
+        top = self.auto_max_cost
+        if top is not None and (isinstance(top, bool) or not isinstance(top, (int, float)) or math.isnan(top)
+                                or top < 0):
+            raise ValueError(f"auto_max_cost must be a number >= 0 or None, got {top!r}")
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -152,6 +176,8 @@ class Capability:
             out["notes"] = self.notes
         if self.auto_min_qubits is not None:
             out["auto_min_qubits"] = self.auto_min_qubits
+        if self.auto_max_cost is not None:
+            out["auto_max_cost"] = self.auto_max_cost
         return out
 
 
@@ -252,6 +278,87 @@ class ExactArray:
         return _cyclo.to_complex(self.coefficients, self.order, self.exponent)
 
 
+@dataclass(frozen=True, eq=False)
+class StateClaim:
+    """What ``assert_state`` asserts, as a proof engine receives it (operation ``state_proof``).
+
+    ``circuit`` is the ``QuantumCircuit`` as given: static, unitary, without a
+    transpiler layout (final measurements are ignored). ``target`` is a named
+    state, a ``QuantumCircuit`` on ``len(qubits)`` qubits, or a
+    ``{bitstring: probability}`` dict. ``qubits`` are the compared qubits
+    (None: all, in order). The claim is the check's criterion at the ``atol``
+    passed to ``prove_state``.
+    """
+
+    circuit: Any
+    target: Any
+    qubits: tuple[int, ...] | None = None
+    up_to_global_phase: bool = True
+
+    @property
+    def num_qubits(self) -> int:
+        return int(getattr(self.circuit, "num_qubits", 0) or 0)
+
+
+@dataclass(frozen=True, eq=False)
+class EquivalenceClaim:
+    """What ``equiv`` asserts, as a proof engine receives it (operation ``equivalence_proof``).
+
+    ``a`` and ``b`` are the ``QuantumCircuit`` objects as given: static,
+    unitary, without a transpiler layout (final measurements are ignored); the
+    narrower one is taken to be padded with idle qubits. ``measured``: the
+    comparison of measured circuits (``U_b = D U_a`` with ``D`` diagonal), in
+    which ``up_to_global_phase`` plays no part.
+    """
+
+    a: Any
+    b: Any
+    up_to_global_phase: bool = True
+    measured: bool = False
+
+    @property
+    def num_qubits(self) -> int:
+        return max(int(getattr(c, "num_qubits", 0) or 0) for c in (self.a, self.b))
+
+
+@dataclass(frozen=True)
+class ProofOutcome:
+    """What a proof engine reports for one claim (operations ``state_proof`` / ``equivalence_proof``).
+
+    ``verdict`` is ``"pass"`` or ``"fail"`` only when the engine has *proved*
+    that the check's own criterion holds, respectively is violated, at the
+    given ``atol``; ``None`` means "not decided" (``reason`` says why), and is
+    the only thing an engine may report for a claim its method does not settle.
+    ``evidence`` names the proof method (an evidence type of the ``qucert``
+    format, ``docs/certificates.md`` part II). ``scope`` is ``"float"`` when
+    the proof covers the circuits with their float angles, ``"interpreted"``
+    when it covers them with the angles read as multiples of ``pi/2^k`` (the
+    reading the ``exact`` engine applies). ``certificate`` (optional) builds
+    the certificate from the evidence the decision was made with:
+    ``certificate(sources)`` returns the certificate dict or raises an
+    exception whose message says why there is none; ``sources`` is
+    ``Request.sources`` of :mod:`qassert.certificate`. ``details`` is recorded
+    as ``details.proof`` of the result.
+    """
+
+    verdict: str | None
+    evidence: str
+    scope: str | None = None
+    reason: str | None = None
+    certificate: Callable[[Any], Any] | None = None
+    details: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.verdict not in ("pass", "fail", None):
+            raise ValueError(f"a proof outcome is 'pass', 'fail' or None (not decided), got {self.verdict!r}")
+        if self.verdict is not None and self.scope not in ("float", "interpreted"):
+            raise ValueError(f"a decided proof outcome has scope 'float' or 'interpreted', got {self.scope!r}")
+
+    @property
+    def decided(self) -> bool:
+        return self.verdict is not None
+
+
 class EngineUnsupported(Exception):
     """Raised by an operation when the engine cannot handle this particular input.
 
@@ -303,7 +410,8 @@ class Engine(ABC):
 
         ``circuit`` is a :class:`qassert.core._sim.Prepared` (a flat list of
         unitary operations) for every operation except ``"dynamic"``, where it is
-        the ``qiskit.QuantumCircuit`` itself. ``num_qubits`` overrides the
+        the ``qiskit.QuantumCircuit`` itself, and the proof operations, where it
+        is the claim (:class:`StateClaim`, :class:`EquivalenceClaim`). ``num_qubits`` overrides the
         simulated width when the check simulates fewer or more wires than the
         circuit has. The cost unit is "complex amplitude updates" (one gate on a
         20-qubit statevector is about ``2**20``); it only has to be comparable
@@ -394,6 +502,22 @@ class Engine(ABC):
         phase included."""
         raise EngineUnsupported(f"engine '{self.name}' does not implement '{EXACT_UNITARY}'")
 
+    def prove_state(self, claim: StateClaim, *, atol: float) -> ProofOutcome:
+        """Decide ``assert_state`` for ``claim`` at ``atol`` with a proof.
+
+        Returns a :class:`ProofOutcome`: pass or fail only when proved, else
+        not decided. Must not guess.
+        """
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{STATE_PROOF}'")
+
+    def prove_equivalence(self, claim: EquivalenceClaim, *, atol: float) -> ProofOutcome:
+        """Decide ``equiv`` for ``claim`` at ``atol`` with a proof.
+
+        Returns a :class:`ProofOutcome`: pass or fail only when proved, else
+        not decided. Must not guess.
+        """
+        raise EngineUnsupported(f"engine '{self.name}' does not implement '{EQUIVALENCE_PROOF}'")
+
 
 class QueryState(ABC):
     """What ``Engine.query_state`` returns: a state on ``num_qubits`` qubits that answers queries.
@@ -447,6 +571,8 @@ _METHOD_OF = {
     QUERY_STATE: "query_state",
     EXACT_STATE: "exact_state",
     EXACT_UNITARY: "exact_unitary",
+    STATE_PROOF: "prove_state",
+    EQUIVALENCE_PROOF: "prove_equivalence",
 }
 
 

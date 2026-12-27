@@ -1067,8 +1067,11 @@ def equiv(
     docstring). For instrument comparisons it bounds the diamond distance.
 
     ``engine`` chooses what does the work: ``"auto"`` (default: as ``method``
-    says), an engine name (``"statevector"`` is the dense-operator method,
-    ``"qcec"`` the QCEC method, ``"branch"`` the instrument comparison; verdict
+    says; with ``method="auto"`` and more than 10 qubits a proof engine first
+    when its proof is cheap, then QCEC), an engine name (``"statevector"`` is
+    the dense-operator method, ``"qcec"`` the QCEC method, ``"branch"`` the
+    instrument comparison, ``"tableau"`` / ``"phasepoly"`` / ``"interval"`` /
+    ``"symbolic"`` a proof or "inconclusive"; verdict
     "error" with QA906 when the engine cannot handle the input) or
     ``"cross-check"`` (two independent engines must agree). ``details.engine``
     records what ran. See :mod:`qassert.engines`.
@@ -1077,8 +1080,11 @@ def equiv(
     (:mod:`qassert.certificate`, format in ``docs/certificates.md``): ``True``
     returns it as ``result.certificate``, a path also writes it to that file.
     A result of confidence ``proven`` (``engine="exact"``) has a version 1.0
-    certificate; for another pass or fail a version 1.1 certificate is built
-    where a proof of the verdict exists (:mod:`qassert.core._cert11`);
+    certificate; a result that a proof engine decided (``tableau``,
+    ``phasepoly``, ``interval``, ``symbolic``: :mod:`qassert.engines.proof`)
+    has a version 1.1 certificate made of the evidence it decided with; for
+    another pass or fail a version 1.1 certificate is built where a proof of
+    the verdict exists (:mod:`qassert.core._cert11`);
     ``details.certificate`` says whether it was emitted and, if not, why.
     """
     from qassert import certificate as _certificate
@@ -1100,11 +1106,16 @@ def equiv(
                     "the certificate argument was rejected",
                 )
 
+            # engine="symbolic" with unbound parameters asks for the proof for all parameter values: the
+            # checks at single bindings (samples, counterexamples) are then the ordinary ones
+            all_values = bindings is None and engine == "symbolic" and _symbolic_engine_available()
+            member_engine = "auto" if all_values else engine
+
             def plain(x: Any, y: Any) -> CheckResult:
                 return equiv(
                     x, y, up_to_global_phase=up_to_global_phase, method=method, timeout=timeout, atol=atol,
                     compare=compare, input_qubits=input_qubits, output_qubits=output_qubits,
-                    output_clbits=output_clbits, engine=engine,
+                    output_clbits=output_clbits, engine=member_engine,
                 )
 
             if bindings is not None:
@@ -1112,6 +1123,7 @@ def equiv(
             return _params.symbolic_equiv(
                 a, b, plain, up_to_global_phase=bool(up_to_global_phase),
                 instrument=any(x is not None for x in (input_qubits, output_qubits, output_clbits)),
+                forced=all_values,
             )
     try:
         request = _certificate.parse_request(certificate)
@@ -1161,6 +1173,12 @@ def equiv(
         )
 
     return _certificate.finish(result, collector, fallback)
+
+
+def _symbolic_engine_available() -> bool:
+    from qassert.engines import registry
+
+    return "symbolic" in registry.names()
 
 
 def _equiv(
@@ -1296,13 +1314,35 @@ def _equiv(
         strategies.append(Strategy(_engines.EXACT_UNITARY, (pa, pb), auto_max_qubits=AUTO_EXACT_QUBITS))
         limit = AUTO_OPERATOR_QUBITS if method == "auto" else None
         strategies.append(Strategy(_engines.UNITARY, (pa, pb), auto_max_qubits=limit))
+    if method == "auto":
+        # a proof of the claim about the circuits as given (the qucert 1.1 proof methods): `auto` takes it
+        # before an equivalence checker when it is cheap, and goes on when the proof engine does not decide
+        claim = _engines.EquivalenceClaim(a, b, bool(up_to_global_phase), bool(measured))
+        strategies.append(Strategy(_engines.EQUIVALENCE_PROOF, (claim,)))
     if method in ("auto", "qcec"):
         strategies.append(Strategy(_engines.EQUIVALENCE, (pa, pb)))
     choice = session.select(strategies)
+    proved: CheckResult | None = None
+    while choice is not None and choice.operation == _engines.EQUIVALENCE_PROOF:
+        attempt = _proof_check(
+            claim, pa, pb, frame, atol, up_to_global_phase, measured, metrics, details, info, choice, session,
+            certificate,
+        )
+        if isinstance(attempt, CheckResult):
+            proved = attempt
+            break
+        following = session.retry(strategies, attempt)
+        if following is None and session.forced:
+            details["method"] = choice.name
+            proved = _session.undecided_result(TOOL, choice.name, attempt, metrics, details, info)
+            break
+        choice = following
     use_operator = (
         method == "operator" if choice is None else choice.operation in (_engines.UNITARY, _engines.EXACT_UNITARY)
     )
-    if choice is None:
+    if proved is not None:
+        result = proved
+    elif choice is None:
         if use_operator:
             message = f"{n} qubits is too large for method='operator' (limit {MAX_OPERATOR_QUBITS})."
             hint = "Use method='auto' or method='qcec'."
@@ -1585,6 +1625,143 @@ def _operator_check(
     summary = f"The circuits are not equivalent{tail} (process fidelity {fmt(process_fidelity)})"
     summary += f"; likely cause: {findings[1].message}" if len(findings) > 1 else "."
     return done("fail", summary, findings)
+
+
+#: A proven pass is contradicted by the probe inputs when they show a distance above atol by more than this.
+PROOF_TRIPWIRE = 1e-9
+
+
+def _proof_check(
+    claim: Any,
+    pa: Prepared,
+    pb: Prepared,
+    frame: _Frame,
+    atol: float,
+    up_to_global_phase: bool,
+    measured: bool,
+    metrics: dict[str, Any],
+    details: dict[str, Any],
+    info: list[Finding],
+    choice: Any,
+    session: Any,
+    certificate: Any = None,
+) -> CheckResult | str:
+    """Equivalence decided by a proof engine (operation ``equivalence_proof``).
+
+    Returns the result when the engine proved a pass or a fail, else the reason
+    why it did not decide (the caller then selects another engine). The verdict
+    is the engine's proof alone. Up to ``MAX_PROBE_QUBITS`` qubits the probe
+    inputs of the QCEC method are simulated as well, with the built-in dense
+    kernel: they give the global phase and the counterexample of the diagnosis,
+    and they are a tripwire (a proven pass that a simulated input contradicts
+    is an engine fault, verdict "error"); they never decide.
+    """
+    name = choice.name
+    try:
+        outcome = choice.engine.prove_equivalence(claim, atol=atol)
+    except _engines.EngineUnsupported as exc:
+        return f"it cannot take these circuits ({exc})"
+    if not isinstance(outcome, _engines.ProofOutcome):
+        raise _session.EngineFailure(name, "prove_equivalence", TypeError(f"returned {outcome!r}, not a ProofOutcome"))
+    if outcome.verdict is None:
+        return outcome.reason or "its method does not settle this claim"
+    n = frame.n
+    details["method"] = name
+    details["proof"] = dict(outcome.details or {"evidence": outcome.evidence, "scope": outcome.scope})
+    label = f"proof by {outcome.evidence}, engine '{name}'"
+    probes = _run_probes(pa, pb, frame, atol) if n <= MAX_PROBE_QUBITS else None
+    cex = None
+    theta = None
+    if probes is not None:
+        details["probes"] = {
+            "inputs_simulated": probes.count,
+            "min_output_fidelity": probes.min_fidelity,
+            "operator_distance_lower_bound": probes.measured_bound if measured else probes.entry_bound,
+        }
+        cex = probes.measured_counterexample if measured else probes.counterexample
+        theta = probes.global_phase
+        # rigorous lower bounds on the distance the claim is about, from float simulation: a contradiction is
+        # one that rounding cannot explain
+        bound = (
+            probes.measured_bound if measured
+            else probes.entry_bound if up_to_global_phase
+            else max(probes.entry_bound, probes.strict_bound)
+        )
+        if outcome.verdict == "pass" and bound > atol + PROOF_TRIPWIRE:
+            raise _session.EngineFailure(name, "prove_equivalence", RuntimeError(
+                "its proof of a pass is contradicted by the exact simulation of a probe input (outputs differ by "
+                "more than atol)"))
+    findings: list[Finding] = []
+    tail = " as measured circuits" if measured else ""
+    if outcome.verdict == "pass":
+        if measured:
+            summary = f"The circuits are equivalent as measured circuits ({label})."
+        elif not up_to_global_phase:
+            summary = f"The circuits are equivalent, global phase included ({label})."
+        elif theta is not None and abs(np.exp(1j * theta) - 1.0) > max(atol, 1e-9):
+            details["global_phase_radians"] = theta
+            findings.append(_phase_only_finding(theta, True))
+            summary = f"The circuits are equivalent up to a global phase ({fmt(theta)} rad) ({label})."
+        elif theta is not None:
+            details["global_phase_radians"] = theta
+            summary = f"The circuits are equivalent ({label})."
+        else:
+            summary = f"The circuits are equivalent up to a global phase ({label})."
+    else:
+        phase_only = False
+        if not up_to_global_phase and not measured:
+            # is the difference a global phase alone? (the same engine, the claim up to a phase)
+            try:
+                loose = choice.engine.prove_equivalence(
+                    _engines.EquivalenceClaim(claim.a, claim.b, True, False), atol=atol)
+                phase_only = isinstance(loose, _engines.ProofOutcome) and loose.verdict == "pass"
+            except _engines.EngineUnsupported:
+                phase_only = False
+        if phase_only:
+            summary = f"The circuits differ by a global phase and up_to_global_phase=False ({label})."
+            if theta is not None:
+                details["global_phase_radians"] = theta
+                findings.append(_phase_only_finding(theta, False))
+            else:
+                findings.append(Finding(
+                    "QA204",
+                    "The circuits differ only by a global phase.",
+                    hint="A global phase is not observable. Pass up_to_global_phase=True to ignore it, "
+                    "or adjust circuit.global_phase.",
+                ))
+        else:
+            summary = f"The circuits are not equivalent{tail} ({label})."
+            findings.append(_not_equivalent_finding(cex, None, measured))
+    result = CheckResult(
+        TOOL,
+        outcome.verdict,  # type: ignore[arg-type]
+        summary,
+        confidence="proven",
+        metrics=metrics,
+        findings=findings + info,
+        details=details,
+    )
+    if certificate is not None:
+        _offer_proof_certificate(certificate, result, outcome)
+    return result
+
+
+def _offer_proof_certificate(collector: Any, result: CheckResult, outcome: Any) -> None:
+    """Give ``collector`` the certificate of a proof engine's decision (or the reason there is none)."""
+    if outcome.certificate is None:
+        collector.offer(result, "the engine that proved the verdict does not provide a certificate")
+        return
+    try:
+        collector.offer(result, outcome.certificate(collector.request.sources))
+    except Exception as exc:  # noqa: BLE001 - the verdict is proven without its certificate
+        from qassert.core import _cert11
+
+        if isinstance(exc, _cert11.Declined):
+            collector.offer(result, str(exc)[:2000])
+        else:
+            collector.offer(
+                result, f"internal error while building the certificate ({type(exc).__name__}: {exc})"[:500]
+            )
 
 
 class _Matrices:
