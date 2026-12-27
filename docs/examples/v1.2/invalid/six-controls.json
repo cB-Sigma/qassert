@@ -1,0 +1,47 @@
+{
+  "qucert_version": "1.2",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 7,
+      "gates": [
+        {"g": "x", "q": [6], "c": [[0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [5, 1]]}
+      ],
+      "sha256": "0291306f72106539f5d7e5f8d23670aeb3d7cffae95676f5b593aa2e9d404625"
+    },
+    "b": {
+      "num_qubits": 7,
+      "gates": [
+        {"g": "x", "q": [6], "c": [[0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [5, 1]]}
+      ],
+      "sha256": "0291306f72106539f5d7e5f8d23670aeb3d7cffae95676f5b593aa2e9d404625"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": []
+  },
+  "context": {
+    "description": "An x with six controls: its translation needs a phase product of seven wires, above the limit of six: invalid gate_set"
+  },
+  "sha256": "7b541191f2041046891ac2f92746c45b8ab4aaf31344dd06de8fb9976871ca15",
+  "requires": ["zx-rewrite"]
+}

@@ -1,0 +1,110 @@
+{
+  "qucert_version": "1.2",
+  "generator": {
+    "name": "qassert",
+    "version": "0.4.0"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 3,
+      "gates": [
+        {"g": "x", "q": [2], "c": [[0, 1], [1, 1]]}
+      ],
+      "sha256": "2d159876a9ff6cc14a33d901701a2cef00f580795f3d1bfa8d02145b773dd9d7",
+      "source": {
+        "format": "qasm2-flat",
+        "sha256": "a4bd4a7b065d69aa89ebedacb6d499dc6dfa77cb051c471a68caa7650b49bf13",
+        "size": 67,
+        "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[3];\nccx q[0],q[1],q[2];\n",
+        "name": "toffoli.qasm"
+      }
+    },
+    "b": {
+      "num_qubits": 3,
+      "gates": [
+        {"g": "h", "q": [2]},
+        {"g": "x", "q": [2], "c": [[1, 1]]},
+        {"g": "tdg", "q": [2]},
+        {"g": "x", "q": [2], "c": [[0, 1]]},
+        {"g": "t", "q": [2]},
+        {"g": "x", "q": [2], "c": [[1, 1]]},
+        {"g": "tdg", "q": [2]},
+        {"g": "x", "q": [2], "c": [[0, 1]]},
+        {"g": "t", "q": [1]},
+        {"g": "t", "q": [2]},
+        {"g": "h", "q": [2]},
+        {"g": "x", "q": [1], "c": [[0, 1]]},
+        {"g": "t", "q": [0]},
+        {"g": "tdg", "q": [1]},
+        {"g": "x", "q": [1], "c": [[0, 1]]}
+      ],
+      "sha256": "4608ff39923d84faec11f1f46ad9af1981962707eb4ee71cdc618bc7b1bbc0e5",
+      "source": {
+        "format": "qasm2-flat",
+        "sha256": "3da3cabd4c09eb41fc2105d620ab177cee8502f9eca8b01148ab122b8d9f6165",
+        "size": 209,
+        "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[3];\nh q[2];\ncx q[1],q[2];\ntdg q[2];\ncx q[0],q[2];\nt q[2];\ncx q[1],q[2];\ntdg q[2];\ncx q[0],q[2];\nt q[1];\nt q[2];\nh q[2];\ncx q[0],q[1];\nt q[0];\ntdg q[1];\ncx q[0],q[1];\n",
+        "name": "toffoli_clifford_t.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": [
+      ["unfuse", 18, [], 1],
+      ["pivot", 17, 18],
+      ["unfuse", 22, [], 1],
+      ["pivot", 21, 22],
+      ["unfuse", 24, [], 1],
+      ["pivot", 23, 24],
+      ["unfuse", 26, [], 1],
+      ["pivot", 25, 26],
+      ["id", 19],
+      ["id", 27],
+      ["gf", 9, 29],
+      ["copy", 9],
+      ["gf", 12, 31],
+      ["copy", 12],
+      ["gf", 16, 33],
+      ["copy", 16],
+      ["gf", 14, 35],
+      ["copy", 14],
+      ["id", 6],
+      ["id", 7],
+      ["id", 10]
+    ]
+  },
+  "context": {
+    "tool": "equiv",
+    "arguments": {
+      "up_to_global_phase": true,
+      "compare": "unitary"
+    },
+    "atol": {
+      "float64": "3e45798ee2308c3a",
+      "repr": "1e-08"
+    },
+    "sources": {
+      "a": "the program text is the source that was given to qassert, byte for byte",
+      "b": "the program text is the source that was given to qassert, byte for byte"
+    },
+    "proof": "found by qassert after the check; the verdict it proves does not depend on the engine that reported it"
+  },
+  "sha256": "b3d39b8fe15078d1378eebc2daad5e8b0e6f7b21f818cc9328eb7646ff6156db",
+  "requires": ["source-text", "zx-rewrite"]
+}

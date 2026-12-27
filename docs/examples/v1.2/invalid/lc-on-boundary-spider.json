@@ -1,0 +1,55 @@
+{
+  "qucert_version": "1.2",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "s", "q": [0]},
+        {"g": "h", "q": [0]},
+        {"g": "s", "q": [0]},
+        {"g": "h", "q": [0]},
+        {"g": "s", "q": [0]}
+      ],
+      "sha256": "8fc545818f51b1e94d3603f3b2b557658de3ab9585e0a188b5def22323736145"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "h", "q": [0]}
+      ],
+      "sha256": "e7063d63774a07b923b0afaf33dce35e6829a42257f4b2d91af7bf54828394af"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": [
+      ["lc", 2],
+      ["id", 3],
+      ["id", 4]
+    ]
+  },
+  "context": {
+    "description": "s h s h s equals h up to a global phase, and [[\"lc\", 3], [\"id\", 2], [\"id\", 4]] proves it. This derivation starts with lc on spider 2, which has the phase pi/2 but is joined to the input: lc needs an interior spider. A true claim with a wrong derivation: invalid rewrite_step"
+  },
+  "sha256": "d8a1dbd56ca207b1cb0d81b36b4eef015fef3eafe1dfdb9fef0258924d77b654",
+  "requires": ["zx-rewrite"]
+}

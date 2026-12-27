@@ -1,0 +1,55 @@
+{
+  "qucert_version": "1.2",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "x", "q": [1], "c": [[0, 1]]},
+        {"g": "x", "q": [0], "c": [[1, 1]]},
+        {"g": "x", "q": [1], "c": [[0, 1]]}
+      ],
+      "sha256": "0e4b8dfd69ae149a9c2377c7a53682c023c7f9aac42777edf4fd7f0de605b3ca"
+    },
+    "b": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "swap", "q": [0, 1]}
+      ],
+      "sha256": "13361b37ddeb5b9d6b1ce510bf6bdc3f426900d5ba666b21e21ed805152b4f5b"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": [
+      ["pivot", 6, 8],
+      ["id", 4],
+      ["id", 5],
+      ["id", 8],
+      ["id", 9]
+    ]
+  },
+  "context": {
+    "description": "cx-cx-cx-swap-pass.json with the pivot on spiders 6 and 8, which are interior and have phase 0 but are not joined by an edge: invalid rewrite_step"
+  },
+  "sha256": "61b9c51a8a05e4c9101dace25f5b082e166da9e80a790ddf15c8cd387c9e621e",
+  "requires": ["zx-rewrite"]
+}

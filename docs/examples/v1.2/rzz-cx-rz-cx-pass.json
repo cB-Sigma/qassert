@@ -1,0 +1,57 @@
+{
+  "qucert_version": "1.2",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "rzz", "q": [0, 1], "a": [{"rad": [5404319552844595, "18014398509481984"], "f": "3fd3333333333333"}]}
+      ],
+      "sha256": "9fa6e4c84903933ab5df507a4716ee155b2e2d3ab1501e27a94d58e3d076b237"
+    },
+    "b": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "x", "q": [1], "c": [[0, 1]]},
+        {"g": "rz", "q": [1], "a": [{"rad": [5404319552844595, "18014398509481984"], "f": "3fd3333333333333"}]},
+        {"g": "x", "q": [1], "c": [[0, 1]]}
+      ],
+      "sha256": "7d7ae4116649fb6a2fc9894284163d04edc149a162d5ba3b0de9f063171b27e4"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": [
+      ["unfuse", 9, [], 1],
+      ["pivot", 8, 9],
+      ["id", 10],
+      ["gf", 7, 12],
+      ["copy", 7],
+      ["id", 4],
+      ["id", 5]
+    ]
+  },
+  "context": {
+    "description": "rzz(0.3) equals cx rz(0.3) cx up to a global phase, for the double 0.3 (an angle in radians). The phase -0.3 of spider 9 is moved to a gadget (unfuse), the pivot puts that gadget on the two wire spiders, where it meets the gadget of rzz with phase 0.3: they fuse to phase 0, which is copied away."
+  },
+  "sha256": "9c1ae7e6b32b4e619b9fd6c47e69f30c97006e5e336ef7e246d7a078e94a1d84",
+  "requires": ["rational-angles", "zx-rewrite"]
+}

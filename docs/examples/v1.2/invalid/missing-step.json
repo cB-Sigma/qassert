@@ -1,0 +1,54 @@
+{
+  "qucert_version": "1.2",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "h", "q": [0]},
+        {"g": "s", "q": [0]},
+        {"g": "h", "q": [0]}
+      ],
+      "sha256": "ebbd9ce44a407a3591c143424b3f1e22e3fd8e62ea35d6dcf8d782412aecbcff"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "sdg", "q": [0]},
+        {"g": "h", "q": [0]},
+        {"g": "sdg", "q": [0]}
+      ],
+      "sha256": "0fce396cbd95ee5beec32161885848cb36deba4bf9057eb98ab16fdf1e0bcfd0"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": [
+      ["lc", 3],
+      ["id", 2]
+    ]
+  },
+  "context": {
+    "description": "hsh-sdg-h-sdg-pass.json without its last step: spider 4 is left between the input and the output, so the final diagram is not the identity diagram. The circuits are equivalent; the derivation is incomplete: invalid not_proven"
+  },
+  "sha256": "63b4fb0c6e44ea169ff647412905d0bee4a397fb391b84032c826b75a3f8f175",
+  "requires": ["zx-rewrite"]
+}
