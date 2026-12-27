@@ -2,7 +2,7 @@
   "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "angle_rule": {
     "name": "ulp8-grid20",
@@ -68,7 +68,7 @@
     "engine": {
       "name": "exact",
       "implementation": "qassert-exact",
-      "version": "0.2.0"
+      "version": "0.3.0"
     },
     "summary": "The circuit's state on qubits [0] does not match the target (fidelity 0.5); likely cause: The state matches the target after applying H on qubit 0 at the start of the circuit.",
     "finding_codes": ["QA101", "QA106"],
@@ -77,5 +77,5 @@
       "target": "no program text: not asked for (link_source=False, --no-certificate-source)"
     }
   },
-  "sha256": "2496cbefda0323566117ab2f4550a0149db6596619a25cef918133d26bf0f991"
+  "sha256": "f1b95e3d5b6c2443e2d3d0dcc9e7f15c54ba52b4fc632685b4f0a7c648c36b56"
 }
