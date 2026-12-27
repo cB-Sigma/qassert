@@ -32,6 +32,20 @@ jsonschema = pytest.importorskip("jsonschema")
 
 pytestmark = pytest.mark.bundled_engines
 
+
+@pytest.fixture(autouse=True)
+def _version_1_0_only(monkeypatch):
+    """These tests pin the version 1.0 emitter (the exact engine's certificates) and when a result has none.
+    The version 1.1 proofs that qassert otherwise looks for in that case are switched off here; they are
+    tested in ``test_certificates_v11.py``."""
+    from qassert.core import _cert11
+
+    def declined(*args, **kwargs):
+        raise _cert11.Declined("switched off in this test")
+
+    monkeypatch.setattr(_cert11, "equivalence", declined)
+    monkeypatch.setattr(_cert11, "state", declined)
+
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "schemas" / "qucert-v1.schema.json").read_text(encoding="utf-8"))
 EXAMPLES = ROOT / "docs" / "examples"
@@ -778,8 +792,13 @@ def test_cli_without_a_certificate_exits_4_and_writes_nothing(tmp_path, capsys):
     code, d, err = _cli(capsys, "state", "OPENQASM 2.0; nonsense", "--target", "bell", "--certificate", str(out))
     assert code == 3 and "no certificate written" in err and not out.exists()
     odd = 'OPENQASM 2.0; include "qelib1.inc"; qreg q[1]; rz(0.3) q[0];'
-    code, d, err = _cli(capsys, "equiv", odd, odd, "--certificate", str(out))
+    code, d, err = _cli(capsys, "equiv", odd, odd, "--engine", "exact", "--certificate", str(out))
     assert code == 3 and d["verdict"] == "error" and not out.exists()
+    # without --engine the exact engine is only the first choice: it cannot take rz(0.3), the default engine
+    # decides, and (the 1.1 proofs being switched off here) there is no certificate for its verdict
+    code, d, err = _cli(capsys, "equiv", odd, odd, "--certificate", str(out))
+    assert code == 4 and d["verdict"] == "pass" and d["details"]["engine"]["name"] != "exact" and not out.exists()
+    assert "No version 1.1 certificate either" in err
     # a path that cannot be written
     code, d, err = _cli(capsys, "state", BELL_QASM, "--target", "bell", "--certificate",
                         str(tmp_path / "no" / "dir.json"))

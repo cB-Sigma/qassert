@@ -1362,6 +1362,30 @@ delta` for a pass, `atol + delta` for a fail; "scope `float`"). The lowering
 from the user's circuit to the gate list is bound by hash, not proven.
 Examples: `docs/examples/`, schema: `schemas/qucert-v1.schema.json`.
 
+*Version 1.1* ([docs/certificates.md](docs/certificates.md) part II) adds, without
+changing 1.0: angles as exact rationals in radians; evidence `interval`
+(fixed-point simulation with one global error bound; the tests of 1.0 decided
+with the thresholds moved by that bound, three-valued), `symbolic` (an exact
+identity in the angles, by the all-values theorem of `_params`: the checker
+evaluates on the grid), `stabilizer-tableau` (Pauli propagation and
+post-selected Z measurements, 16384 wires) and `phase-polynomial` (affine map
+plus phases on parities, compared exactly; 16384 wires); and the source text
+(profile `qasm2-flat`: the checker parses the program and lowers it by a
+table, so the gate list is derived, not trusted). Code:
+
+- `core/_certprove.py`: the decision procedures on gate lists, integers and
+  fractions only (`trig`, `simulate`, `Tableau`, `StabilizerState`,
+  `PhasePolynomial` and the tests of sections 18 to 21).
+- `core/_certsource.py`: the profile (`lower`, `export`, `read_angle`).
+- `core/_cert11.py`: Qiskit circuit to gate list, choice of evidence, work
+  estimates, assembly. Entered from `certificate.finish(result, collector,
+  fallback)` after a check that ended with pass or fail and no 1.0
+  certificate; the result's verdict and confidence are never changed.
+- ZX rewrite proofs are specified as a plan only (section 26), for 1.2.
+- Tests: `tests/test_certificates_v11.py` (procedures against numpy/Qiskit,
+  emitted certificates re-decided from their JSON, the examples in
+  `docs/examples/v1.1/`). Schema: `schemas/qucert-v1.1.schema.json`.
+
 *Emission* (`qassert.certificate`; the checker is a separate package).
 
 - The gate list is written by the compiler that builds the matrices

@@ -1076,7 +1076,9 @@ def equiv(
     ``certificate`` asks for a proof certificate of the verdict
     (:mod:`qassert.certificate`, format in ``docs/certificates.md``): ``True``
     returns it as ``result.certificate``, a path also writes it to that file.
-    Only a result of confidence ``proven`` (``engine="exact"``) has one;
+    A result of confidence ``proven`` (``engine="exact"``) has a version 1.0
+    certificate; for another pass or fail a version 1.1 certificate is built
+    where a proof of the verdict exists (:mod:`qassert.core._cert11`);
     ``details.certificate`` says whether it was emitted and, if not, why.
     """
     from qassert import certificate as _certificate
@@ -1134,7 +1136,31 @@ def equiv(
             certificate=collector,
         ),
     )
-    return _certificate.finish(result, collector)
+    if collector is None:
+        return result
+    if _certificate.retry_without_exact(request, engine, result):
+        return equiv(
+            a, b, up_to_global_phase=up_to_global_phase, method=method, timeout=timeout, atol=atol, compare=compare,
+            input_qubits=input_qubits, output_qubits=output_qubits, output_clbits=output_clbits,
+            certificate=_certificate.without_fallback(request),
+        )
+
+    def fallback(verdict: str) -> Any:
+        from qassert.core import _cert11
+
+        plain = all(x is None for x in (input_qubits, output_qubits, output_clbits))
+        compared = result.details.get("compare")
+        layouts = result.details.get("layout_applied")
+        undone = any(layouts.values()) if isinstance(layouts, dict) else bool(layouts)
+        if not plain or compared not in ("unitary", "measured") or undone:
+            raise _cert11.Declined("the comparison is not one of two circuits as given (qubit maps, a layout or "
+                                   "an instrument comparison)")
+        return _cert11.equivalence(
+            a, b, atol=float(atol), up_to_global_phase=bool(up_to_global_phase), measured=compared == "measured",
+            verdict=verdict, result=result, sources=request.sources,
+        )
+
+    return _certificate.finish(result, collector, fallback)
 
 
 def _equiv(

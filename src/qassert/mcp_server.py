@@ -107,13 +107,17 @@ EngineSpec = Annotated[str | None, Field(description=(
 
 CertificateFlag = Annotated[bool | None, Field(description=(
     "true: also return a proof certificate of the verdict, inline as the member `certificate` of the result "
-    "(JSON, qucert format 1.0): the circuits as exact gate lists, the claim with atol as an exact rational, and "
+    "(JSON, qucert format): the circuits as exact gate lists, the claim with atol as an exact rational, and "
     "the evidence an independent checker (the `qucert` package: integer arithmetic, JSON and SHA-256 only) needs "
-    "to re-verify the verdict without qassert. Only a verdict of confidence 'proven' has one, so with "
-    "`certificate` true and no `engine` the engine 'exact' is used. `details.certificate` says "
-    "{emitted: true, sha256, scope} or {emitted: false, reason}; scope 'float' means the verdict is proven for "
-    "the circuit with its float angles too, 'interpreted' only for the angles read as pi*m/2^k. Circuits given "
-    "as text are bound to the certificate by the SHA-256 of that text (circuits.<name>.source). Omit for no "
+    "to re-verify the verdict without qassert. With `certificate` true and no `engine` the engine 'exact' is "
+    "used first (certificate version 1.0, for a verdict of confidence 'proven'); when it cannot take the "
+    "circuits, or another engine was asked for, a version 1.1 certificate is built for the verdict where one "
+    "exists (any angles up to 8 qubits, Clifford and CNOT+phase circuits of any width), which proves the "
+    "verdict by itself. `details.certificate` says {emitted: true, sha256, scope} (plus version, evidence and "
+    "source_text for 1.1) or {emitted: false, reason}; scope 'float' means the verdict is proven for "
+    "the circuit with its float angles too, 'interpreted' only for the angles read as pi*m/2^k. A 1.0 "
+    "certificate binds circuits given as text by the SHA-256 of that text (circuits.<name>.source); a 1.1 "
+    "certificate carries the program text itself, from which a checker derives the gate list. Omit for no "
     "certificate."))]
 Bindings = Annotated[Union[dict[str, Any], list[dict[str, Any]], None], Field(description=(
     "Values for the parameters of a parameterised circuit (OpenQASM 3 `input float theta;`). One object "
@@ -198,7 +202,7 @@ def _certificate(name: str, flag: Any, engine: Any, sources: dict[str, Any], kwa
     if not supports_kwarg(name, "certificate"):
         raise QAssertInputError(f"certificates are not supported by this qassert server's {name} check",
                                 hint="Omit 'certificate', or upgrade qassert on the server.")
-    kwargs["certificate"] = Request(sources=sources)
+    kwargs["certificate"] = Request(sources=sources, engine_fallback=engine is None)
     if engine is None:
         kwargs["engine"] = "exact"
 
@@ -531,8 +535,9 @@ def qassert_info() -> dict[str, Any]:
         "result_shape": ["tool", "qassert_version", "verdict", "confidence", "summary", "metrics",
                          "findings", "details"],
         "certificates": "assert_state and check_equivalence take `certificate: true` and then return a proof "
-                        "certificate (qucert format 1.0) as the extra member `certificate` when the verdict has "
-                        "confidence 'proven' (engine 'exact'); details.certificate says whether one was emitted "
+                        "certificate (qucert format, version 1.0 or 1.1) as the extra member `certificate`: "
+                        "version 1.0 when the verdict has confidence 'proven' (engine 'exact'), else version 1.1 "
+                        "where a proof of the verdict exists; details.certificate says whether one was emitted "
                         "and why not. An independent checker (package `qucert`) verifies it without qassert. "
                         "assert_function takes it too: a certificate exists for a proven bit-flip or phase oracle "
                         "without ancillas (equivalence to the reference circuit of the truth table).",

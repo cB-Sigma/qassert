@@ -1089,8 +1089,8 @@ r.verdict, r.confidence        # ("pass", "proven")
   and DESIGN.md.
 
 <a id="proof-certificates"></a>
-**Proof certificates.** A `proven` verdict can be handed to someone who does
-not trust qassert. A certificate is a JSON file with the circuits as plain gate
+**Proof certificates.** A verdict can be handed to someone who does not trust
+qassert. A certificate is a JSON file with the circuits as plain gate
 lists (20 gate names, every angle `pi*m/2^k` next to the float it was read
 from), the claim with `atol` as an exact fraction, and what a checker needs to
 re-derive the verdict: nothing for a state check, the phase between the two
@@ -1112,11 +1112,13 @@ qassert equiv a.qasm b.qasm --certificate proof.json     # exit 4 if nothing cou
 qassert state c.qasm -t '{"00": 0.5, "11": 0.5}' --certificate proof.json
 ```
 
-- Only a result of confidence `proven` has a certificate. For any other result
+- The exact engine writes certificates of format version 1.0 for its `proven`
+  results. When a certificate is asked for and the check ends with pass or
+  fail without one (another engine ran, the angles are not multiples of
+  `pi/2^k`, the circuit is too wide), qassert looks for a **version 1.1**
+  proof of the same verdict (next list). If there is none either,
   `r.certificate` is `None`, no file is written, and
-  `details.certificate.reason` says why (another engine ran, the target was a
-  rounded float vector, the exact engine could not decide the criterion, the
-  circuits are dynamic, the measurement maps differ, ...).
+  `details.certificate.reason` says why.
 - Covered: `assert_state` with named states, target circuits, exact float
   vectors and probability dicts, on all qubits or a subset, with ancillas of a
   transpiled circuit, with and without the global phase; `equiv` passes (the
@@ -1127,6 +1129,44 @@ qassert state c.qasm -t '{"00": 0.5, "11": 0.5}' --certificate proof.json
   per circuit, and an estimated checking work of at most 2^32
   ring-coefficient operations (`qassert.certificate.estimated_work`). Beyond
   them a `proven` result has no certificate and the reason says which limit.
+- **Version 1.1: any angles, wide circuits, the source program.** For static
+  circuits without layouts or qubit maps, a certificate can also be built
+  from one of four further kinds of evidence, tried in this order:
+
+  | evidence | covers | size |
+  |---|---|---|
+  | `phase-polynomial` | `equiv` of circuits made of `x`, `cx`, `swap` and diagonal gates (`rz`, `p`, `t`, `cz`, `cp`, `ccz`, ...) with any angles; exact | 16384 qubits |
+  | `stabilizer-tableau` | `equiv` and `assert_state` (named states, target circuits, exact probabilities) for Clifford circuits; exact | 16384 qubits |
+  | `symbolic` | an `equiv` that holds exactly as an identity in its angles (`h rz(0.3) h` against `rx(0.3)`) | 7 qubits |
+  | `interval` | everything else: fixed-point simulation with a proven error bound, so `rx(0.3) rx(0.4)` against `rx(0.7)` is certified within `atol` although the doubles do not add up exactly | 8 qubits for `equiv`, 16 for `assert_state` |
+
+  Such a certificate proves the verdict by itself, whatever engine reported it:
+  the result keeps the engine's confidence, and `details.certificate` has
+  `"version": "1.1"`, the evidence type and a note saying so. Angles that are
+  not multiples of `pi/2^k` are written as the exact rational number the
+  double is, so nothing is rounded. With `--certificate` and no `--engine`,
+  the command line runs the exact engine first and falls back to the default
+  engine when it cannot take the circuits.
+- **The source program.** A 1.0 certificate is tied to your source file by a
+  hash only. A 1.1 certificate carries the program itself: flat OpenQASM 2
+  (no gate definitions, final measurements only; section 22 of the
+  specification), from which the checker derives the gate list by fixed rules
+  and compares it with the certified one. If the file you passed is such a
+  program, the certificate holds it byte for byte and the chain from your
+  file to the verdict is checked end to end. For anything else (a
+  `QuantumCircuit` object, OpenQASM 3, gates that had to be expanded) qassert
+  writes the circuit it analysed as such a program and embeds that; the
+  certificate then proves the claim about that program, which you can read or
+  load elsewhere, and `context.sources` says which case it is. Circuits with
+  gates the profile cannot express (`iswap`, a global phase, open controls)
+  get no program text. Certificates of the exact engine get the text with
+  `--certificate-source` / `Request(link_source=True)`; that makes them 1.1
+  files, which a 1.0 checker reports as `unsupported`.
+- **Not covered by 1.1:** an inconclusive check (the proof procedures are not
+  engines: they certify a verdict, they do not produce one), exact
+  equivalence of wide Clifford+T circuits outside the two wide families (ZX
+  rewrite proofs are planned for 1.2), strict global-phase passes of Clifford
+  circuits beyond 8 qubits, vector targets, transpiled circuits with a layout.
 - **Scope.** `proven` is a statement about the circuit with every angle read as
   `pi*m/2^k`. `details.exact.float_circuit` says whether the same verdict is
   also proven for the circuit with the floats themselves as angles:
@@ -1139,16 +1179,18 @@ qassert state c.qasm -t '{"00": 0.5, "11": 0.5}' --certificate proof.json
   `atol=1e-17` with any angle read from a float. This field is reported for
   every `proven` result, with or without a certificate; the meaning of `proven`
   is unchanged.
-- **What is not proven.** That the gate list in the certificate is your
-  circuit: gate definitions are expanded, final measurements stripped, layouts
-  undone and idle qubits dropped by qassert, and a checker does not repeat
-  that. The CLI and the MCP server record the SHA-256 of each source text or
+- **What is not proven by a 1.0 certificate.** That the gate list in the
+  certificate is your circuit: gate definitions are expanded, final
+  measurements stripped, layouts undone and idle qubits dropped by qassert,
+  and a checker does not repeat that (a 1.1 certificate with the program text
+  closes this, see above). The CLI and the MCP server record the SHA-256 of each source text or
   file in the certificate (`circuits.<name>.source`), so the two can be
   compared or the lowering redone. From Python, pass
   `certificate=qassert.certificate.Request(path=..., sources={"circuit":
   qassert.certificate.source_info(text, "openqasm2")})` to do the same.
 - qassert does not check its own certificates; that would prove nothing.
-  Examples as qassert writes them: [docs/examples/emitted/](docs/examples/emitted/).
+  Examples as qassert writes them: [docs/examples/emitted/](docs/examples/emitted/)
+  (1.0) and [docs/examples/v1.1/emitted/](docs/examples/v1.1/emitted/) (1.1).
 
 **Cross-check.** `engine="cross-check"` runs the two strongest *independent*
 engines (different implementations) that support the input and compares their

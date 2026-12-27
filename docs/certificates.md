@@ -1,20 +1,31 @@
-# Proof certificates (`qucert` format, version 1.0)
+# Proof certificates (`qucert` format, versions 1.0 and 1.1)
 
 A *certificate* is a JSON file that lets a small program re-verify a verdict
-that qassert reported with confidence `proven`, without running or trusting
-qassert, Qiskit or numpy. This document is the format and the verification
+that qassert reported, without running or trusting qassert, Qiskit or numpy. This document is the format and the verification
 procedure. It is meant to be precise enough to write a checker from, and
 independent checkers written from it must accept exactly the same
 certificates.
 
-- qassert writes certificates (`--certificate PATH`, `certificate=`; section
-  13 says what it emits).
-- `qucert`, a separate package, checks them: pure Python, standard library
-  only. Everything it needs is integer arithmetic, JSON and SHA-256.
-- Small hand-checked examples are in [`docs/examples/`](examples/), a JSON
-  Schema for the structure in
-  [`schemas/qucert-v1.schema.json`](../schemas/qucert-v1.schema.json). Where the
-  schema and this text differ, this text is right.
+- qassert writes certificates (`--certificate PATH`, `certificate=`; sections
+  13 and 24 say what it emits).
+- [`qucert`](https://github.com/cB-Sigma/qucert), a separate package, checks
+  them (`pip install qucert`, `qucert check proof.json`): pure Python,
+  standard library only. Everything it needs is integer arithmetic, JSON and
+  SHA-256.
+- Small hand-checked examples are in [`docs/examples/`](examples/) (1.0) and
+  [`docs/examples/v1.1/`](examples/v1.1/), JSON Schemas for the structure in
+  [`schemas/qucert-v1.schema.json`](../schemas/qucert-v1.schema.json) (1.0)
+  and [`schemas/qucert-v1.1.schema.json`](../schemas/qucert-v1.1.schema.json)
+  (1.0 and 1.1). Where a schema and this text differ, this text is right.
+
+**Versions.** Part I (sections 1 to 15) is version 1.0: Clifford+T circuits
+with angles `pi*m/2^k`, re-simulated exactly, up to 14 qubits. Part II
+(sections 16 to 27) is version 1.1, which only adds: angles of any value,
+Clifford circuits and CNOT+phase circuits of any width, and the text of the
+source program, from which a checker derives the gate list itself. A 1.0
+certificate is a valid 1.1 input and means what it meant; a 1.0 checker
+answers `unsupported`, never `valid` or `invalid`, for a file that uses
+anything of part II (16.1).
 
 The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
@@ -22,7 +33,12 @@ Contents: 1 what is certified · 2 file format · 3 numbers · 4 circuits ·
 5 angles read from floats · 6 the ring · 7 exact inequalities · 8 claims and
 their verification · 9 the float circuit · 10 checker results · 11 limits and
 hostile input · 12 versions and extensions · 13 emitting from qassert ·
-14 examples · 15 rationale.
+14 examples · 15 rationale. Part II: 16 the 1.1 file · 17 results ·
+18 `interval` · 19 `symbolic` · 20 `stabilizer-tableau` ·
+21 `phase-polynomial` · 22 the source text · 23 limits and work ·
+24 emitting 1.1 · 25 examples · 26 planned: rewrite proofs · 27 rationale.
+
+# Part I: version 1.0
 
 ## 1. What is certified
 
@@ -38,7 +54,7 @@ Three statements are involved. They are kept apart on purpose.
 |---|---|---|
 | S1 | The claim holds for the interpreted circuits `E` in the certificate. | The checker, by exact arithmetic. This is the proof. |
 | S2 | Each angle of `E` that came from a float is that float read under the stated rule, and the *float circuit* `F` (same gates, the floats as angles) differs from `E` by at most `delta` in operator norm. With `scope: "float"`, the claim holds for `F` too. | The checker, with rational arithmetic and bounds on pi (sections 5 and 9). |
-| S3 | `F` is the user's circuit: gate definitions expanded, final measurements stripped, transpiler layout undone, idle qubits dropped as qassert describes. | **Not checked by a v1 checker.** The certificate binds itself to the source by SHA-256 (`source`), so the lowering can be audited or redone independently, but `valid` says nothing about it. |
+| S3 | `F` is the user's circuit: gate definitions expanded, final measurements stripped, transpiler layout undone, idle qubits dropped as qassert describes. | **Not checked by a 1.0 checker.** The certificate binds itself to the source by SHA-256 (`source`), so the lowering can be audited or redone independently, but `valid` says nothing about it. (Version 1.1: a circuit can carry its program text, and the checker does the lowering itself, section 22.) |
 
 So `valid` means: *the gate lists in this file satisfy (or violate) the
 criterion at this tolerance*; with scope `float`, also when the angles are the
@@ -790,7 +806,9 @@ Further points:
 
 The split between `claim` (what is asserted, in engine-independent terms) and
 `evidence` (how a checker can convince itself) is what lets other proof
-methods in without touching v1. Reserved for later minor versions:
+methods in without touching v1. Version 1.1 (part II) uses these extension
+points for the first, part of the second and the last item of the list that
+1.0 reserved for later minor versions:
 
 - evidence `stabilizer-tableau` for `state` and `equivalence` claims about
   Clifford circuits: the checker runs a tableau simulation, polynomial in the
@@ -811,7 +829,8 @@ and `certificate: true` (MCP, returned inline). This section says what it
 emits, and how it resolves the points where sections 1-12 leave a generator a
 choice. Nothing here binds a checker.
 
-- **When.** Only when the final result has confidence `proven` and
+- **When.** (Version 1.0; section 24 says when a 1.1 certificate is written
+  instead.) Only when the final result has confidence `proven` and
   `details.exact.decision == "exact_arithmetic"`. The result then has
   `result.certificate` (the JSON value), `details.certificate = {"emitted":
   true, "sha256", "scope"}` and `details.exact.certificate = {"sha256",
@@ -965,3 +984,1100 @@ choice and no hidden parameter.
 **Why hashes but no signatures.** A certificate needs no authority: anyone
 can check it. Hashes are there to tie a result, a certificate and a source
 file together and to catch truncation.
+
+---
+
+# Part II: version 1.1
+
+Sections 16 to 27 are version 1.1. They add to sections 1 to 15 and change
+nothing in them: a file with `"qucert_version": "1.0"` is checked exactly as
+before, and a 1.1 checker returns for it what a 1.0 checker returns.
+
+Version 1.0 had three weaknesses. A checker re-simulated every circuit in an
+exact ring, so nothing wider than 14 qubits (7 for an equivalence) had a
+certificate. Every angle had to be `pi*m/2^k`, so a circuit with `rz(0.3)` had
+none. And the certificate was tied to the user's source only by a hash (S3 of
+section 1). Version 1.1 adds:
+
+| | what | section |
+|---|---|---|
+| angles | any double as the exact rational it is (`{"rad": ...}`) | 16.3 |
+| evidence `interval` | fixed-point simulation with a proven error bound: any gate, any angle, state claims up to 16 wires and equivalence up to 8 | 18 |
+| evidence `symbolic` | an equivalence that holds exactly, proven as an identity in the angles | 19 |
+| evidence `stabilizer-tableau` | Clifford circuits up to 16384 wires | 20 |
+| evidence `phase-polynomial` | circuits of `x`, `cx`, `swap` and diagonal gates, any angles, up to 16384 wires | 21 |
+| source text | the program the circuit came from, lowered by the checker itself | 22 |
+
+Contents of part II: 16 the 1.1 file · 17 results and three-valued tests ·
+18 `interval` · 19 `symbolic` · 20 `stabilizer-tableau` ·
+21 `phase-polynomial` · 22 the source text · 23 limits and work · 24 emitting
+from qassert · 25 examples · 26 planned: rewrite proofs · 27 rationale.
+
+## 16. The 1.1 file
+
+### 16.1 Version and `requires`
+
+A file that uses anything of part II has `"qucert_version": "1.1"` and one
+more top-level member:
+
+| member | required | meaning |
+|---|---|---|
+| `requires` | in a 1.1 file; MUST NOT appear in a 1.0 file | The features of part II that the *circuits* of the file use: a list of strings, sorted (byte order), without repeats, from the table below. |
+
+| feature | the file has |
+|---|---|
+| `rational-angles` | an angle of the form `{"rad": ...}` (16.3) |
+| `source-text` | a circuit whose `source` has a `text` (22) |
+| `wide` | a circuit with `num_qubits > 64` (16.4) |
+
+`requires` MUST be exactly the set of these features that the file uses
+(`malformed` otherwise); it may be empty. A name that is not in the table is
+`unsupported` (`feature`): it belongs to a later version.
+
+A generator SHOULD write version 1.0 whenever a file uses nothing of part II.
+
+**Order of checks.** A checker MUST look at `qucert_version`, at the names of
+the top-level members and at `requires` before it validates anything else, and
+return `unsupported` (`version`, `unknown_member`, `feature`) if it does not
+know one of them. That is what lets a minor version add syntax: a 1.0 checker
+meets the member `requires`, which section 2 does not define, and answers
+`unsupported` (`unknown_member`) before it reads an angle or a qubit number
+that it would call malformed. (Section 10 recommends this order already; from
+1.1 on it is required.)
+
+### 16.2 Evidence types
+
+| `evidence.type` | claims | angles | gates | wires |
+|---|---|---|---|---|
+| `recompute`, `phase`, `row_phases`, `witness` (1.0) | as in section 8 | `[m, k]`, `[m, k, f]` only | all | 64 (limits of section 11) |
+| `interval` | `state` (targets `circuit`, `probabilities`); `equivalence` with `compare: "unitary"` | all | all | 64 (limits of section 23) |
+| `symbolic` | `equivalence`, verdict `pass` | all | all | 64 (limits of section 23) |
+| `stabilizer-tableau` | `state` (targets `circuit`, `probabilities`); `equivalence` | `[m, k]`, `[m, k, f]` with `k <= 1` | Clifford form (20.2) | 16384 |
+| `phase-polynomial` | `equivalence` | all | `x`, `cx`, `swap`, diagonal (21.1) | 16384 |
+
+A 1.0 evidence type in a file that has an angle in radians or a wide circuit
+is `malformed`; so is a 1.1 evidence type in a 1.0 file, and a combination of
+claim and evidence that this table does not have. A gate outside the gate set
+of the evidence type is `invalid` (`gate_set`).
+
+The claims are those of section 8, with the same members, the same distances
+and the same pass and fail tests. Only how a checker convinces itself is new.
+Two rules of section 8 are made stricter for 1.1 evidence: a target circuit
+has exactly one wire per compared qubit (`logical_qubits = k = num_qubits` of
+the target; `malformed` otherwise), and a `vector` target is not available
+(`malformed`). In a `probabilities` target each outcome `x` is an Integer of
+section 3 (a string when it is `2^53` or more), `0 <= x < 2^k`.
+
+### 16.3 Angles in radians
+
+Besides `[m, k]` and `[m, k, f]` (section 4), an angle may be
+
+```json
+{"rad": [5404319552844595, "18014398509481984"], "f": "3fd3333333333333"}
+```
+
+| member | meaning |
+|---|---|
+| `rad` | A Rational `r` of section 3 with `|r| < 2^32`: the exact angle is `r` radians (not a multiple of pi). |
+| `f` | Optional: the Float64 the angle was read from. Its value MUST equal `r` exactly (`malformed` otherwise). |
+
+No other member is allowed. A double is a rational number, so every angle a
+program can hold has this form, exactly. Its shift (section 5) is 0: the
+float circuit `F` of section 9 has the same angle as `E`. Sections 5 and 9
+apply unchanged to the angles of the form `[m, k, f]` in the same file;
+`delta` is the sum of *their* shifts. The ring order (section 6) is derived
+from the angles `[m, k]` and `[m, k, f]` alone, and `ring_order` is still
+required and still has to equal it.
+
+Below, an angle is written as the pair `(r, d)`, standing for the real number
+`r + pi*d` with `r` rational and `d` a dyadic rational: `(r, 0)` for
+`{"rad": r}`, `(0, m/2^k)` for `[m, k]`. Sums and halves of angles are taken
+componentwise and exactly; nothing is reduced modulo `2 pi` unless a section
+says so.
+
+**Reading a double** (used by section 22, and by a generator that wants the
+reading to be reproducible). The double `x` with value `X`, under the
+certificate's `max_k = K`, is read as:
+
+1. `[0, 0, f]` if `X = 0` (either sign of zero);
+2. else, with `tol` as in section 5 (the `gphase` variant for a global
+   phase): if `PI_LO / 2^K >= 2^20 * tol`, let
+   `M = floor(X * 2^K / PI_LO + 1/2)` and `m / 2^k` be `M / 2^K` in lowest
+   terms (`[0, 0]` for `M = 0`). If `shift <= tol`, and `m != 0` or the angle
+   is a global phase: `[m, k, f]`;
+3. else `{"rad": X, "f": f}` (and the double is outside the format if
+   `|X| >= 2^32`).
+
+A file whose angles are read otherwise is not malformed: `[m, k, f]` is valid
+whenever section 5 holds for it, and `{"rad": X, "f": f}` is valid for any
+double. The rule matters only where two parties must arrive at the same gate
+list.
+
+### 16.4 Wide circuits
+
+With `wide` in `requires`, `num_qubits` may be up to 16384, and qubit indices
+up to 16383. A wide circuit is allowed only with evidence
+`stabilizer-tableau` or `phase-polynomial` (`malformed` otherwise).
+
+## 17. Results and three-valued tests
+
+Section 10 applies. New reasons:
+
+| status | code | when |
+|---|---|---|
+| `invalid` | `gate_set` | A gate is outside the gate set of the evidence type. |
+| `invalid` | `symbol_relation` | An angle is not the stated combination of the symbols (19.1). |
+| `invalid` | `source_profile` | A source text is outside the profile (22). |
+| `invalid` | `source_mismatch` | Also: a circuit is not the lowering of its source text (22). |
+| `unsupported` | `feature` | An unknown name in `requires`. |
+| `unsupported` | `undecided` | An approximate test neither proved nor refuted the claim (below). |
+
+**Approximate tests.** Sections 18 and 21 compare real numbers that a checker
+knows only to within a bound. Such a comparison has three outcomes, and so
+has the certificate:
+
+- the test for the claimed verdict is *proven*: `valid`;
+- the test is *refuted* (its negation is proven): `invalid` (`not_proven`);
+- neither: `unsupported` (`undecided`). The certificate says nothing.
+
+This keeps the agreement requirement of section 10 without making checkers
+bit-identical: `valid` is returned only for a true statement and `invalid`
+(`not_proven`) only for a false one, so two sound checkers never contradict
+each other, however they round. To make sure that every conformant checker
+*accepts* what a generator issues, each section states a bound that a checker
+MUST meet, and a generator issues only what holds with a margin of that
+bound to spare (24).
+
+## 18. Evidence `interval`
+
+"Simulate in fixed point, know how far off you can be, and decide only if
+the answer is further from the threshold than that."
+
+```json
+{"type": "interval", "precision": 128}
+{"type": "interval", "precision": 128, "phase": ["340282366920938463463374607431768211456", 0]}
+{"type": "interval", "precision": 128, "witness": {"x": 0, "y": 1, "s": 0}}
+```
+
+| member | meaning |
+|---|---|
+| `precision` | `p`, a small integer, `64 <= p <= 384`: numbers are integers in units of `2^-p`. |
+| `phase` | Equivalence, verdict `pass`, `up_to_global_phase: true` only (required there, forbidden elsewhere): `[re, im]`, two Integers; the complex number `c~ = (re + i im) / 2^p`. |
+| `witness` | Equivalence, verdict `fail` only (required there): `x`, `y`, `s` as in section 8.2. |
+
+### 18.1 Fixed-point numbers
+
+A real number `v` is represented by an integer `V`, standing for `V / 2^p`;
+a complex number by two integers. An exact gate entry `0`, `1`, `-1`, `i`,
+`-i`, `(1 +- i)/2` is represented exactly. `1/sqrt(2)` is represented by
+`H = floor(sqrt(2^(2p-1)))`, and `e^(+-i pi/4)` by `H +- i H`.
+
+### 18.2 Cosine and sine
+
+`TRIG(r, d, p)` returns integers `(C, S)` with
+
+    |C - 2^p cos(a)| <= 1   and   |S - 2^p sin(a)| <= 1,   a = r + pi*d.
+
+Any method with this guarantee is conformant. The reference method, in exact
+rational arithmetic (`PI_LO`, `PI_HI` of section 5):
+
+1. `j = floor(2 d + 1/2)` if `r = 0`, else
+   `j = floor(2 r / PI_LO + 2 d + 1/2)`. Let `f = d - j/2`, so that
+   `a = j pi/2 + rho` with `rho = r + pi f`.
+2. `lo = r + f * PI_LO` if `f >= 0`, else `lo = r + f * PI_HI`
+   (so `lo <= rho <= lo + |f| * 10^-150`).
+3. `q = p + 32`, `R = floor(lo * 2^q)`, `x = R / 2^q`. Then `|x| <= 1`.
+4. `T` = the smallest integer `>= 1` with `(2T)! >= 2^(q+2)`.
+   `c = sum_{i<T} (-1)^i x^(2i) / (2i)!`,
+   `s = sum_{i<T} (-1)^i x^(2i+1) / (2i+1)!`, exactly.
+5. `C0 = floor(2^p c + 1/2)`, `S0 = floor(2^p s + 1/2)`.
+6. `(C, S)` is `(C0, S0)`, `(-S0, C0)`, `(-C0, -S0)`, `(S0, -C0)` for
+   `j mod 4 = 0, 1, 2, 3`.
+
+*Why it is within 1.* `|rho - x| <= |f| 10^-150 + 2^-q`, and
+`|f| < 2^32` because `|r| < 2^32` and `|d|` is bounded by the format, so this
+is below `2^(1-q)`; cosine and sine are 1-Lipschitz. The Taylor remainder is
+at most `|x|^(2T) / (2T)! <= 2^-(q+2)`. Rounding adds at most `1/2` unit of
+`2^-p`. Together: at most `(1/2 + 2^-30) 2^-p`.
+
+### 18.3 Simulation and its error bound
+
+Every gate of the vocabulary is one *elementary gate*, except
+
+- `u(theta, phi, lambda)`: `p(lambda)`, then `ry(theta)`, then `p(phi)`;
+- `r(theta, phi)`: `rz(-phi)`, then `rx(theta)`, then `rz(phi)`,
+
+each under the controls of the gate (these are exact identities:
+`u = p(phi) ry(theta) p(lambda)`, `r = rz(phi) rx(theta) rz(-phi)` as
+operators). `G_e(circuit)` is the number of elementary gates: 3 for each `u`
+and `r`, 1 for every other gate.
+
+The fixed-point matrix of an elementary gate has the entries of the table in
+section 4, built from 18.1 and from `(C, S) = TRIG(...)` of the angle that
+enters: `theta/2` for `rz`, `rx`, `ry`, `rzz`; `lambda` for `p`; `gamma` for
+`gphase`. (`p`: `diag(1, C + iS)`; `rz`: `diag(C - iS, C + iS)`; `rx`:
+`[[C, -iS], [-iS, C]]`; `ry`: `[[C, -S], [S, C]]`; `rzz`:
+`diag(C - iS, C + iS, C + iS, C - iS)`; `gphase`: `[C + iS]`.) So the real
+and the imaginary part of every entry are within 1 unit of the true entry.
+
+Applying it: for every group of amplitudes that the gate mixes (controls
+satisfied), the new amplitude is `sum_j M_ij v_j`, an integer in units of
+`2^-2p`, brought back to units of `2^-p` by rounding its real and imaginary
+part each to an integer, with an error of at most 1 (`floor(. / 2^p)` in the
+reference procedure).
+
+**Bound.** Start from a vector `v_0` with integer entries and
+`||v_0|| <= sqrt(2)`. After the gates of a circuit on `n` wires the
+fixed-point vector `v` and the true vector `psi = U v_0` satisfy
+
+    ||psi - v|| <= eps(circuit) = G_e * (2^ceil((n+1)/2) + 12) / 2^p
+
+provided `eps(circuit) <= 1/4`; a certificate that needs a simulation of a
+circuit with `eps > 1/4` is `malformed` (the precision is too low for it).
+
+*Proof.* One elementary gate with true matrix `M` and fixed-point matrix `M~`
+turns an error `E` into at most `E + ||M - M~|| ||v|| + rounding`: the true
+gate is unitary and does not enlarge `E`. `M - M~` has at most 16 entries of
+modulus at most `sqrt(2)` units, so its operator norm (controls do not
+increase it) is at most `sqrt(32) < 5.66` units; `||v|| <= sqrt(2) + 1/4`;
+and rounding moves each of `2^n` amplitudes by at most `sqrt(2)` units, a
+vector of norm at most `2^((n+1)/2)` units. `5.66 * 1.67 < 12`.
+
+Any procedure that yields a vector within `eps(circuit)` of the true one is
+conformant; the reference procedure is the one just described.
+
+### 18.4 State claims
+
+Requirements (`malformed` otherwise): the target is `probabilities` or a
+`circuit` with exactly `k` wires; if `k < n` then `n = num_qubits` (no
+ancillas: the bounds of section 8.1 for a reduced state need a normalised
+state, and only a state without post-selection is known to be one).
+
+Let `v` be the fixed-point state of the circuit from `|0...0>` (the integer
+`2^p` at index 0) and `t~` that of the target circuit; let `e_c`, `e_t` be
+their bounds `eps` (`e_t = 0` without a target circuit) and
+
+    e = 2 e_c + 4 e_t.
+
+The quantities `W`, `leak2`, `a`, `T`, `<t|a>`, `p_y`, `Fs` of section 8.1
+are computed *from `v` and `t~`* in exact rational arithmetic (they are sums
+of products of integers over powers of `2^p`). With `tau` as in section 8
+(`atol`, or `atol -+ delta` for scope `float`):
+
+- **proven pass**: `tau - e >= 0`, `leak2 <= (tau - e)^2`, and the pass test
+  of the case at `theta = tau - e`;
+- **proven fail**: `tau + e < 0`, or `leak2 > (tau + e)^2`, or the fail test
+  of the case at `theta = tau + e`;
+
+| case | pass test at `theta` | fail test at `theta` |
+|---|---|---|
+| circuit target, `k = n`, phase ignored | `(W - theta^2) T <= |<t|a>|^2` | the negation |
+| circuit target, `k = n`, `up_to_global_phase: false` | `(W + 1 - theta^2) sqrt(T) <= 2 Re<t|a>` (section 7) | the negation |
+| `probabilities` | `sum_y |p_y - q_y| <= 2 theta` | the negation |
+| circuit target, `k < n` | `(W - theta^2) T <= Fs` | `Fs < (1 - theta - e) T` |
+
+A pass claim is `valid` if pass is proven, `invalid` (`not_proven`) if fail
+is proven, else `unsupported` (`undecided`); a fail claim the other way
+round.
+
+*Soundness.* Write `h = e_c + 2 e_t`. The true state is within `e_c` of `v`
+and the true normalised target within `2 e_t` of `t~ / ||t~||` (section 9,
+*in the target*). `leak`, the distance `D` of the first two cases and the
+quantity `g = sqrt(W - Fs/T)` (the distance from the state to the subspace
+`t (x) anything`) are 1-Lipschitz in the state and, for a state of norm at
+most 1, in the normalised target, so each true value is within `h <= e` of
+the value computed from `v` and `t~`. The total variation moves by at most
+`e_c (1 + e_c/2) <= e`. For `k < n` the true state has norm 1, so
+`D <= sqrt(1 - F) = g` proves a pass, and `D >= 1 - F` with
+`F <= (sqrt(Fs/T) + h)^2 <= Fs/T + 2e` proves a fail.
+
+### 18.5 Equivalence claims
+
+`compare` MUST be `"unitary"`. `U~_a`, `U~_b` are the fixed-point unitaries:
+column `x` is the simulation from the integer `2^p` at index `x`.
+`e_a`, `e_b` are the bounds `eps` of the two circuits.
+
+**Pass.** `c~` is `phase`, or 1 when the phase counts. Let
+`kappa = | |c~|^2 - 1 |` (exact), `Q = sum_{x,y} |U~_b[y,x] - c~ U~_a[y,x]|^2`
+(exact) and `e = 2^ceil(n/2) * (2 e_a + e_b)`. If `kappa > 1`: `invalid`
+(`not_proven`). Otherwise
+
+- **proven**: `tau - e - kappa >= 0` and `Q <= (tau - e - kappa)^2`;
+- **refuted**: `tau + e - kappa < 0`, or `Q > (tau + e - kappa)^2`.
+
+What is proven is `||U_b - c~ U_a||_F + kappa <= tau` (Frobenius norm), which
+implies the claim: the operator norm is at most the Frobenius norm, and
+`c = c~/|c~|` has modulus 1 with `|c - c~| <= kappa`. The true Frobenius
+distance is within `e` of `sqrt(Q)` because each column is within `e_b`
+(resp. `|c~| e_a <= 2 e_a`) of its fixed-point value and there are `2^n`
+columns. The test bounds the distance from above by the Frobenius norm, so it
+can be refuted for a pair of circuits whose operator distance is below
+`tau`; a generator then has no certificate of this type.
+
+**Fail.** With the witness vector `w` of section 8.2 (start from the integers
+`2^p` at `x` and `i^s 2^p` at `y`, unnormalised, norm `sqrt(2)`; a single
+`2^p` when `x = y`), `v~ = <A~|B~> / (2 * 4^p)` (without the 2 when `x = y`)
+from the two fixed-point states, and `e = 2 (e_a + e_b)`:
+
+- `up_to_global_phase: true`. **proven**: `1 - tau^2/2 - e > 0` and
+  `|v~|^2 < (1 - tau^2/2 - e)^2`. **refuted**: `1 - tau^2/2 + e <= 0`, or
+  `|v~|^2 >= (1 - tau^2/2 + e)^2`.
+- `up_to_global_phase: false`. **proven**: `2 - 2 (Re v~ + e) > tau^2`.
+  **refuted**: `2 - 2 (Re v~ - e) <= tau^2`.
+
+This is the fail test of section 8.2 for the true `v`, which is within `e` of
+`v~`.
+
+**What a checker MUST decide.** A checker MUST prove (and so return `valid`
+for) every certificate whose claimed test holds for the *true* states with
+the thresholds moved by a further `e`: pass tests at `tau - 2e`, fail tests
+at `tau + 2e`, and for the equivalence pass `sqrt(Q_true) <= tau - 2e - kappa`.
+Every procedure within the bounds of 18.3 does.
+
+## 19. Evidence `symbolic`
+
+For an equivalence, verdict `pass`, that holds *exactly*: the two circuits
+are proportional (equal, with `up_to_global_phase: false`; row-wise
+proportional, with `compare: "measured"`) not only for the angles they have
+but as an identity in those angles. It is the only 1.1 evidence that proves
+an exact identity between circuits with angles that are not multiples of pi
+and gates outside section 21.
+
+```json
+{"type": "symbolic",
+ "symbols": [[5404319552844595, "36028797018963968"]],
+ "coefficients": [[1], [1]]}
+```
+
+| member | meaning |
+|---|---|
+| `symbols` | `w_1, ..., w_s`, Rationals, `1 <= s <= 8`: the values of the symbols `phi_1, ..., phi_s`, in radians. |
+| `coefficients` | One list of `s` small integers (`|c| <= 2^20`) per angle of the form `{"rad": ...}`, in this order: the angles of circuit `a` (the claim's `a`) in gate order and, within a gate, in the order of `a`; then those of circuit `b`. |
+
+### 19.1 The relation
+
+For every angle `{"rad": r}` with coefficient list `(c_1, ..., c_s)` the
+checker MUST verify, exactly,
+
+    r = 2 * (c_1 w_1 + ... + c_s w_s)
+
+(`invalid`, `symbol_relation`, otherwise). So half the angle is an integer
+combination of the symbols. Angles `[m, k]`, `[m, k, f]` are constants.
+
+### 19.2 Degrees
+
+Replace every angle `{"rad": r}` by the expression
+`2 (c_1 phi_1 + ... + c_s phi_s)` in real variables `phi_j`, and write
+`z_j = e^(i phi_j)`. Every entry of every gate matrix is then a Laurent
+polynomial in the `z_j` with coefficients in `Q(zeta_N)`, and so is every
+entry of the two unitaries. The exponents of `z_j` in the entries of a gate
+lie in an interval `[lo, hi]`:
+
+| the angle enters | `[lo, hi]` for coefficient `c` of `phi_j` |
+|---|---|
+| half (`rz`, `rx`, `ry`, `rzz`, the `theta` of `r` and `u`) | `[-|c|, |c|]` |
+| full (`p`, `gphase`, the `phi` and `lambda` of `u`) | `[min(0, 2c), max(0, 2c)]` |
+| the `phi` of `r` | `[-2|c|, 2|c|]` |
+
+(angles of one gate add their intervals; a gate without such an angle has
+`[0, 0]`; controls change nothing). The exponents of `z_j` in the entries of
+a circuit's unitary lie in the sum of the intervals of its gates,
+`[lo_j(a), hi_j(a)]` and `[lo_j(b), hi_j(b)]`. The number of grid points for
+symbol `j` is
+
+- `K_j = max(hi_j(a), hi_j(b)) - min(lo_j(a), lo_j(b)) + 1` with
+  `up_to_global_phase: false` (and `compare: "unitary"`);
+- `K_j = (hi_j(a) - lo_j(a)) + (hi_j(b) - lo_j(b)) + 1` otherwise.
+
+`N_j` is the smallest power of two `>= K_j`.
+
+### 19.3 The grid
+
+For every `(t_1, ..., t_s)` with `0 <= t_j < K_j` (there are `prod K_j`
+points) the checker forms the two circuits with `phi_j = 2 pi t_j / N_j`,
+that is with every angle `{"rad": r}` replaced by the exact angle
+
+    pi * sum_j 4 c_j t_j / N_j
+
+and decides *in exact arithmetic*, in the ring of order
+`N* = max(ring_order, N_1, ..., N_s)` (sections 6 and 8.2):
+
+| claim | at every grid point |
+|---|---|
+| `unitary`, `up_to_global_phase: true` | `U_b = c U_a` for some scalar `c` (any non-zero entry of `U_a` gives the only candidate) |
+| `unitary`, `up_to_global_phase: false` | `U_b = U_a` |
+| `measured` | every row of `U_b` is a scalar times the same row of `U_a` |
+
+Pass test: `tau >= 0` and the relation holds at every grid point. Otherwise
+`invalid` (`not_proven`). Nothing here is approximate.
+
+### 19.4 Why this proves the claim
+
+*Equality.* Every entry of `U_a - U_b` is a Laurent polynomial whose
+exponents in `z_j` lie in an interval of length `K_j - 1`. A polynomial of
+degree less than `K` in one variable that vanishes at `K` distinct points is
+zero; by induction on the number of variables a Laurent polynomial with
+these exponent ranges that vanishes on the product of `K_j` distinct values
+of each `z_j` is zero. The grid has `z_j = e^(2 pi i t_j / N_j)`, distinct
+for `t_j < K_j <= N_j`. So `U_a = U_b` for all real `phi`, in particular for
+`phi_j = w_j`, where by 19.1 the circuits are the ones in the certificate.
+
+*Proportionality.* The same argument for the 2x2 minors
+`U_a[i,j] U_b[k,l] - U_a[k,l] U_b[i,j]`, whose exponents lie in an interval
+of length `(hi(a) - lo(a)) + (hi(b) - lo(b))`: they vanish on the grid
+because the matrices are proportional there, hence identically, hence at
+`phi = w`; two unitaries all of whose minors of this kind vanish are
+proportional, by a factor of modulus 1. For `measured`, the minors within
+each row.
+
+So the pass test proves that the distance of section 8.2 is exactly 0 for
+the circuits of the certificate, and scope `float` follows as in section 9
+with the `delta` of the angles `[m, k, f]`.
+
+No statement about the numbers `w_j` is needed for soundness: the identity
+holds for all values, so it holds for these. (Completeness is another
+matter: an equivalence that holds only because of an arithmetic relation
+between the angle values that the coefficients do not express is not an
+identity, and has no `symbolic` evidence; `interval` covers it at any
+positive tolerance.)
+
+## 20. Evidence `stabilizer-tableau`
+
+```json
+{"type": "stabilizer-tableau"}
+```
+
+No other member. The checker propagates Pauli operators through the
+circuits; the cost is polynomial in the width.
+
+### 20.1 Paulis and tableaux
+
+A *Pauli* on `n` qubits is `(x, z, s)`: two bit vectors of length `n` and
+`s` in `{0, 1, 2, 3}`, standing for the operator
+
+    i^s * prod_q X_q^(x_q) Z_q^(z_q)
+
+(on each qubit `X` to the left of `Z`). The product of two Paulis is
+
+    (x, z, s) (x', z', s') = (x + x', z + z', s + s' + 2 (z . x') mod 4)
+
+with sums of bit vectors modulo 2 and `z . x'` the number of positions where
+both have a 1. Three primitive operations act on a Pauli `P` by conjugation
+`P -> G P G^dagger`:
+
+| primitive | effect on `(x, z, s)` |
+|---|---|
+| `H(q)` | `s += 2 x_q z_q`; exchange `x_q` and `z_q` |
+| `S(q)` | `s += x_q`; `z_q += x_q` |
+| `CX(c, t)` | `x_t += x_c`; `z_c += z_t` |
+
+(`s` modulo 4, bits modulo 2; `H`, `S`, `CX` are the Hadamard gate,
+`diag(1, i)` and the controlled NOT).
+
+The *tableau* of a circuit with unitary `U` is the list of the `2n` Paulis
+`U X_q U^dagger` and `U Z_q U^dagger`, `q = 0..n-1`. It starts as
+`X_q = (e_q, 0, 0)`, `Z_q = (0, e_q, 0)` and every primitive is applied to
+all `2n` Paulis. Two tableaux are equal when all `2n` triples are.
+
+### 20.2 Clifford form
+
+A gate is in *Clifford form* if it is in the table below; the table gives
+primitives, in the order they are applied, whose product is the gate up to a
+global phase. `S^j` is `S` applied `j mod 4` times. For an angle `[m, k]` or
+`[m, k, f]` with `k <= 1`, `j(angle) = m * 2^(1-k) mod 4` (the angle is
+`j pi/2` modulo `2 pi`); an angle with `k >= 2` or of the form `{"rad": ...}`
+is not in Clifford form.
+
+| gate | primitives |
+|---|---|
+| `h` | `H(q)` |
+| `s`, `sdg` | `S(q)`; `S^3(q)` |
+| `z` | `S^2(q)` |
+| `x` | `H(q) S^2(q) H(q)` |
+| `y` | `S^2(q) H(q) S^2(q) H(q)` |
+| `sx`, `sxdg` | `H(q) S(q) H(q)`; `H(q) S^3(q) H(q)` |
+| `swap` | `CX(q0, q1) CX(q1, q0) CX(q0, q1)` |
+| `iswap` | `swap`, then `S(q0) S(q1)`, then `H(q1) CX(q0, q1) H(q1)` |
+| `p(l)`, `rz(l)` | `S^j(q)`, `j = j(l)` |
+| `rx(t)` | `H(q) S^j(q) H(q)`, `j = j(t)` |
+| `ry(t)` | `S^3(q)`, then `rx(t)`, then `S(q)` |
+| `rzz(t)` | `CX(q0, q1) S^j(q1) CX(q0, q1)`, `j = j(t)` |
+| `r(t, f)` | `S^(-j(f))(q)`, then `rx(t)`, then `S^(j(f))(q)` |
+| `u(t, f, l)` | `S^(j(l))(q)`, then `ry(t)`, then `S^(j(f))(q)` |
+| `gphase(g)` without controls | nothing |
+| `x` with one control `c` | `CX(c, q)` |
+| `z` with one control `c` | `H(q) CX(c, q) H(q)` |
+| `y` with one control `c` | `S^3(q) CX(c, q) S(q)` |
+
+A control with value 0 puts `H(c) S^2(c) H(c)` (an `x` on the control)
+before and after. Every other gate (`t`, `tdg`, any other controlled gate,
+a controlled `gphase`) is outside the gate set, also when it happens to be a
+Clifford operation: `invalid` (`gate_set`). The table is deliberately
+syntactic; a generator rewrites what it wants covered.
+
+### 20.3 Stabilizer states and post-selection
+
+The state `U|0...0>` is determined up to a phase by its *stabilizer group*
+`S`, generated by the `n` Paulis `g_q = U Z_q U^dagger` of the tableau.
+Measuring `Z_q` on it:
+
+- if no element of `S` is `+Z_q` or `-Z_q`: both outcomes have probability
+  1/2. After outcome `b` the state is stabilized by the elements of `S` that
+  commute with `Z_q`, together with `(-1)^b Z_q`;
+- if `(-1)^b' Z_q` is in `S`: the outcome is `b'` with probability 1 and the
+  state does not change.
+
+`SELECT(q, b)` is "measure `Z_q` and keep outcome `b`": it returns the
+probability (`1`, `1/2` or `0`) and leaves the post-measurement state (the
+state is not used after a 0). Reference procedure (Aaronson and Gottesman),
+with `d_q = U X_q U^dagger` the other half of the tableau:
+
+- if some `g_p` has `x_q = 1`: for every other Pauli of the tableau (`g` or
+  `d`) with `x_q = 1`, replace it by `g_p` times it; then set `d_p = g_p` and
+  `g_p = (0, e_q, 2b)`. Return 1/2. (Which `p` is taken does not change the
+  state.)
+- else: the product of the `g_i` over all `i` with `(d_i)_{x_q} = 1`, taken
+  in increasing `i`, is `(0, e_q, s)` with `s` 0 or 2. Return 1 if `s = 2b`,
+  else 0.
+
+### 20.4 Inverse of a gate
+
+The inverse of a gate is the following gates, under the same controls:
+`x`, `y`, `z`, `h`, `swap`: the gate itself; `s`/`sdg`, `t`/`tdg`,
+`sx`/`sxdg`: the other of the pair; `iswap(q0, q1)`: `iswap(q0, q1)`,
+`z(q0)`, `z(q1)`; `p`, `rz`, `rx`, `ry`, `rzz`, `gphase`: the angle negated;
+`r(t, f)`: `r(-t, f)`; `u(t, f, l)`: `u(-t, -l, -f)`. The inverse of a
+circuit is the inverses of its gates in reverse order. (A negated angle is
+`[-m, k]`; it takes no part in `delta`.)
+
+### 20.5 State claims
+
+Requirements: `up_to_global_phase: true` (a tableau does not hold the global
+phase; a claim with `false` is `malformed`); target `probabilities`, or
+`circuit` with exactly `k` wires; both circuits in Clifford form.
+
+1. Compute the tableau of the circuit on its `n_w` wires. For a target
+   circuit, continue with the gates of the *inverse* of the target circuit,
+   its wire `j` mapped to wire `qubits[j]`.
+2. `W = prod` of `SELECT(q, 0)` over the ancilla wires `q = n .. n_w - 1`
+   (stop at 0); `leak2 = 1 - W`.
+3. Target circuit: `G = W * prod_j SELECT(qubits[j], 0)`. This is
+   `|<t|a>|^2` when `k = n`, and `Fs = <t|rho|t>` when `k < n` and `W = 1`;
+   `T = 1`.
+4. `probabilities`: for every listed outcome `y`, starting again from the
+   state after step 2, `p_y = W * prod_j SELECT(qubits[j], bit j of y)`. Then
+   `sum_y |p_y - q_y| = sum over the listed y of |p_y - q_y| + (W - sum of the listed p_y)`.
+
+Everything is a rational number, and the tests are those of section 8.1
+with these values: `(W - tau^2) <= G` and its negation for `k = n`;
+`W = 1 and 1 - tau^2 <= G`, resp. `W = 1 and G < 1 - tau`, for `k < n`;
+`sum_y |p_y - q_y| <= 2 tau` and its negation; with `tau >= 0` and
+`leak2 <= tau^2` for a pass, `leak2 > tau^2` as an alternative for a fail.
+A test that does not hold is `invalid` (`not_proven`).
+
+*Why.* Selecting the ancillas projects on `a`. `U_t^dagger` maps `|t>` to
+`|0...0>`, so the probability of all zeros on the compared qubits after it is
+`<t|rho|t>` for the reduced state `rho` there. A gate on the compared qubits
+commutes with a measurement of the ancillas, which is why step 1 may apply
+the inverse target before step 2. Outcomes that are not listed have
+`q_y = 0`, and the `p_y` sum to `W`.
+
+### 20.6 Equivalence claims
+
+Both circuits in Clifford form, same width `n`.
+
+| claim | test |
+|---|---|
+| `unitary`, `up_to_global_phase: true`, pass | `tau >= 0` and the two tableaux are equal |
+| `unitary`, `up_to_global_phase: false`, pass | not available (`malformed`) |
+| `unitary`, fail (either value of `up_to_global_phase`) | the two tableaux differ, `tau^2 < 2` and `(2 - tau^2)^2 > 2` |
+| `measured`, pass | `tau >= 0`, and in the tableau of the circuit "inverse of `a`, then `b`" every `U Z_q U^dagger` is `(0, e_q, 0)` |
+
+*Why.* Equal tableaux: `U_a^dagger U_b` commutes with every `X_q` and
+`Z_q`, hence is a scalar, and the distance is exactly 0. *Different
+tableaux:* then `V = U_b^dagger U_a` maps some `P` (an `X_q` or `Z_q`) to
+`P' = V P V^dagger != P`. There is a unit vector `w` with
+`|<w|V|w>|^2 <= 1/2`: if `P' = -P`, any `w` with `P w = w` (then `V w` is in
+the `-1` eigenspace of `P`); if `P'` commutes with `P` and is not `+-P`, a
+`w` with `P w = w`, `P' w = -w` (then `V w` has `P' = +1`); if they
+anticommute, any `w` with `P w = w`, because the projectors
+`(1 + P)/2`, `(1 + P')/2` satisfy
+`(1+P)(1+P')(1+P)/8 = (1+P)/4`, so the overlap of the two `+1` eigenspaces is
+at most `1/sqrt(2)`. By the bound of section 8.2 both distances are at least
+`sqrt(2 - 2|v|) >= sqrt(2 - sqrt(2))` (about 0.765, attained by `s` against
+the identity), and the test says `tau < sqrt(2 - sqrt(2))` without a square
+root. *Measured:* `U_b U_a^dagger` commutes with every `Z_q`, hence is
+diagonal.
+
+## 21. Evidence `phase-polynomial`
+
+```json
+{"type": "phase-polynomial"}
+{"type": "phase-polynomial", "witness": {"x": 0, "y": 1}}
+```
+
+For an `equivalence` of two circuits built from `x`, `cx`, `swap` and
+diagonal gates. Such a circuit maps every basis state to a basis state with a
+phase, `U|x> = e^(i Phi(x)) |A x + b>`, and the checker computes `A`, `b` and
+`Phi` exactly, for angles of any kind.
+
+| member | meaning |
+|---|---|
+| `witness` | Only for a fail claim about circuits with the same `A`, `b`: two Integers, basis states `0 <= x <= y < 2^n` (bit `q` is the input value of qubit `q`); `x = y` exactly when `up_to_global_phase` is `false`. |
+
+### 21.1 Gate set and canonical form
+
+The checker keeps, for every wire `q`, an *affine function* of the input
+bits: a bit mask `m_q` and a bit `b_q`, the value of the wire being
+`(m_q . x) + b_q mod 2`. Initially `m_q = e_q`, `b_q = 0`. It also keeps a
+constant `gamma` and a coefficient `theta_p` for every non-zero mask `p` (a
+*parity* `p(x) = p . x mod 2`), all angles `(r, d)` of 16.3, initially 0:
+
+    Phi(x) = gamma + sum_p theta_p * p(x).
+
+Gates (anything else is `invalid`, `gate_set`):
+
+| gate | effect |
+|---|---|
+| `x` on `t`, no control | `b_t += 1` |
+| `x` on `t`, one control `c` with value `v` | `m_t += m_c`, `b_t += b_c + 1 - v` |
+| `swap`, no control | exchange the two wires' `(m, b)` |
+| `z`, `s`, `sdg`, `t`, `tdg`, `p(l)` on `q`, any controls | add `alpha * L_1 ... L_j * B` with `alpha = pi`, `pi/2`, `-pi/2`, `pi/4`, `-pi/4`, `l` |
+| `rz(th)` on `q`, `rzz(th)` on `q0, q1`, any controls | add `-th/2 * L_1 ... L_j` and `th * L_1 ... L_j * B` |
+| `gphase(g)`, any controls | add `g * L_1 ... L_j` |
+
+Here `B` is the affine function of the target wire (for `rzz` the sum of the
+two wires' functions: mask `m_q0 + m_q1`, bit `b_q0 + b_q1`), and `L_i` is
+the function of control `i` for a control value 1, and that function plus 1
+for a control value 0. A product of more than 6 functions (controls plus
+target) is outside the gate set.
+
+*Adding `alpha * F_1 ... F_m`* (a product of `m >= 1` affine functions, as
+integers 0 or 1): for every non-empty subset `S` of `{1..m}` add
+
+    (-1)^(|S|+1) * alpha / 2^(m-1) * F_S,    F_S = sum of F_i, i in S, mod 2
+
+and *adding `beta * F`* for an affine function `F = (mask, bit)` means: if
+`bit = 0`, `theta_mask += beta`; if `bit = 1`, `gamma += beta` and
+`theta_mask -= beta` (because `F = 1 - mask.x`); a term with `mask = 0` only
+changes `gamma` (by `beta * bit`). For `m = 0`: `gamma += alpha`. This uses
+`F_1 ... F_m = 2^(1-m) sum_S (-1)^(|S|+1) F_S` for bits. All arithmetic on
+angles is exact, in pairs `(r, d)`; halving is exact.
+
+### 21.2 Equal linear parts
+
+The circuits have the same *linear part* when `(m_q, b_q)` agree for every
+wire. If they do not, some basis state `x` is mapped to two different basis
+states, so `<U_a x|U_b x> = 0` and both distances of section 8.2 are at
+least `sqrt(2)`; the measured distance too.
+
+### 21.3 Equal phases
+
+With `Delta_p = theta_p(b) - theta_p(a) = (r_p, d_p)` for every mask `p`:
+
+1. every `r_p` MUST be 0;
+2. the *residue* is the set of `p` with `d_p` not an even integer, with
+   `d_p` reduced modulo 2 to `m_p / 2^(k_p)` in lowest terms. For every
+   non-empty set `M` of input qubits, let
+
+       c_M = sum over residue p with M inside the support of p and |M| <= k_p + 1
+             of d_p * (-2)^(|M| - 1).
+
+   Every `c_M` MUST be an even integer. (Only sets `M` inside the support of
+   some residue `p` with `|M| <= k_p + 1` can be non-zero; a checker
+   enumerates those.)
+
+If both hold, `Phi_b(x) - Phi_a(x) = gamma_b - gamma_a` modulo `2 pi` for
+every `x`, so `U_b = e^(i (gamma_b - gamma_a)) U_a`.
+
+*Why this is exactly right.* `Phi_b - Phi_a - (gamma_b - gamma_a)` is
+`R(x) + pi D(x)` with `R(x) = sum_p r_p p(x)` rational and
+`D(x) = sum_p d_p p(x)` dyadic. It is a multiple of `2 pi` for every `x` iff
+`R(x) = 0` and `D(x)` is an even integer for every `x`, because pi is
+irrational. The functions `p(x) = (1 - (-1)^(p.x))/2` and the constant are
+linearly independent, so `R = 0` iff every `r_p = 0`. For `D`, expand
+`p(x) = sum over non-empty M inside supp p of (-2)^(|M|-1) x^M` (monomials
+`x^M = prod of the bits in M`): `D(x) = sum_M c_M x^M` with the full sums
+`c_M`, and an integer-valued function on bit strings is even everywhere iff
+all its monomial coefficients are even integers (Moebius inversion). Terms
+with `|M| >= k_p + 2` and terms of non-residue `p` contribute even integers
+and are left out. Equal coefficients for every parity (the common case: the
+residue is empty) need no expansion at all; the expansion is what recognises
+identities such as `z(0) z(1) = cx(0,1) z(1) cx(0,1)`.
+
+### 21.4 Tests
+
+Comparisons with a cosine are made by `COS(r, d) ? bound` for a rational
+`bound`: if `r = 0` and `2d` is an integer, `cos` is exactly 1, 0, -1 or 0
+for `2d mod 4 = 0, 1, 2, 3`; otherwise `cos(r + pi d)` is irrational, and the
+checker compares `(C -+ 1)/2^p` from `TRIG(r, d, p)` (18.2) with the bound
+for `p = 64, 128, 256, 384` until one decides; if none does:
+`unsupported` (`undecided`). A checker MUST decide whenever
+`|cos(r + pi d) - bound| > 2^-380`.
+
+| claim | evidence | test |
+|---|---|---|
+| `measured`, pass | no witness | `tau >= 0` and equal linear parts |
+| `unitary`, pass, `up_to_global_phase: true` | no witness | `tau >= 0`, equal linear parts, equal phases (21.3) |
+| `unitary`, pass, `up_to_global_phase: false` | no witness | the same, and `cos(g) >= 1 - tau^2/2` for `g = gamma_b - gamma_a` (that is `|e^(ig) - 1| <= tau`) |
+| `unitary`, fail | no witness | `tau < 0`, or: different linear parts and `tau^2 < 2` |
+| `unitary`, fail, `up_to_global_phase: false` | witness `x = y` | equal linear parts and `cos(D(x)) < 1 - tau^2/2`, `D(x) = Phi_b(x) - Phi_a(x)` |
+| `unitary`, fail, `up_to_global_phase: true` | witness `x < y` | equal linear parts, `tau^2 < 2` and `cos(D(y) - D(x)) < 2 (1 - tau^2/2)^2 - 1` |
+
+`Phi(x)` is evaluated exactly from the canonical form. A witness on a pass
+claim, or a witness that violates the conditions on `x` and `y`, is
+`malformed`. A test that does not hold is `invalid` (`not_proven`).
+
+*Why.* With equal linear parts `U_a^dagger U_b` is the diagonal matrix of the
+`e^(i D(x))`. Its distance from the identity is `max_x |e^(i D(x)) - 1|`, and
+`|e^(ig) - 1|^2 = 2 - 2 cos g`. Its distance from the multiples of the
+identity is at least `sqrt(2 - 2|v|)` for `v = (e^(i D(x)) + e^(i D(y)))/2`,
+the overlap of section 8.2 for the witness `(|x> + |y>)/sqrt(2)`, and
+`|v|^2 = (1 + cos(D(y) - D(x)))/2`.
+
+## 22. The source text (closing S3 for one source format)
+
+In 1.0 the gate list of a certificate is tied to the user's circuit by a
+hash only, and `valid` says nothing about how one became the other (S3 of
+section 1). In 1.1 a circuit can carry the *text* of a program, and the
+checker derives the gate list from that text by the rules of this section.
+
+```json
+"source": {
+  "format": "qasm2-flat",
+  "sha256": "...", "size": 71,
+  "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[2];\nh q[0];\ncx q[0],q[1];\n"
+}
+```
+
+| member | meaning |
+|---|---|
+| `text` | Optional (feature `source-text`). The complete program, a JSON string. With it, `format` MUST be `"qasm2-flat"`, and `sha256` and `size` are those of the UTF-8 bytes of `text`. |
+
+A checker MUST, for every circuit with a `text`:
+
+1. verify `sha256` and `size` (`invalid`, `source_mismatch`);
+2. lower the text by 22.1 to 22.3 with the certificate's `max_k`
+   (`invalid`, `source_profile`, if the text is outside the profile);
+3. verify that the result is exactly the circuit: the same `num_qubits`, and
+   a gate list whose canonical form (section 2) is that of `gates`
+   (`invalid`, `source_mismatch`, otherwise).
+
+Then the statement that `valid` makes is about the program: *the circuit
+this text denotes, under the rules of this section, satisfies the claim.*
+The wires of the certificate are the qubits of the program in the order of
+22.1, and the claim's `qubits`, `logical_qubits` and witnesses refer to them.
+The report of a checker says for which circuits the text was checked. If a
+source file is passed as well (section 4), its bytes must be those of `text`.
+
+What remains outside is stated in 22.4.
+
+### 22.1 Programs
+
+The profile is a subset of OpenQASM 2.0. The text is ASCII. A comment runs
+from `//` to the end of the line and is removed. What remains is split at
+every `;`; each piece, with surrounding white space removed, is a
+*statement*, and nothing but white space may follow the last `;`. In order:
+
+1. `OPENQASM 2.0` (required, first);
+2. optionally `include "qelib1.inc"` (second; the file is not read: the
+   gates are those of 22.3);
+3. any number of the following, in any order except as noted.
+
+| statement | meaning |
+|---|---|
+| `qreg NAME[SIZE]` | declares `SIZE >= 1` qubits; they are numbered consecutively in the order of the declarations, starting at 0. All `qreg` come before the first gate or measurement. At most 16384 qubits, at least 1. |
+| `creg NAME[SIZE]` | declares classical bits (`SIZE >= 1`); otherwise ignored. |
+| `barrier ARGS` | ignored (its operands must be qubit operands). |
+| `measure QARG -> CARG` | both sides a single bit or whole registers of equal size. The qubits become *measured*; nothing else happens. |
+| `GATE ARGS` or `GATE(EXPRS) ARGS` | a gate of 22.3 |
+
+`NAME` is a lower-case letter followed by letters, digits and `_`, declared
+once. An operand is `NAME` (the whole register) or `NAME[INDEX]` with
+`INDEX < SIZE`, operands are separated by commas. A gate whose operands
+include whole registers is applied once for each index `i = 0, 1, ...`, with
+every whole register replaced by its `i`-th qubit; all whole registers in
+one statement have the same size. The operands of one application are
+distinct qubits. A gate on a measured qubit is outside the profile
+(measurements are final). Everything else (an empty statement, `gate` and
+`opaque` definitions, `reset`, `if`, other includes) is outside the profile.
+
+### 22.2 Parameter expressions
+
+Parameters are separated by commas outside parentheses. Grammar:
+
+    expr := term (('+' | '-') term)*
+    term := atom (('*' | '/') atom)*
+    atom := NUMBER | 'pi' | '(' expr ')' | '-' atom | '+' atom
+    NUMBER := (DIGITS ['.' [DIGITS]] | '.' DIGITS) [('e' | 'E') ['+' | '-'] DIGITS]
+
+Evaluation is in IEEE 754 binary64 with round-to-nearest-even: a `NUMBER` is
+the double nearest to its decimal value (correctly rounded, as
+`strtod`/Python `float` do), `pi` is the double `400921fb54442d18`, `+ - * /`
+are the binary64 operations applied left to right as the grammar groups
+them, unary minus flips the sign. A division by zero or a result that is not
+finite is outside the profile. Functions and `^` are outside the profile.
+
+The resulting double is read as an angle by 16.3 (with the `gphase`
+tolerance only for the fourth parameter of `cu`).
+
+### 22.3 Gates
+
+Operands are controls first, then targets, in the order written. Controls
+have value 1 and are written to `c` sorted by qubit.
+
+| statement | parameters | operands | gate(s) of the vocabulary |
+|---|---|---|---|
+| `id` | | t | none |
+| `x` `y` `z` `h` `s` `sdg` `t` `tdg` `sx` `sxdg` | | t | the same name |
+| `swap` | | t, t | `swap` |
+| `cx`, `CX`; `cy`; `cz`; `ch`; `csx` | | c, t | `x`; `y`; `z`; `h`; `sx` with one control |
+| `ccx`; `c3x`; `c4x` | | 2, 3, 4 controls, t | `x` |
+| `cswap` | | c, t, t | `swap` with one control |
+| `p`, `u1` | l | t | `p(l)` |
+| `rz`; `rx`; `ry` | th | t | `rz(th)`; `rx(th)`; `ry(th)` |
+| `rzz` | th | t, t | `rzz(th)` |
+| `u3`, `u`, `U` | th, f, l | t | `u(th, f, l)` |
+| `u2` | f, l | t | `u([1, 1], f, l)`: the first angle is exactly `pi/2`, without `f` |
+| `cp`, `cu1`; `crz`; `crx`; `cry` | 1 | c, t | `p`; `rz`; `rx`; `ry` with one control |
+| `cu3` | th, f, l | c, t | `u(th, f, l)` with one control |
+| `cu` | th, f, l, g | c, t | `u(th, f, l)` with one control, then `gphase(g)` with the same control |
+
+The matrices are those of section 4, not those of any `qelib1.inc`: for
+example `rz(th)` here is `diag(e^(-i th/2), e^(i th/2))` and `u1(l)` is
+`diag(1, e^(i l))`. (These are the gates Qiskit loads for these names.)
+
+### 22.4 What the source text does and does not establish
+
+| | statement | who establishes it |
+|---|---|---|
+| S3a | The gate list is the circuit the embedded text denotes under 22.1 to 22.3. | The checker. |
+| S3b | The embedded text is the program the user means. | The user: by reading it, by comparing its hash with their own file (the checker does this when the file is passed), or by loading it in a tool of their choice. |
+| S3c | Another tool reads that text as the same circuit. | Not the checker. The profile is small so that this can be audited once: no definitions, no includes that matter, one table of gates, one arithmetic. |
+
+So for a program that is in the profile, written by the user, the chain is
+closed: file bytes (hash) = text; text -> gate list (checker); gate list ->
+claim (checker). For any other source (a `QuantumCircuit` object, OpenQASM 3,
+a Python file, a program with gate definitions or measurements in the
+middle) a generator can *export* the circuit it analysed to a program in the
+profile and embed that; the certificate then proves the claim about the
+exported program, and whether that program is the user's circuit is S3b for
+the user to settle, with a plain text to settle it on. `context` says which
+of the two a text is (24). A gate list without a program in the profile (an
+`iswap`, an `r`, a global phase, a control with value 0, more than 4
+controls, an angle without `f`) has no text, and S3 for it is as in 1.0.
+
+## 23. Limits and work (1.1)
+
+The limits of section 11 on file size, nesting depth, Integer strings and
+gates per circuit apply. `num_qubits` is at most 64 without `wide` and 16384
+with it. The simulation rows of section 11 apply to the 1.0 evidence types;
+for 1.1 evidence (exceeding one is `unsupported`, `resource_limit`):
+
+| evidence | limits |
+|---|---|
+| `interval` | `p <= 384`; a state simulation has `n <= 16` wires, a unitary `n <= 8` |
+| `symbolic` | `n <= 7`; at most 8 symbols; at most 4096 grid points; `4^n d <= 2^22` and `4^n d^2 <= 2^26` with `d = N*/2` |
+| `stabilizer-tableau`, `phase-polynomial` | `n <= 16384` |
+| all | total work `W <= 2^32`, as below |
+
+With `L(b) = floor(b/64) + 1`, `g(c)` the number of gates of a circuit `c`
+and `n` its number of wires:
+
+| evidence, claim | `W` |
+|---|---|
+| `interval`, state | `I(circuit)` (`+ I(target circuit)`) |
+| `interval`, equivalence pass | `2^n * (I(a) + I(b))` |
+| `interval`, equivalence fail | `I(a) + I(b)` |
+| `symbolic` | `(prod K_j) * 2^n * (S*(a) + S*(b))` |
+| `stabilizer-tableau`, state | `B(g(circuit) + 2 g(target circuit), n_w) + sel * 4 n_w L(2 n_w)` |
+| `stabilizer-tableau`, equivalence | `B(2 g(a), n) + B(2 g(b), n)` |
+| `phase-polynomial` | `(terms(a) + terms(b) + monomials + 2n) * L(n)` |
+
+- `I(c) = (G_e(c) + 1) * 2^n * 8 * L(p)^2`;
+- `S*(c) = (g(c) + 1) * 2^n * (N*/2) * 4` (the `S` of section 11 at ring
+  order `N*`);
+- `B(g, n) = (16 g + 4 n) * L(2n)`; `sel` is the number of `SELECT`
+  operations: `(n_w - n) + k` with a target circuit,
+  `(n_w - n) + k * (number of entries)` with `probabilities`;
+- `terms(c)`: 1 for every `x` and `swap`; for a diagonal gate, the number of
+  terms 21.1 adds: `2^m - 1` for each product of `m >= 1` functions, 1 for
+  `m = 0` (so `rz` with `j` controls counts `(2^j - 1 or 1) + 2^(j+1) - 1`);
+- `monomials`: for a pass claim with equal linear parts, the number of pairs
+  `(p, M)` that 21.3 enumerates,
+  `sum over residue p of sum_{i=1..min(w_p, k_p+1)} binomial(w_p, i)` with
+  `w_p` the weight of `p`; 0 otherwise.
+
+As in section 11, a checker MUST NOT refuse a certificate for work when `W`
+is within its budget and MUST NOT return `valid` when it is not. `terms` and
+`monomials` are known only after the canonical forms are built; a checker
+charges them as they arise, and building the canonical forms costs
+`terms * L(n)` at most.
+
+## 24. Emitting 1.1 certificates from qassert (informative)
+
+- **When.** A 1.0 certificate comes from the exact engine, as in section 13.
+  When a certificate is asked for and the check ends with pass or fail but
+  without one (another engine ran, the angles are not on the grid, the
+  circuit is too wide), qassert tries the 1.1 evidence types on the circuits
+  *as given* and attaches a certificate if one of them proves the same
+  verdict. The verdict and confidence of the result are not changed;
+  `details.certificate` has `"version": "1.1"`, the evidence type, the names
+  of the circuits with a source text and a note that the certificate proves
+  the verdict by itself. With `--certificate` and no `--engine`, the CLI (and
+  the MCP server) run the exact engine first and, if it cannot take the
+  circuits, the default engine.
+- **What is covered.** `equiv` of two static circuits of equal width without
+  measurements, layouts or qubit maps; `assert_state` of such a circuit
+  against a named state, a target circuit or exact probabilities. Gates are
+  lowered by name (controlled gates as their base gate with controls, any
+  control state); a gate without a counterpart is expanded with Qiskit's
+  `decompose` until it has one.
+- **Angles.** Every float is read by 16.3 with `max_k = 10`.
+- **Order of evidence.** Equivalence: `phase-polynomial`, then
+  `stabilizer-tableau`, then `symbolic` if it needs at most 32 exact
+  evaluations, then `interval` (`p = 128`), then `symbolic` up to 256
+  evaluations. State: `stabilizer-tableau`, then `interval`. Scope `float` is
+  tried first, then `interpreted`.
+- **Margins.** qassert decides with its own implementation of sections 18 to
+  21 (`qassert.core._certprove`) and issues an `interval` certificate only
+  when that proves the test. Its fixed-point procedure is the reference
+  procedure, so its vector is within `eps` of the true one and a certificate
+  it issues is one every conformant checker can prove whenever the test
+  holds with the further margin `e` of 18.5; borderline cases, where a
+  checker with different rounding answers `undecided`, lie within about
+  `G_e * 2^(n/2 - 120)` of the tolerance.
+- **Symbols.** Angles in radians whose ratio is a fraction with numerator and
+  denominator at most 64 share a symbol; no other relation is looked for.
+- **Witnesses.** `interval`: the best of the basis states and the pairs
+  `(|x> + i^s |y>)/sqrt(2)` by a floating-point search, then verified.
+  `phase-polynomial`: `x = 0` and the lowest bit of up to 128 parities.
+- **Budgets.** qassert builds an `interval` certificate only if the work of
+  section 23 is below `2^28` and a `symbolic` one only up to 256 exact
+  evaluations, so that it takes seconds; these are its own caps, not limits
+  of the format. The other two are built up to the checker's budget of
+  `2^32`, which a state claim about a Clifford circuit reaches at about 3000
+  qubits (an equivalence of Clifford or CNOT+phase circuits does not reach it
+  below the width limit for circuits of ordinary length).
+- **Source text.** For every circuit: the caller's own program text if it is
+  in the profile and lowers to the gate list (the CLI and the MCP server
+  pass the text of an OpenQASM 2 input), else the program
+  `qassert.core._certsource.export` writes for the gate list (angles as the
+  shortest decimal that parses back to the same double), else none.
+  `context.sources` says which. A 1.0 certificate of the exact engine gets
+  the text only on request (`Request(link_source=True)`,
+  `--certificate-source`), because it becomes a 1.1 file that a 1.0 checker
+  does not accept.
+
+## 25. Examples (1.1)
+
+[`docs/examples/v1.1/`](examples/v1.1/), written by hand and verified with a
+throwaway checker written from part II (not qassert's code);
+[`docs/examples/v1.1/emitted/`](examples/v1.1/emitted/) has certificates
+qassert emits. Each reasoning below can be redone on paper.
+
+| file | claim | by hand |
+|---|---|---|
+| `ghz100-probabilities-pass.json` | `h(0)`, `cx(i, i+1)` on 100 qubits gives outcomes `0...0` and `1...1` with probability 1/2 each (`stabilizer-tableau`, `wide`) | Stabilizers `X...X` and `Z_i Z_(i+1)`. Selecting `Z_0 = +1` is random (1/2) and leaves `Z_0`; every further `Z_i` is then determined: `p_0 = 1/2`, likewise `p_(2^100-1)`; the sum of `|p - q|` is 0. |
+| `cz-hcxh-wide-equiv-pass.json` | `cz(0, 99)` equals `h(99) cx(0, 99) h(99)` on 100 qubits | Both map `X_0 -> X_0 Z_99`, `X_99 -> Z_0 X_99`, `Z -> Z`: equal tableaux. |
+| `s-vs-identity-equiv-fail.json` | `s` is not the identity up to a phase, `atol = 1e-8` | `S X S^dagger = Y != X`; `tau^2 < 2` and `(2 - tau^2)^2 > 2`. |
+| `rzz-cx-rz-cx-equiv-pass.json` | `cx rz(0.3) cx = rzz(0.3)`, phase included, on qubits 0 and 199 of 200 (`phase-polynomial`, angles in radians) | Both: linear part the identity, `gamma = -0.15`, `theta_(x0+x199) = 0.3`. |
+| `zz-residue-equiv-pass.json` | `z(0) z(1) = cx(0,1) z(1) cx(0,1)` | `Delta = pi (x0+x1) - pi x0 - pi x1`: residue with `d = 1, 1, 1`; `c_{0} = 1 - 1 = 0`, `c_{1} = 0`, `c_{0,1} = -2`: all even. |
+| `t-vs-s-equiv-fail.json` | `t` and `s` differ up to a phase | witness `x = 0`, `y = 1`: `D(1) - D(0) = pi/4`, `cos(pi/4) = 0.707 < 2 (1 - tau^2/2)^2 - 1`. |
+| `rz-sum-interval-equiv-pass.json` | `rz(0.3) rz(0.4)` equals `rz(0.7)` within `1e-8` (the doubles do not add up exactly: no exact proof exists) | Diagonal: the angles differ by `5.6e-17`, so `sqrt(Q)` is about `4e-17`, `e` about `4e-37`. |
+| `rz-vs-rz-interval-equiv-fail.json` | `rz(0.3)` and `rz(0.31)` differ | witness `(|0> + |1>)/sqrt(2)`: `v = cos(0.005)`, `|v|^2 = 0.999975 < (1 - tau^2/2 - e)^2`. |
+| `hrzh-rx-symbolic-equiv-pass.json` | `h rz(0.3) h = rx(0.3)` exactly (`atol = 0`, `up_to_global_phase: false`), for the double `0.3` | One symbol `w = 0.15` (half the double), both coefficients 1. The phase counts, so `K = 1 - (-1) + 1 = 3`, `N_1 = 4`: `h rz(pi t) h = rx(pi t)` for `t = 0, 1, 2`, each an identity between matrices with entries in `R_8`. |
+| `rx-state-interval-pass.json` | `rx(0.3)` on `|0>` equals the state of `h rz(0.3) h`, up to a phase | Both are `cos(0.15)|0> - i sin(0.15)|1>`: `h rz(th) h|0> = h (e^(-i th/2)|0> + e^(i th/2)|1>)/sqrt(2)`. Phase counted (`up_to_global_phase: false`). |
+| `bell-source-text-pass.json` | the program `u2(0, pi) q[0]; cx q[0], q[1]; measure q -> c;` (text embedded) gives outcomes `00` and `11` with probability 1/2 each (`stabilizer-tableau`) | The text lowers to `u([1, 1], [0, 0, f], [1, 0, f])` and `x` on 1 controlled by 0 (22.3; the doubles `0` and `pi` are read by 16.3; the measurement is dropped). `u(pi/2, 0, pi)` is in Clifford form: `S^2`, `ry(pi/2)`, nothing. |
+| `invalid/cz-vs-cx-stabilizer-pass.json` | pass claimed for `cz` against `cx` | tableaux differ: `not_proven`. |
+| `invalid/symbol-relation.json` | the symbolic example with coefficient 2 | `2 * 2 * 0.15 != 0.3`: `symbol_relation`. |
+| `invalid/rz-interval-false-pass.json` | pass claimed for `rz(0.3)` against `rz(0.31)` | `sqrt(Q) = 0.007 > tau + e`: refuted, `not_proven`. |
+| `invalid/source-text-mismatch.json` | the Bell example with a gate list that has an extra `z` | `source_mismatch`. |
+| `invalid/t-in-clifford.json` | a `t` gate with `stabilizer-tableau` evidence | `gate_set`. |
+
+A 1.0 checker returns `unsupported` for every file in this directory.
+
+## 26. Planned for 1.2: rewrite proofs (informative)
+
+What 1.1 does not cover is an exact equivalence of wide circuits that are
+neither Clifford nor of the form of section 21: a Clifford+T circuit on 50
+qubits against its optimised version. The route is a certificate that
+carries a *derivation*: a sequence of rewrite steps, each a sound equation
+that a checker verifies locally. It is reserved as evidence `zx-rewrite` and
+not part of 1.1. The design it will follow, and the reasons it is not here:
+
+- **Object.** A ZX-diagram in graph-like form: an open graph whose vertices
+  are Z-spiders with a phase `(r, d)` as in 16.3 (so angles in radians are
+  phases like any other), whose edges are plain or Hadamard edges, with
+  `n` inputs and `n` outputs. The checker builds the diagram of
+  `U_b^dagger U_a` itself from the two gate lists by a fixed translation
+  (one table: `rz`, `p`, `rx = h rz h`, `cx`, `cz`, `h`; everything else is
+  first expanded by tables like those of sections 20.2 and 22.3), so no
+  diagram is trusted.
+- **Steps.** A small complete-enough set with local side conditions: spider
+  fusion, identity removal, Hadamard-edge cancellation (parallel pairs,
+  self-loops), colour change, local complementation on a spider of phase
+  `+-pi/2`, pivoting on an edge between spiders of phase `0` or `pi`, and
+  the phase-gadget rules (gadget fusion, pivot-gadget). Each step names the
+  vertices it acts on; the checker tests the side condition and applies the
+  rule, at a cost proportional to the degrees involved.
+- **End.** The derivation is accepted when the diagram is the identity: `n`
+  wires from input `q` to output `q`. Both sides are unitaries, so "equal up
+  to a non-zero scalar" is "equal up to a phase": scalars need not be
+  tracked for `up_to_global_phase: true`, and that is the claim it will
+  prove. A strict claim would need exact scalar tracking and is not planned.
+- **Why not in 1.1.** Each rule needs its exact precondition and effect
+  written down and tested against a second implementation, including the
+  normalisation of parallel edges and self-loops that every rule relies on;
+  that is a specification of the size of part II on its own. On the prover's
+  side, PyZX's simplifiers apply these rules but do not record a derivation;
+  qassert would wrap their match-and-rewrite pairs to log each application
+  (feasible: a rule instance is determined by the matched vertices) or run
+  its own logged simplifier of a few hundred lines. And graph-like
+  simplification is not complete for Clifford+T: it does not always reach
+  the identity for equivalent circuits, so the evidence type covers "many",
+  not "all", and its value should be measured on real optimiser output
+  before the format is fixed.
+- **Also reserved:** `decision-diagram` evidence, claims for measured
+  failures and for dynamic circuits, and source profiles for programs with
+  gate definitions and for OpenQASM 3.
+
+## 27. Rationale (1.1)
+
+**Why three statuses for approximate tests.** With enclosures, "the test did
+not come out" is not "the claim is false". Making `invalid` mean "refuted"
+and giving the rest its own `unsupported` reason keeps two checkers with
+different rounding from ever contradicting each other, without prescribing
+their arithmetic bit by bit.
+
+**Why one global error bound instead of interval arithmetic per amplitude.**
+Intervals around each amplitude grow by a constant factor per rotation (the
+wrapping effect), so their width is exponential in the depth. A unitary does
+not enlarge the Euclidean error of the whole vector, so one number, growing
+linearly with the gate count, is both tighter and simpler; and the tests of
+section 8 are Lipschitz in exactly that norm, as section 9 already used.
+
+**Why angles in radians are rationals, not floats.** The format has no
+floats (section 2); a double is a rational, and writing it as one makes the
+certificate's circuit *the* float circuit, with `delta = 0`.
+
+**Why `symbolic` needs no independence statement.** Proving the identity for
+all values of the symbols is stronger than needed and needs no number
+theory; that the values are what the certificate says is one rational
+equation per angle. (pi enters only in section 21.3, as "irrational".)
+
+**Why the tableau and phase-polynomial checkers recompute everything.** Both
+canonical forms are cheap to compute and have no short independent proof, so
+the evidence is empty and the checker's work is the proof, as for
+`recompute` in 1.0.
+
+**Why a `requires` list.** New syntax inside existing members (an angle
+object, a qubit number above 63) would be `malformed` to a 1.0 checker, and
+`invalid` for a file that a 1.1 checker finds `valid` would break agreement.
+A new top-level member is something 1.0 already answers with `unsupported`.
+
+**Why the source text is OpenQASM 2 without definitions.** It is the largest
+subset that needs no semantics beyond a table: no scoping, no parameter
+substitution, no classical control. Everything else can be exported to it,
+and the exported text is something a person can read and another tool can
+load.

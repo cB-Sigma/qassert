@@ -736,7 +736,9 @@ def assert_state(
     ``certificate`` asks for a proof certificate of the verdict
     (:mod:`qassert.certificate`, format in ``docs/certificates.md``): ``True``
     returns it as ``result.certificate``, a path also writes it to that file.
-    Only a result of confidence ``proven`` (``engine="exact"``) has one;
+    A result of confidence ``proven`` (``engine="exact"``) has a version 1.0
+    certificate; for another pass or fail a version 1.1 certificate is built
+    where a proof of the verdict exists (:mod:`qassert.core._cert11`);
     ``details.certificate`` says whether it was emitted and, if not, why.
     """
     from qassert import certificate as _certificate
@@ -789,7 +791,26 @@ def assert_state(
             certificate=collector,
         ),
     )
-    return _certificate.finish(result, collector)
+    if collector is None:
+        return result
+    if _certificate.retry_without_exact(request, engine, result):
+        return assert_state(
+            circuit, target, atol=atol, up_to_global_phase=up_to_global_phase, qubits=qubits,
+            apply_layout=apply_layout, per_outcome=per_outcome, clbits=clbits,
+            certificate=_certificate.without_fallback(request),
+        )
+
+    def fallback(verdict: str) -> Any:
+        from qassert.core import _cert11
+
+        if per_outcome is not None or clbits is not None:
+            raise _cert11.Declined("the check is about measurement outcomes of a dynamic circuit")
+        return _cert11.state(
+            circuit, target, atol=float(atol), up_to_global_phase=bool(up_to_global_phase), qubits=qubits,
+            verdict=verdict, result=result, sources=request.sources,
+        )
+
+    return _certificate.finish(result, collector, fallback)
 
 
 def _assert_state(

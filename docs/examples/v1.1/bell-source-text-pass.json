@@ -1,0 +1,50 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "circuit": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "u", "q": [0], "a": [[1, 1], [0, 0, "0000000000000000"], [1, 0, "400921fb54442d18"]]},
+        {"g": "x", "q": [1], "c": [[0, 1]]}
+      ],
+      "sha256": "dd5b5fe1a70ac04b6cc447d900318652bd788c975a6fc71ba6aea1dfa9a96df9",
+      "source": {
+        "format": "qasm2-flat",
+        "sha256": "f53e35dbfef54fb98b6f36b573b6f23ce21d0d478e31782d3d53dd77c099739a",
+        "size": 155,
+        "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\n// a Bell pair, the Hadamard written as u2(0, pi)\nqreg q[2];\ncreg c[2];\nu2(0, pi) q[0];\ncx q[0], q[1];\nmeasure q -> c;\n"
+      }
+    }
+  },
+  "claim": {
+    "type": "state",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [4722366482869645, "4722366482869645213696"],
+    "circuit": "circuit",
+    "logical_qubits": 2,
+    "qubits": [0, 1],
+    "up_to_global_phase": true,
+    "target": {
+      "kind": "probabilities",
+      "entries": [[0, [1, 2]], [3, [1, 2]]]
+    }
+  },
+  "evidence": {
+    "type": "stabilizer-tableau"
+  },
+  "context": {
+    "description": "The gate list is the lowering of the program text: u2(0, pi) is u(pi/2, 0, pi) with the doubles 0 and pi read as [0, 0] and [1, 0]; the measurement is final and dropped. u(pi/2, 0, pi) is the Hadamard gate."
+  },
+  "sha256": "f7817bb245e17a3bd9f9fda34eb4ebf6af9705d1559a55355718a92e9de24518",
+  "requires": ["source-text"]
+}

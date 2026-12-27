@@ -1,0 +1,54 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "circuit": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "rx", "q": [0], "a": [{"rad": [5404319552844595, "18014398509481984"], "f": "3fd3333333333333"}]}
+      ],
+      "sha256": "2a74c3bde945a7ea70dad75c50261ea54bef17128c8aa86f5857c7a3b13e0c70"
+    },
+    "target": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "h", "q": [0]},
+        {"g": "rz", "q": [0], "a": [{"rad": [5404319552844595, "18014398509481984"], "f": "3fd3333333333333"}]},
+        {"g": "h", "q": [0]}
+      ],
+      "sha256": "c098394b0ed91c53e0faef782bd929bcbe62606f601981ecd8369807f53d5a01"
+    }
+  },
+  "claim": {
+    "type": "state",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [4722366482869645, "4722366482869645213696"],
+    "circuit": "circuit",
+    "logical_qubits": 1,
+    "qubits": [0],
+    "up_to_global_phase": false,
+    "target": {
+      "kind": "circuit",
+      "circuit": "target",
+      "logical_qubits": 1
+    }
+  },
+  "evidence": {
+    "type": "interval",
+    "precision": 128
+  },
+  "context": {
+    "description": "Both circuits prepare cos(0.15)|0> - i sin(0.15)|1>."
+  },
+  "sha256": "0e5d715c529adcb0dd70a2372c0117f2ef8f4547cdb4eaf0161c9286a27135e2",
+  "requires": ["rational-angles"]
+}

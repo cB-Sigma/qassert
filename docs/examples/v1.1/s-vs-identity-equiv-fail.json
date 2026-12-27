@@ -1,0 +1,44 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "s", "q": [0]}
+      ],
+      "sha256": "f4f4a513427cf5132b874aa6a4c08fbaf18a756f94f2786a654d90d1dcd53704"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [],
+      "sha256": "4b0f7f0dfc04e1ecf47aae140312a28e8d5812c09f3c59f21cbc6b98e478cad5"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "fail",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "stabilizer-tableau"
+  },
+  "context": {
+    "description": "S X S^dagger = Y, so the tableaux differ; every pair of Clifford circuits with different tableaux is at least sqrt(2 - sqrt 2) apart."
+  },
+  "sha256": "a4bdf0c1c9234cb6affedb656870cdece0c9629d06ad488f6d8614dc57574b26",
+  "requires": []
+}

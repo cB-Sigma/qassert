@@ -1,0 +1,48 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 200,
+      "gates": [
+        {"g": "x", "q": [199], "c": [[0, 1]]},
+        {"g": "rz", "q": [199], "a": [{"rad": [5404319552844595, "18014398509481984"], "f": "3fd3333333333333"}]},
+        {"g": "x", "q": [199], "c": [[0, 1]]}
+      ],
+      "sha256": "885a393a90bc76282cd705de58d4d2a0dad942b1f75c493543912e6e0e355fcc"
+    },
+    "b": {
+      "num_qubits": 200,
+      "gates": [
+        {"g": "rzz", "q": [0, 199], "a": [{"rad": [5404319552844595, "18014398509481984"], "f": "3fd3333333333333"}]}
+      ],
+      "sha256": "a006b7d4c011145689d9522949ff01241eceb0052f0638882419cc167b5088e1"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": false
+  },
+  "evidence": {
+    "type": "phase-polynomial"
+  },
+  "context": {
+    "description": "cx rz(0.3) cx = rzz(0.3) exactly, global phase included; 0.3 is the double 0.299999999999999988897769753748..."
+  },
+  "sha256": "1a4eb333dfc3186cf2d4553a2f7786c629db1ebfab92d1f749211168b77ff8ec",
+  "requires": ["rational-angles", "wide"]
+}

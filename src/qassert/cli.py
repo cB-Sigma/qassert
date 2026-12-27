@@ -26,10 +26,17 @@ EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2, "error": 3}
 EXIT_NO_CERTIFICATE = 4
 
 CERTIFICATE_HELP = ("write a proof certificate of the verdict to PATH (qucert format, docs/certificates.md), which "
-                    "an independent checker can verify without qassert. Only a verdict of confidence 'proven' has "
-                    "one: without --engine this option selects the engine 'exact'. If the check reaches pass or "
-                    "fail but no certificate can be written, nothing is written to PATH, the reason goes to "
-                    "stderr (and details.certificate) and the exit code is 4")
+                    "an independent checker can verify without qassert. Without --engine this option selects the "
+                    "engine 'exact' (certificate version 1.0); when that engine cannot take the circuits (angles "
+                    "that are not multiples of pi/2^k, too many qubits) the default engine runs and a version 1.1 "
+                    "certificate is built for its verdict where one exists (any angles up to 8 qubits, Clifford "
+                    "and CNOT+phase circuits of any width). If the check reaches pass or fail but no certificate "
+                    "can be written, nothing is written to PATH, the reason goes to stderr (and "
+                    "details.certificate) and the exit code is 4")
+CERTIFICATE_SOURCE_HELP = ("with --certificate: also put the circuit's program text (OpenQASM 2, profile "
+                           "qasm2-flat) into a certificate of the exact engine, so that a checker derives the gate "
+                           "list from the program itself. This makes it a version 1.1 certificate; certificates "
+                           "with a 1.1 evidence type always carry the text when there is one")
 
 #: `function` simulates every basis input: with --timeout, circuits above this width run in a worker.
 FUNCTION_INLINE_QUBITS = 8
@@ -164,7 +171,9 @@ def _certificate_request(args, name: str, sources: dict[str, Any], kw: dict[str,
     if not supports_kwarg(name, "certificate"):
         raise_input(f"--certificate is not supported by this version of qassert's {name} check")
     try:
-        kw["certificate"] = Request(path=args.certificate, sources={k: v for k, v in sources.items() if v})
+        kw["certificate"] = Request(path=args.certificate, sources={k: v for k, v in sources.items() if v},
+                                    link_source=bool(getattr(args, "certificate_source", False)),
+                                    engine_fallback=args.engine is None)
     except (TypeError, ValueError) as exc:
         raise_input(f"--certificate: {exc}")
     if args.engine is None:
@@ -536,6 +545,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "outcomes to match (default: every outcome must match)")
     s.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
     s.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
+    s.add_argument("--certificate-source", action="store_true", help=CERTIFICATE_SOURCE_HELP)
     s.add_argument("--bindings", default=None, metavar="JSON", help=BINDINGS_HELP)
     s.set_defaults(func=_cmd_state)
 
@@ -572,6 +582,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "classical bits). Default: all")
     e.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
     e.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
+    e.add_argument("--certificate-source", action="store_true", help=CERTIFICATE_SOURCE_HELP)
     e.add_argument("--bindings", default=None, metavar="JSON",
                    help=BINDINGS_HELP + ". Without it, circuits with unbound parameters are compared for ALL "
                         "parameter values: pass only with a proof, fail with a concrete binding (QA209), else "
