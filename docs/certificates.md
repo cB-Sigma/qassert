@@ -1,4 +1,4 @@
-# Proof certificates (`qucert` format, versions 1.0, 1.1 and 1.2)
+# Proof certificates (`qucert` format, versions 1.0 to 1.3)
 
 A *certificate* is a JSON file that lets a small program re-verify a verdict
 that qassert reported, without running or trusting qassert, Qiskit or numpy. This document is the format and the verification
@@ -13,13 +13,16 @@ certificates.
   standard library only. Everything it needs is integer arithmetic, JSON and
   SHA-256.
 - Small hand-checked examples are in [`docs/examples/`](examples/) (1.0),
-  [`docs/examples/v1.1/`](examples/v1.1/) and
-  [`docs/examples/v1.2/`](examples/v1.2/), JSON Schemas for the structure in
+  [`docs/examples/v1.1/`](examples/v1.1/),
+  [`docs/examples/v1.2/`](examples/v1.2/) and
+  [`docs/examples/v1.3/`](examples/v1.3/), JSON Schemas for the structure in
   [`schemas/qucert-v1.schema.json`](../schemas/qucert-v1.schema.json) (1.0),
   [`schemas/qucert-v1.1.schema.json`](../schemas/qucert-v1.1.schema.json)
-  (1.0 and 1.1) and
+  (1.0 and 1.1),
   [`schemas/qucert-v1.2.schema.json`](../schemas/qucert-v1.2.schema.json)
-  (1.0 to 1.2). Where a schema and this text differ, this text is right.
+  (1.0 to 1.2) and
+  [`schemas/qucert-v1.3.schema.json`](../schemas/qucert-v1.3.schema.json)
+  (1.0 to 1.3). Where a schema and this text differ, this text is right.
 
 **Versions.** Part I (sections 1 to 15) is version 1.0: Clifford+T circuits
 with angles `pi*m/2^k`, re-simulated exactly, up to 14 qubits. Part II
@@ -33,7 +36,14 @@ which adds one evidence type: `zx-rewrite`, an exact equivalence up to a
 global phase proven by a sequence of rewrite steps of the ZX calculus that
 the checker replays, for circuits of any gates and any width. Files of
 versions 1.0 and 1.1 are valid 1.2 inputs and mean what they meant; a 1.0 or
-1.1 checker answers `unsupported` for a file that uses part III (29.1).
+1.1 checker answers `unsupported` for a file that uses part III (29.1). Part
+IV (sections 39 to 45) is version 1.3, which adds one rewrite rule to that
+evidence type: `pp`, which gives the phase gadgets of a diagram other phases
+with the same phase polynomial, and with it the proofs that need an identity
+between gadgets on different sets (a gate with three or more controls
+against itself is the smallest). Files of versions 1.0 to 1.2 are valid 1.3
+inputs and mean what they meant; a checker for an older version answers
+`unsupported` for a file that uses part IV (39.1).
 
 The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
@@ -48,7 +58,9 @@ hostile input · 12 versions and extensions · 13 emitting from qassert ·
 27 rationale · 28 clarifications within 1.1. Part III: 29 the 1.2 file ·
 30 diagrams · 31 the translation · 32 the rules · 33 evidence `zx-rewrite` ·
 34 limits and work · 35 emitting 1.2 · 36 examples · 37 rationale ·
-38 clarifications within 1.2.
+38 clarifications within 1.2. Part IV: 39 the 1.3 file · 40 the rule `pp` ·
+41 the check · 42 limits and work · 43 emitting 1.3 · 44 examples ·
+45 rationale.
 
 # Part I: version 1.0
 
@@ -3278,10 +3290,12 @@ circuits leaves the texts out, as for the other evidence types (24).
   and `copy` on gadgets. It stops when the diagram is the identity or no
   step applies. It is a heuristic: graph-like simplification does not reach
   the identity for every pair of equivalent circuits, and then there is no
-  certificate. One family for which there is none under any search is in
-  section 37 (*Why this is not complete*): a gate that is its own inverse
-  against itself, when the gate is `x`, `y`, `z` or `h` with three or more
-  controls or `swap` or `iswap` with two or more.
+  certificate. One family for which there is none under any search with
+  these seven rules is in section 37 (*Why this is not complete*): a gate
+  that is its own inverse against itself, when the gate is `x`, `y`, `z` or
+  `h` with three or more controls or `swap` or `iswap` with two or more.
+  Version 1.3 has a rule for it, and qassert then goes on with that rule and
+  writes a 1.3 file (part IV, section 43).
 - **Self-check.** Every step is applied through the same code that tests
   its condition, and the finished derivation is replayed from the gate lists
   by the procedure of section 33 (points 2 and 4 to 7) before it is handed
@@ -3531,11 +3545,14 @@ different sets. That is what is left of a gate against itself (the gate list
 "`g`, then the inverse of `g`") when section 20.4 writes the inverse with
 `g` itself, so that the phases of the two add instead of cancelling, and `g`
 has a phase product of four or more wires: `x`, `y`, `z` or `h` with three
-or more controls, `swap` or `iswap` with two or more. qassert reports these
-as not decided, and no generator can do better in 1.2. With three wires the phases
+or more controls, `swap` or `iswap` with two or more. No generator can do
+better with the seven rules of 1.2. With three wires the phases
 are `+-pi/2` and `lc` removes them; a gate against its inverse with opposite
 angles (`rz`, `p`, `t`, ... under any number of controls) cancels pair by
-pair. A rule for spider nests would be a rule of a later minor version.
+pair. The rule for spider nests is the rule `pp` of version 1.3 (part IV,
+section 40): it states that the phases of gadgets on different sets may
+change together when their phase polynomial stays the same function, which
+is the statement that this argument shows the seven rules cannot make.
 
 ## 38. Clarifications within 1.2
 
@@ -3580,3 +3597,694 @@ derivation is handed out that a checker would refuse; its reference checker
 follows the order of 29.1 and decides the gate set before the translation;
 and it answers a failure to allocate with `unsupported`, as section 10 asks
 for any internal error.
+
+# Part IV: version 1.3
+
+Sections 39 to 45 are version 1.3. They add to parts I to III and change
+nothing in them: a file with `"qucert_version": "1.0"`, `"1.1"` or `"1.2"` is
+checked exactly as before, and a 1.3 checker returns for it what a checker of
+its version returns (39.1).
+
+What 1.2 does not cover is an equivalence that holds only because a *phase
+polynomial* is trivial. A diagram has phase gadgets with the phases `beta_i`
+on the sets `P_i` of spiders (31.1); together they are the factor
+`e^(i f(s))` with `f(s) = sum_i beta_i * (the parity of the bits of P_i)`.
+The seven rules of section 32 add two phases only when they sit on the same
+set (`gf`). But `f` can be 0 modulo `2 pi` for every `s`, or be the `f` of
+fewer gadgets, without any two sets being equal: a `z` with three controls
+applied twice leaves 15 phases `+-pi/4`, on 11 gadgets and on the four
+spiders of the wires, which together are the identity, and no rule of
+section 32 removes one of them (37).
+Version 1.3 adds one rule for that:
+
+| | what | section |
+|---|---|---|
+| rule `pp` of evidence `zx-rewrite` | *phase-polynomial rewriting*: one step gives the leaves of any number of phase gadgets new phases, when the phase polynomial of those gadgets is, with the new phases, the same function of the bits of their spiders modulo `2 pi`. The test is the exact one of section 21.3 | 40 |
+
+Nothing else is new: the diagrams (30), the translation (31), the seven
+rules (32) and the check (33) are those of part III, with the additions of
+sections 40 to 42. The rule keeps the map of the diagram exactly (its factor
+is 1), and its condition is decided with dyadic rationals alone.
+
+Contents of part IV: 39 the 1.3 file · 40 the rule `pp` · 41 the check ·
+42 limits and work · 43 emitting from qassert · 44 examples · 45 rationale.
+
+## 39. The 1.3 file
+
+### 39.1 Version and `requires`
+
+A file that uses anything of part IV has `"qucert_version": "1.3"`, and its
+`requires` (16.1, 29.1) has one more feature:
+
+| feature | the file has |
+|---|---|
+| `zx-pp` | a step of the rule `pp` (40) in its derivation: precisely, `evidence` is a JSON object whose `type` is the string `zx-rewrite` and whose `steps` is a JSON array, and some element of that array is a non-empty JSON array whose first element is the string `pp` |
+
+The definition is in terms of the JSON value so that it can be decided where
+29.1 decides `requires`, in (d), before anything else of the evidence is
+looked at: it does not ask whether the derivation is well formed, whether
+the claim fits, or how many steps there are. A file with evidence
+`zx-rewrite` and a `pp` step has both features, `zx-pp` and `zx-rewrite`.
+
+The rules of 16.1 and 29.1 hold with this table added to theirs: in a file
+with minor version 3 or higher, `requires` MUST be exactly the set of the
+features of the three tables that the file uses (`malformed` otherwise),
+sorted by byte order: `rational-angles`, `source-text`, `wide`, `zx-pp`,
+`zx-rewrite` (`zx-pp` comes before `zx-rewrite`). A generator SHOULD write
+the lowest version that has everything the file uses: 1.3 only for a file
+whose derivation has a `pp` step; a derivation with the seven rules of
+section 32 alone is a 1.2 file. That is a rule for generators.
+
+**Which part applies.** As in 16.1 and 29.1, the minor version decides, and
+nothing else:
+
+- minor version 0, 1 or 2: parts I to III as 29.1 says, and nothing of part
+  IV. For such a file a 1.3 checker returns what 29.1 says. In particular,
+  in a file with minor version 1 or 2 the name `zx-pp` in `requires` is not
+  a name of the tables of that version: `unsupported` (`feature`), in step 3
+  of 16.1. And in a file with minor version 2, a step whose rule name is
+  `pp` is a step of a rule that 1.2 does not have: `unsupported`
+  (`rewrite_rule`), in point 2 of the check of section 33, also for a 1.3
+  checker; such a file does not *use* the feature `zx-pp` (which its version
+  does not have), so its `requires` is tested without it in (d). Neither
+  file can be `valid`.
+- minor version 3 or higher: parts I to IV. A minor version above 3 is
+  processed by the rules of 1.3; what such a file has that 1.3 does not
+  define is answered member by member, as `unsupported`.
+
+The order of checks of 16.1 and 29.1 is unchanged, with the five feature
+names above in step 3 when the minor version is 3 or higher, and (d)
+deciding `requires` with `zx-pp` among the features.
+
+**What an older checker answers.** A 1.2 checker processes a 1.3 file by the
+rules of 1.2 (29.1): it meets `zx-pp` in `requires`, which is not one of its
+four names, and answers `unsupported` (`feature`) before it reads a circuit.
+A 1.1 checker answers the same for `zx-pp` or `zx-rewrite`, a 1.0 checker
+`unsupported` (`unknown_member`, for `requires`). None of them can answer
+`valid` or `invalid` to a file that has a `pp` step and is otherwise well
+formed. (That is what the feature is for. Without it a 1.2 checker would
+still answer `unsupported`, with `rewrite_rule`, but only in point 2 of the
+check of section 33, after the hashes, the circuits and the source texts,
+any of which it may answer first.)
+
+### 39.2 What stays
+
+Evidence `zx-rewrite` is the evidence type of 29.2, for the same claims
+(`equivalence`, `pass`, `unitary`, up to a global phase), the same gates and
+widths. Its only member besides `type` is `steps` (33). Sections 30 and 31
+are unchanged, so the diagram `D_0` of a claim, its vertex numbers and the
+work of the translation are the same in a 1.2 and in a 1.3 file. The seven
+rules of section 32 are unchanged. A derivation without a `pp` step is
+replayed in a 1.3 file exactly as in a 1.2 file, step by step and work unit
+by work unit.
+
+## 40. The rule `pp`: phase-polynomial rewriting
+
+### 40.1 The step
+
+    ["pp", [[g_1, m_1, k_1], [g_2, m_2, k_2], ..., [g_j, m_j, k_j]]]
+
+The rule has one argument, a JSON array of `j >= 0` *entries*. An entry is a
+JSON array of exactly three elements:
+
+- `g_i`, a vertex number (33: a JSON integer with `0 <= g_i < 2^53`);
+- `m_i` and `k_i`, JSON integers (never strings, never `true` or `false`)
+  with `0 <= k_i <= 29` and `0 <= m_i < 2^(k_i + 1)`, and `m_i` odd unless
+  `k_i = 0`. They name the *new phase* `pi * m_i / 2^(k_i)` of `g_i`, in
+  lowest terms and below `2 pi`: `[g, 0, 0]` is the phase 0, `[g, 1, 0]` is
+  `pi`, `[g, 1, 1]` is `pi/2`, `[g, 3, 1]` is `3 pi/2`, `[g, 7, 2]` is
+  `7 pi/4`. (`[g, 2, 1]`, `[g, 4, 2]` and `[g, 2, 0]` are not entries: the
+  first two are not in lowest terms, the third is not below `2 pi`.)
+
+The entries are in strictly ascending order of `g_i`: `g_1 < g_2 < ... <
+g_j`. So no vertex is named twice. A step of another form is `malformed`
+(41). The list may be empty; the step then does nothing and costs the work
+1.
+
+### 40.2 The condition
+
+The condition has two parts. They are tested at different points of a step
+(40.4), so they are named.
+
+**(A) The gadgets.** For every entry `i`:
+
+- `g_i` is a leaf (30.1: a spider of degree 1 whose neighbour is a spider);
+  let `h_i` be its hub (that neighbour);
+- `h_i` is interior (all its neighbours are spiders) and its phase is 0;
+
+and for every two different entries `i` and `i'`:
+
+- `h_i != h_i'` (two leaves on one hub are not two gadgets), and
+- there is no edge between `h_i` and `h_i'`.
+
+Let `P_i = N(h_i) - {g_i}`, the set of the other neighbours of the hub, and
+`w_i = |P_i| = deg(h_i) - 1`. `P_i` may be empty, and it may be a single
+spider. By (A), no `P_i` contains a `g_i'` or an `h_i'` of the step (40.5).
+Nothing is asked of the spiders in the `P_i`: they may be interior or joined
+to boundary vertices, have any phase, be joined to each other, be leaves or
+hubs of gadgets that the step does not name, and occur in any number of the
+`P_i`. Two entries may have the same set `P_i = P_i'`. Nothing is asked of
+the phase of `g_i` either.
+
+**(B) The polynomial.** Let `(r_i, d_i)` be the phase of `g_i` before the
+step (30.2, so `0 <= d_i < 2`), and `d'_i = m_i / 2^(k_i)`. The *difference*
+of entry `i` is
+
+    delta_i = (d_i - d'_i) mod 2,        0 <= delta_i < 2,
+
+a dyadic rational. When `delta_i != 0`, write it in lowest terms as
+`delta_i = a_i / 2^(e_i)` with `e_i >= 0` (`a_i` is odd; for `e_i = 0`,
+`delta_i = 1`). For every non-empty set `M` of spiders let
+
+    c_M = sum over the entries i with  delta_i != 0,  M inside P_i  and  |M| <= e_i + 1
+          of  delta_i * (-2)^(|M| - 1).
+
+(B) is: **every `c_M` is an even integer.** Only finitely many `c_M` have a
+term at all, namely those of the sets that the sum of 40.4 counts; a checker
+forms exactly those. A set `M` gets terms from every entry whose `P_i`
+contains it, so the `c_M` are sums over entries and cannot be tested entry
+by entry. (All terms of one `c_M` have the same sign, that of
+`(-2)^(|M| - 1)`, so the sign does not affect the test; it is kept because
+`c_M` is then the coefficient of 21.3.)
+
+The radian parts `r_i` play no role, and the step does not change them.
+
+### 40.3 The effect
+
+For every entry: `phase(g_i) = (r_i, d'_i)`, with `r_i` the first component
+of the phase of `g_i` before the step. Nothing else changes: no vertex and
+no edge is made or removed, `next` stays, and no other phase changes. (An
+entry with `delta_i = 0` leaves its leaf as it is.)
+
+*Factor:* `c = 1`. The map of the diagram is the same before and after the
+step, not only up to a factor (40.5).
+
+The step removes nothing. A leaf that it gives the phase 0 or `pi` is then
+removed with its hub by `copy` (32.7), one of phase `pi/2` or `3 pi/2` by
+`lc` on the leaf and then on the hub (32.2); the phase of a spider `v` that
+is not a leaf takes part in a `pp` step after `["unfuse", v, [], 1]` (32.4)
+has moved it to a leaf `w` with the hub `x` and `P = {v}`, and `["id", x]`
+(32.1) moves the new phase back.
+
+### 40.4 Work, and the order of the tests
+
+The number of *terms* of a step is the number of pairs (entry, set) that
+(B) sums over:
+
+    T = sum over the entries i with delta_i != 0
+        of  sum_{s = 1 .. min(w_i, e_i + 1)} binomial(w_i, s)
+
+(an entry with `delta_i = 0` or with `w_i = 0` has no terms). The *work* of
+the step is
+
+    1 + sum_i deg(h_i) + T,
+
+all on the diagram before the step.
+
+The tests of a `pp` step come in this order, which differs from that of the
+other rules (34) in that a part of the condition comes after the work:
+
+1. condition (A): `invalid` (`rewrite_step`) if it does not hold;
+2. the `delta_i`, `e_i` and `T`. If `T > 2^22` the step is not applied:
+   `unsupported` (`resource_limit`), and nothing is charged for the step;
+3. the work is charged (`unsupported`, `resource_limit`, when the total
+   exceeds the budget);
+4. condition (B): `invalid` (`rewrite_step`) if some `c_M` is not an even
+   integer;
+5. the effect.
+
+So a step whose polynomial is not kept *and* whose terms or work are over a
+limit is `unsupported` (`resource_limit`): a checker does not enumerate the
+sets of a step before it has charged for them. `T` is computed from the
+`w_i` and `e_i` alone, without forming a set; the sum can be stopped as soon
+as it exceeds `2^22` (the binomials are then of no further interest), which
+takes at most 30 multiplications and divisions per entry. No test on the
+size of the diagram is needed: the step makes no vertex and no edge.
+
+### 40.5 Why the rule is sound
+
+*Claim.* If (A) and (B) hold, `[D] = [D']` for the diagram `D` before the
+step and `D'` after it.
+
+*The value of a gadget.* Take one entry, with leaf `g`, hub `h`, phase
+`beta = r + pi d` of `g`, and `P = N(h) - {g}`. In the sum of 30.3 the bit
+`s_g` occurs in the factor `e^(i beta s_g)` of `g` and in the edge between
+`g` and `h` and nowhere else, because `g` has degree 1. The bit `s_h` occurs
+in that edge and in the edges from `h` to the spiders of `P` and nowhere
+else: `h` has phase 0, and all its edges are Hadamard edges to spiders
+((A) and (G2)). Summing the two bits, with `p` the parity of the bits of the
+spiders of `P` (0 for an empty `P`):
+
+    sum over s_h, s_g of  e^(i beta s_g) * (-1)^(s_g s_h) / sqrt(2) * prod_{v in P} (-1)^(s_h s_v) / sqrt(2)
+      = 2^(-(|P| + 1)/2) * sum over s_h of (1 + e^(i beta) (-1)^(s_h)) (-1)^(s_h p)
+      = 2^(-(|P| + 1)/2) * ((1 + e^(i beta)) + (1 - e^(i beta)) (-1)^p)
+      = 2^((1 - |P|)/2) * e^(i beta p).
+
+(This is the value of 31.4 and 32.8.)
+
+*Several gadgets.* By (A) the `2j` vertices `g_1, h_1, ..., g_j, h_j` are
+different: the hubs are different from each other by (A); a leaf has one
+neighbour, its hub, so two entries with the same leaf would have the same
+hub; and if a leaf `g_i` were a hub `h_i'`, then `h_i'` would have the
+single neighbour `h_i`, which makes `g_i' = h_i` and joins the two hubs
+`h_i` and `h_i' = g_i` by an edge, against (A). Likewise no `P_i` contains
+one of these vertices: not a hub, because no two hubs are joined; not a leaf
+`g_i'`, whose only neighbour is `h_i'`. So the bits of the `2j` vertices can
+be summed gadget by gadget, each sum being the one above with all other bits
+held fixed, and the whole sum of 30.3 is
+
+    [D](y, x) = sum over the other bits of  (the factors of the rest of the diagram)
+                * prod_i 2^((1 - |P_i|)/2) * e^(i sum_i beta_i p_i(s))
+
+where `p_i(s)` is the parity of the bits of `P_i` and "the rest" does not
+involve the `g_i`, `h_i` or their edges. The step changes `beta_i = r_i +
+pi d_i` to `r_i + pi d'_i` and nothing else, so `[D]` and `[D']` are the same
+sum except for the last factor, and the quotient of the two last factors is
+
+    e^(i pi sum_i (d_i - d'_i) p_i(s)) = e^(i pi F(s)),    F(s) = sum_i delta_i p_i(s)
+
+(`d_i - d'_i` and `delta_i` differ by an even integer and `p_i(s)` is an
+integer). It remains to show that `F(s)` is an even integer for every
+assignment `s` of bits to the spiders.
+
+*The polynomial.* For bits, the parity of a set `P` is
+`(1 - prod_{v in P} (1 - 2 s_v)) / 2`, and expanding the product,
+
+    p(s) = sum over the non-empty M inside P of (-2)^(|M| - 1) * s^M,     s^M = prod_{v in M} s_v
+
+(the identity that section 21.3 uses). Hence
+`F(s) = sum_M C_M s^M` with `C_M = sum over the i with M inside P_i of
+delta_i (-2)^(|M| - 1)`. The terms that `c_M` leaves out of `C_M` are those
+with `|M| >= e_i + 2`, and each of them is `+-a_i * 2^(|M| - 1 - e_i)`
+with an exponent of at least 1: an even integer. So `C_M - c_M` is an even
+integer, and by (B) every `C_M` is an even integer. `s^M` is 0 or 1, so
+`F(s)` is an even integer for every `s`, and `e^(i pi F(s)) = 1`. ∎
+
+The claim does not need the converse of (B), but generators do:
+
+*Exactness.* If some `c_M` is not an even integer, there is an assignment
+`s` with `F(s)` not an even integer. Take such an `M` with the fewest
+elements, and `s` with `s_v = 1` exactly for `v` in `M`: then
+`F(s) = sum over the non-empty M' inside M of C_M'`, in which every term but
+`C_M` is an even integer. (This is the Moebius inversion of 21.3.) So (B)
+holds exactly when the two phase polynomials are the same function of the
+bits of the spiders modulo `2 pi`: the rule refuses no re-phasing that keeps
+that function, and admits none that changes it. It may still refuse a step
+that keeps the *map* (the bits of the spiders are summed over, and need not
+all matter); such a step is not an instance of this rule.
+
+*Nothing can be zero.* The factor is 1, and the step removes nothing. In
+particular it cannot be used to cut a part of a diagram off: a diagram
+whose map is not zero before a `pp` step has the same map after it, and the
+remark of 33 (*The global phase is not tracked*) holds with eight rules as
+with seven. The two cases that look degenerate are instances like any
+other: a gadget with an empty `P` (a leaf and a hub joined to nothing else)
+has the value `sqrt(2)` whatever the phase of the leaf, `T = 0` for it, and
+the step may give its leaf any phase; and two spiders that are each other's
+leaf and hub (32.5) can be named by one entry (either of them as the leaf,
+if the other has phase 0) but not by two, because the two hubs would be
+joined. With both named, new phases `pi/2` and `3 pi/2` would make the pair
+the number `1 + i - i - 1 = 0`; (A) is what excludes it.
+
+*The properties of 30.1.* (G1) to (G3) are about vertices and edges, which
+the step does not touch. The new phases are phases in the sense of 30.2
+(dyadic, `0 <= d < 2`), with a denominator of at most `2^29`.
+
+*Sources.* That a phase polynomial over parities is trivial exactly when
+its coefficients in the monomial basis are even, and that this is a
+statement about Reed-Muller codes, is from M. Amy and M. Mosca, "T-count
+optimization and Reed-Muller codes" (IEEE Trans. Inf. Theory 65, 2019). The
+identities themselves are known in the ZX calculus as *spider-nest
+identities*: N. de Beaudrap, X. Bian and Q. Wang, "Techniques to reduce
+pi/4-parity-phase circuits, motivated by the ZX calculus" (EPTCS 318, 2020)
+and "Fast and effective techniques for T-count reduction via spider nest
+identities" (TQC 2020); phase gadgets are those of Kissinger and van de
+Wetering (32.8). The rule here states all of these identities at once, by
+their criterion instead of by a list, and for phases of any dyadic
+denominator.
+
+## 41. The check (1.3)
+
+For a file with minor version 3 or higher, section 33 holds with these
+changes. For a file with minor version 2 nothing changes (39.1).
+
+**The table of rules** has an eighth row:
+
+| rule | step | section |
+|---|---|---|
+| `pp` | `["pp", [[g_1, m_1, k_1], ..., [g_j, m_j, k_j]]]` | 40 |
+
+**Point 2 (the form of the derivation).** "One of the seven names" becomes
+"one of the eight names": `id`, `lc`, `pivot`, `unfuse`, `gf`, `neg`,
+`copy`, `pp`. The order of point 2 is unchanged: every step is a non-empty
+array with a string first (`malformed`); then an unknown name anywhere is
+`unsupported` (`rewrite_rule`); then the arguments of every step
+(`malformed`). The arguments of a `pp` step are of the right form when the
+step has exactly two elements, the second is a JSON array, every element of
+that array is an entry (40.1: an array of exactly three integers within
+their ranges, `m_i / 2^(k_i)` in lowest terms), and the `g_i` are strictly
+ascending. All of that is `malformed` when it fails, also a number out of
+its range (`k_i = 30`, `m_i = 2^(k_i + 1)`, an even `m_i` with `k_i > 0`,
+a `g_i` of `2^53` or more): none of it is `rewrite_step`, and none of it is
+found during the replay.
+
+**Point 6 (the replay).** For a `pp` step the order is that of 40.4:
+condition (A), the limit on `T`, the work, condition (B), the effect. For
+the other seven rules it is the order of 33 and 34.
+
+**Results.** No new status or code. For a `pp` step:
+
+| status | code | when |
+|---|---|---|
+| `invalid` | `malformed` | the step or an entry is not of the form of 40.1 |
+| `invalid` | `rewrite_step` | (A) does not hold (a `g_i` is not a vertex, not a spider or not a leaf; a hub with a boundary neighbour or a phase other than 0; a hub of two entries; two hubs joined), or (B) does not hold |
+| `unsupported` | `resource_limit` | `T > 2^22`, or the work goes over the budget |
+| `unsupported` | `rewrite_rule` | the file has minor version 2 (39.1) |
+
+The reports of 33 (the number of steps, the work, the index of the step at
+which a replay stopped) are as there. When a `pp` step is refused for
+`T > 2^22` the work reported is the work before the step; when it goes over
+the budget, the work with its charge; when (B) fails, the work with its
+charge as well (the charge was made, 40.4).
+
+**What `valid` means** is what it means in 33: every step keeps the map up
+to a factor that is not zero (32.8, and 1 for `pp`), so `U_a = e^(it) U_b`.
+
+**Points of detail.** These are the places where two implementations of
+this section could differ; each is settled as stated.
+
+| point | settled as |
+|---|---|
+| which `d_i` enters `delta_i` | the second component of the phase of `g_i` as the diagram holds it before the step, already reduced to `0 <= d_i < 2`; `delta_i` is reduced modulo 2 again, to `0 <= delta_i < 2` |
+| `e_i` | from `delta_i` in lowest terms, not from `k_i` and not from the denominator of `d_i`: for `d_i = 7/4` and the new phase `[g, 3, 2]`, `delta_i = 1` and `e_i = 0` |
+| `delta_i = 1` | has terms: `e_i = 0`, so the sets of one spider, each with the term 1 |
+| sets larger than `e_i + 1` | are not formed for entry `i`, and not counted in `T`, although another entry with a larger `e` may form the same set |
+| the same set from several entries | one `c_M`, the sum of their terms; `T` counts it once per entry |
+| equal `P_i` for two entries | allowed; `gf` is not needed first |
+| a spider of some `P_i` that is a leaf or a hub of a gadget *not* named in the step | allowed; it is a spider like any other. A leaf of *another* hub can be in no `P_i` (its only neighbour is its own hub), and a second leaf on a named hub `h_i` is in `P_i` |
+| a hub with two leaves | one of the two leaves can be named; the other is then in `P_i`. Both cannot (the same hub) |
+| the hub's phase | must be `(0, 0)` exactly; a hub with phase `pi` is first made 0 by `neg` |
+| an entry that names a boundary vertex or a number that is no vertex | `invalid` (`rewrite_step`), by (A), as for every rule (32) |
+| the order of (A) among entries | not observable: any failure of (A) is the same result, and nothing is charged before all of (A) holds |
+| the empty list | a step that does nothing; work 1 |
+| `requires` | `zx-pp` exactly when a step named `pp` is in the list (39.1), whatever else the step is: a `pp` step with malformed arguments, in a file that lists `zx-pp`, is `malformed` in point 2 of the check, not in (d) |
+| the radian part | never changes; a leaf with the phase `(0.3, 1/4)` can be given `(0.3, 0)`, and never `(0, 0)` |
+
+## 42. Limits and work (1.3)
+
+The limits of section 34 apply, with one more for a file of minor version 3
+or higher (exceeding it is `unsupported`, `resource_limit`):
+
+| what | limit |
+|---|---|
+| terms of one `pp` step | `T <= 2^22` (40.4) |
+
+and `W` of section 34 has the work of the `pp` steps among "the work of the
+steps": `1 + sum_i deg(h_i) + T` each. The budget is the same, `W <= 2^32`,
+with the same two MUSTs: a checker MUST NOT refuse a certificate for work or
+for the terms of a step when `W` and every `T` are within these limits, and
+MUST NOT return `valid` when one is not. `W` and every `T` are functions of
+the certificate alone.
+
+*Why a limit on `T` besides the work.* For the same reason as the limits on
+the size of a diagram (34): the work bounds time, not memory. A checker
+holds one number per set `M` while it tests (B), up to `T` of them, and a
+set is up to 30 vertex numbers. With `T <= 2^22` that is of the order of the
+diagram itself. And `T` is not bounded by anything else: a hub with `w`
+neighbours and a difference with `e = 29` has `binomial(w, 30)` sets of the
+largest size alone, which for `w = 100` is above `10^25`. The limit is
+tested on a number that is computed without forming a set (40.4), so a step
+that is refused allocates nothing.
+
+What the limits bound, for a `pp` step:
+
+- *Time.* (A) is tested in time proportional to the number of entries plus
+  the degrees of the hubs (a set of the hubs, and for each hub a pass over
+  its neighbours); that is at most the `1 + sum_i deg(h_i)` that the step
+  is charged when (A) holds, and a step for which (A) fails ends the check.
+  (B) takes `T` additions of small numbers.
+- *Memory.* At most `T <= 2^22` sums at a time, none after the step. (A
+  checker that takes the sets by their smallest spider holds the sums of one
+  spider's sets at a time, which is usually far fewer; nothing requires
+  it.)
+- *Numbers.* A term `delta_i (-2)^(|M| - 1)` has a denominator of at most
+  `2^29` and an absolute value below `2^30`; a `c_M` is a sum of at most
+  `2^22` of them. The new phases have a denominator of at most `2^29`, so
+  the bound of section 34 on the `d` of a phase (a denominator of at most
+  `2^29`) holds in 1.3 as well: `k_i <= 29` is what keeps it.
+- *The file.* An entry takes about 10 to 25 bytes. The number of entries of
+  a step is limited by the file size only; the entries of a step that passes
+  (A) are at most as many as the diagram has spiders, `2^22`.
+
+How far the limit is from what derivations need: the step that removes a
+spider nest on `m` wires (one gadget on every non-empty set of the wires,
+differences with `e = m - 2`) has `T = 3^m - 2^m - 1`: every pair of a set
+and a non-empty subset of it, except the set of all `m` wires as a subset
+of itself. That is 64, 210 and 664 for `m = 4, 5, 6`, the largest nests the
+gate set makes. The largest `T` of the examples of section 44 is 210, and
+the largest that qassert's search has produced in its tests and benchmarks
+is 2618 (135 entries, for an `iswap` with four controls against itself). A
+step near the limit would be one on gadgets with phases that are multiples
+of `pi/4` on some three hundred common spiders (`w^3 / 6` sets for each).
+
+## 43. Emitting 1.3 certificates from qassert (informative)
+
+- **When.** The engine `zx` and the certificate after another engine (35)
+  search with the seven rules first, exactly as before, and a derivation
+  found that way is a 1.2 file, byte for byte what it was. Only when that
+  search stops at a diagram that is not the identity does the search go on
+  with the rule `pp`; a derivation that then has a `pp` step is a 1.3 file
+  with the features `zx-pp` and `zx-rewrite`. There is no certificate of
+  version 1.3 where one of version 1.2 exists.
+- **The search.** Where no rule of section 32 applies, `qassert.core._zxprove`
+  takes the gadgets that (A) admits, in groups that share no spider, and
+  for each group solves for new phases with the same polynomial: a linear
+  system modulo `2^(K+1)` (with `2^K` the largest denominator of the group)
+  that has one equation for every set `M` of 40.2, one unknown for every
+  gadget and one for the phase of every spider of the group. It is solved
+  by elimination, the unknowns in an order of preference, so that the
+  phase of a gadget is 0 whenever the others can carry the polynomial:
+  spiders first, then gadgets on small sets, and last the gadgets on a
+  spider that the polynomial does not depend on. The result is applied when
+  it leaves fewer gadgets with a phase other than 0, or as many and fewer
+  with a phase that is not a multiple of `pi/2`. The phase of a spider is
+  changed as 40.3 describes (`unfuse`, the `pp` step, `id`). Then the seven
+  rules go on: `copy` removes the gadgets that got the phase 0, `lc` those
+  with `pi/2`. This is repeated, at most 64 times.
+- **What it closes.** A gate against itself, for every gate of the
+  vocabulary with every number of controls that the gate set has (section
+  37 named `x`, `y`, `z` and `h` with three or more controls and `swap` and
+  `iswap` with two or more as having no derivation in 1.2): each now has a
+  derivation, with one `pp` step for a spider nest and a few for a
+  controlled `iswap`, where the search has to go on between them. More
+  generally a group of gadgets is rewritten whenever its
+  phase polynomial is that of fewer gadgets *on the same sets*; the search
+  does not make gadgets on new sets.
+- **What it does not close.** The search is still a heuristic (35). In
+  particular the polynomial of a `pp` step is over the bits of the spiders
+  as independent variables. Where two groups of gadgets cancel only through
+  the Hadamard edges between their spiders (a diagonal gate carried through
+  a non-diagonal, non-Clifford part of the circuit and back, as in a gate
+  with four or more controls against Qiskit's decomposition of it, which
+  for `c4x` is built with relative-phase Toffoli gates), the search leaves
+  spiders with phases `+-pi/4` next to each other on a wire, and neither
+  the seven rules nor `pp` apply. There is then no certificate.
+- **Cost.** Nothing changes for a claim that the seven rules prove. For one
+  that they do not, the search with `pp` goes on from the diagram where the
+  first search stopped, within the same work limit (35: `2^23` for `auto`
+  and for a certificate after another engine, `2^32` for the engine by
+  name), and it solves a system only when the system has at most `2^22`
+  coefficients.
+- **Self-check, limits.** As in 35: every `pp` step is applied through the
+  code that tests (A) and (B) and charges the work, and the derivation is
+  replayed from the gate lists before it is handed out.
+  `qassert.core._zxcheck` checks 1.2 and 1.3 files; `tests/zxspec.py`
+  implements sections 40 to 42 from this text as it does 30 to 34.
+
+## 44. Examples (1.3)
+
+[`docs/examples/v1.3/`](examples/v1.3/): one certificate written by hand
+and replayed below, certificates that qassert emits
+([`emitted/`](examples/v1.3/emitted/)), and files that must be rejected
+([`invalid/`](examples/v1.3/invalid/),
+[`unsupported/`](examples/v1.3/unsupported/)).
+
+**`ccp-2pi-identity-pass.json`: a phase `2 pi` under two controls is the
+identity.** `n = 3`; circuit `a` is one gate, `p` on qubit 2 with the angle
+`[2, 0]` (`2 pi`, the angle value `(0, 2)`) and the controls 0 and 1;
+circuit `b` is empty. The inputs are 0, 1, 2, the outputs 3, 4, 5, and the
+first spider is 6. The gate is `PHASE((0, 2); {0, 1, 2})` (31.3): seven
+`GADGET`s with `beta = +-(0, 2) / 4`, that is `(0, 1/2)` on the sets of odd
+size and `(0, -1/2)`, as a phase `(0, 3/2)`, on the pairs.
+
+| `j` | `T` | diagram |
+|---|---|---|
+| 1 | `{0}` | `Z`: spider 6 with a plain edge to the input 0; phase `pi/2` |
+| 2 | `{1}` | spider 7, plain edge to the input 1; phase `pi/2` |
+| 3 | `{0, 1}` | hub 8, leaf 9 with phase `3 pi/2`; Hadamard edges 8-9, 8-6, 8-7 |
+| 4 | `{2}` | spider 10, plain edge to the input 2; phase `pi/2` |
+| 5 | `{0, 2}` | hub 11, leaf 12 (`3 pi/2`); edges 11-12, 11-6, 11-10 |
+| 6 | `{1, 2}` | hub 13, leaf 14 (`3 pi/2`); edges 13-14, 13-7, 13-10 |
+| 7 | `{0, 1, 2}` | hub 15, leaf 16 (`pi/2`); edges 15-16, 15-6, 15-7, 15-10 |
+| end | | plain edges 6-3, 7-4, 10-5 |
+
+`W = 6 + 3 * 1 + 3 * 4 + 5 = 26` so far. The phase polynomial is
+`pi/2 (s_6 + s_7 + s_10) - pi/2 (the three parities of two) + pi/2 (the
+parity of all three)`, which is `2 pi s_6 s_7 s_10`. The derivation:
+
+| step | condition | effect | work |
+|---|---|---|---|
+| `["unfuse", 6, [], 1]` | 6 is a spider | new vertices 17 (phase 0) and 18 (phase `pi/2`); `phase(6) = 0`; Hadamard edges 6-17, 17-18 | 1 |
+| `["unfuse", 7, [], 1]` | | new 19, 20 (`pi/2`); `phase(7) = 0`; edges 7-19, 19-20 | 1 |
+| `["unfuse", 10, [], 1]` | | new 21, 22 (`pi/2`); `phase(10) = 0`; edges 10-21, 21-22 | 1 |
+| `["pp", [[9,0,0], [12,0,0], [14,0,0], [16,0,0], [18,0,0], [20,0,0], [22,0,0]]]` | below | all seven leaves get the phase 0 | 38 |
+| `["copy", 9]`, `["copy", 12]`, `["copy", 14]` | a leaf of phase 0; its hub is interior | the leaf and its hub are removed; nothing is added | `1 + 3` each |
+| `["copy", 16]` | | 16 and 15 removed | `1 + 4` |
+| `["copy", 18]`, `["copy", 20]`, `["copy", 22]` | | the leaf and its hub (17, 19, 21) removed | `1 + 2` each |
+| `["id", 6]`, `["id", 7]`, `["id", 10]` | phase 0, two plain boundary edges | plain edges 0-3, 1-4, 2-5 | 1 each |
+
+The `pp` step. (A): the leaves 9, 12, 14, 16, 18, 20, 22 have the hubs 8,
+11, 13, 15, 17, 19, 21, which have phase 0, only spiders as neighbours, are
+all different, and no two of them are joined. The sets and differences:
+
+| entry | hub, `deg` | `P` | `d` | `d'` | `delta` | `e` | sets formed | terms |
+|---|---|---|---|---|---|---|---|---|
+| `[9, 0, 0]` | 8, 3 | `{6, 7}` | 3/2 | 0 | 3/2 | 1 | `{6}`, `{7}`, `{6,7}` | 3 |
+| `[12, 0, 0]` | 11, 3 | `{6, 10}` | 3/2 | 0 | 3/2 | 1 | `{6}`, `{10}`, `{6,10}` | 3 |
+| `[14, 0, 0]` | 13, 3 | `{7, 10}` | 3/2 | 0 | 3/2 | 1 | `{7}`, `{10}`, `{7,10}` | 3 |
+| `[16, 0, 0]` | 15, 4 | `{6, 7, 10}` | 1/2 | 0 | 1/2 | 1 | the three of one spider, the three pairs; not `{6,7,10}` (`3 > e + 1`) | 6 |
+| `[18, 0, 0]` | 17, 2 | `{6}` | 1/2 | 0 | 1/2 | 1 | `{6}` | 1 |
+| `[20, 0, 0]` | 19, 2 | `{7}` | 1/2 | 0 | 1/2 | 1 | `{7}` | 1 |
+| `[22, 0, 0]` | 21, 2 | `{10}` | 1/2 | 0 | 1/2 | 1 | `{10}` | 1 |
+
+`T = 18`, and the work is `1 + (3 + 3 + 3 + 4 + 2 + 2 + 2) + 18 = 38`. (B):
+
+    c_{6}    = 3/2 + 3/2 + 1/2 + 1/2 = 4          (entries 9, 12, 16, 18)
+    c_{7}    = 3/2 + 3/2 + 1/2 + 1/2 = 4          (entries 9, 14, 16, 20)
+    c_{10}   = 3/2 + 3/2 + 1/2 + 1/2 = 4          (entries 12, 14, 16, 22)
+    c_{6,7}  = (-2) * 3/2 + (-2) * 1/2 = -4       (entries 9, 16)
+    c_{6,10} = -4,   c_{7,10} = -4                (entries 12, 16; 14, 16)
+
+All are even integers. (The set `{6, 7, 10}` is not formed: its only term
+would be `4 * 1/2 = 2`, which is even whatever the rest.) `W = 26 + 3 + 38 +
+3 * 4 + 5 + 3 * 3 + 3 = 96`, and the final diagram is the identity diagram.
+
+This claim has a derivation in 1.2 as well (the phases are multiples of
+`pi/2`, and `lc` removes them); it is here because it fits on a page. With
+`[18, 1, 1]` in place of `[18, 0, 0]` the step would leave the phase `pi/2`
+on leaf 18: then `delta = 0` for that entry, `c_{6} = 7/2`, and the step is
+`invalid` (`rewrite_step`); that is `invalid/pp-not-constant.json`.
+
+**The emitted examples** ([`emitted/`](examples/v1.3/emitted/), from the
+OpenQASM files in `emitted/sources/`, each with its program text). None of
+them has a derivation with the seven rules of 1.2:
+
+| file | what it shows |
+|---|---|
+| `c3x-c3x-equiv-pass.json` | `c3x` (an `x` with three controls) against itself: the smallest spider nest, 15 terms with the phases `+-pi/4` on the four wires. The 11 pairs of gadgets are fused (`gf`), the phases of the four wire spiders are unfused, and one `pp` step sets all 15 to 0 (`T = 64`; 35 steps, `W = 427`) |
+| `c3z-other-target-equiv-pass.json` | a `z` with three controls written as `h c3x h` with the target on qubit 3, against the same with the target on qubit 0 (35 steps, `W = 431`) |
+| `grover5-diffusion-equiv-pass.json` | the diffusion step of Grover's search on 5 qubits with its `c4x` on one target, against the same with another target and the `x` and `h` gates in another order: a nest on five wires, 31 terms with the phases `+-pi/8` (`T = 210`; 78 steps, `W = 1349`) |
+
+**Files that must be rejected**, each with its reason at the end of
+`context.description`:
+
+| file | what is wrong | result |
+|---|---|---|
+| `invalid/pp-not-constant.json` | the hand-written example with the new phase `pi/2` for leaf 18: `c_{6} = 7/2` | `invalid` (`rewrite_step`) |
+| `invalid/pp-cz-vs-identity.json` | a `p(pi)` under one control (a `cz`) against the empty circuit, which differ: both wire phases (`pi/2`) and the leaf of the gadget (`3 pi/2`) are set to 0. `c_{4} = c_{5} = 2`, but `c_{4,5} = -3` | `invalid` (`rewrite_step`) |
+| `invalid/pp-t-vs-identity.json` | `t` against the empty circuit, which differ: the phase `pi/4` of the wire's spider is unfused to a gadget on that spider and set to 0. `c_{2} = 1/4` | `invalid` (`rewrite_step`) |
+| `invalid/pp-not-a-leaf.json` | an entry names the wire spider 6 of the hand-written example, which has degree 5 | `invalid` (`rewrite_step`) |
+| `invalid/pp-two-hubs-joined.json` | two spiders that are each other's leaf and hub, both named: with the new phases `pi/2` and `3 pi/2` the pair would be the number 0 (40.5) | `invalid` (`rewrite_step`) |
+| `invalid/pp-unsorted.json` | the entries are not in ascending order of the leaf | `invalid` (`malformed`) |
+| `invalid/pp-not-lowest-terms.json` | an entry `[9, 2, 1]` | `invalid` (`malformed`) |
+| `invalid/pp-phase-out-of-range.json` | an entry `[9, 2, 0]` (`2 pi`) | `invalid` (`malformed`) |
+| `invalid/pp-missing-feature.json` | a `pp` step and `requires` without `zx-pp` | `invalid` (`malformed`) |
+| `invalid/pp-feature-without-step.json` | `zx-pp` in `requires` and no `pp` step | `invalid` (`malformed`) |
+| `unsupported/pp-in-version-1.2.json` | the hand-written example as a 1.2 file, `requires` without `zx-pp` | `unsupported` (`rewrite_rule`) |
+| `unsupported/pp-feature-in-version-1.2.json` | the hand-written example with `"qucert_version": "1.2"` and nothing else changed | `unsupported` (`feature`) |
+| `unsupported/unknown-rule.json` | a step `["supp", 2, 3]` in a 1.3 file | `unsupported` (`rewrite_rule`) |
+
+A 1.2 checker returns `unsupported` for every file of this directory, and
+neither `valid` nor `invalid` for any: `unsupported` (`feature`, for
+`zx-pp`) for every file that lists `zx-pp`, and `unsupported`
+(`rewrite_rule`) for the three that do not
+(`invalid/pp-missing-feature.json`, `unsupported/pp-in-version-1.2.json`
+and `unsupported/unknown-rule.json`). A 1.1 checker returns `unsupported`
+(`feature`) for all of them, a 1.0 checker `unsupported`
+(`unknown_member`).
+
+## 45. Rationale (1.3)
+
+**Why a rule and not a better search.** Section 37 shows that no derivation
+with the seven rules exists for a spider nest: a rule of section 32 adds two
+phases that are not multiples of `pi/2` only when they are on the same set.
+The missing statements are true, exact, and cheap to check; what was missing
+was a rule that states them.
+
+**Why re-phasing and not removal.** The first form one thinks of is "remove
+a set of gadgets whose phase polynomial is 0". Re-phasing is that rule and
+more for the same test: the checker computes the same `c_M`, from the
+differences instead of from the phases. Removal is the case of new phases 0
+followed by `copy`. What re-phasing adds is every case where the gadgets are
+not the identity but are more than they need to be: a nest that leaves a
+`cz` behind (new phases `pi/2`, which `lc` then turns into the edge), or
+gadgets that a pivot has carried onto sums of spiders, where a controlled
+`s` on `u + v`, one on `v` and a controlled `z` on both are together a
+controlled `s` on `u` alone. That last case is what a controlled `iswap`
+against itself needs. A rule that only removes would also have a factor that
+depends on the instance (`2^((1 - |P_i|)/2)` per gadget) and would have to
+say which hubs go; this one removes nothing, makes nothing, and has the
+factor 1.
+
+**Why the new phases are in the step.** The checker could not derive them:
+there are many re-phasings with the same polynomial, and choosing one is the
+search. With the new phases given, the test is a sum per set.
+
+**Why only the part in `pi` changes.** A phase is `r + pi d` (30.2), and
+`r` and `pi d` cannot cancel each other (pi is irrational). A re-phasing
+that changed radian parts would need its own condition (the sums of the
+`r_i` per *set*, since parities of different sets are linearly independent
+functions), and `gf` already does what that condition allows: add the
+phases of gadgets on the same set.
+
+**Why hubs of phase 0, interior, not joined.** These are the conditions
+under which a gadget is a function of the bits of `P` and the gadgets of a
+step are independent factors (40.5). A hub with phase `pi` is a gadget with
+the opposite phase and a factor, which `neg` states; a hub with a boundary
+neighbour is not a function of spider bits; two joined hubs are not two
+factors. Allowing them would add cases to the rule without adding
+derivations.
+
+**Why not the phases of wire spiders directly.** A spider `v` with phase
+`alpha` is the factor `e^(i alpha s_v)`, a term of the polynomial on the set
+`{v}`, and the rule could have had entries for spiders as well as for
+leaves. `unfuse` and `id` already turn one into the other (40.3) at a cost
+of two steps, and an entry then has one meaning: the vertex is a leaf.
+
+**Why the test of 21.3 and not evaluation.** Evaluating `F(s)` for all `s`
+is `2^v` evaluations for `v` spiders. The coefficients are one sum per set
+of at most `e + 1` spiders: polynomial in `v` for bounded denominators,
+`v^3` for phases that are multiples of `pi/4`. It is the test a checker of
+part II already has, on masks instead of sets of vertices.
+
+**Why not supplementarity or a list of identities.** The complete
+axiomatisations of the Clifford+T fragment of the ZX calculus add rules of
+fixed shape (supplementarity is the smallest: two leaves with the phases
+`alpha` and `alpha + pi` on one hub). Each is an instance of a trivial or
+shorter phase polynomial, a derivation that used them would need many steps
+per nest and a search over which instance to use where, and the nests on
+five and six wires that the gate set reaches (phases `pi/8`, `pi/16`) are
+outside the Clifford+T fragment altogether. One rule with an exact
+criterion covers all of them and costs a checker about forty lines.
+
+**Why a minor version and a feature.** A new rule changes no file that
+exists, so it is a minor version (12). The feature makes an older checker
+stop at `requires` with a reason that says what it lacks (39.1).
+
+**Why this is still not complete.** `pp` closes the family of section 37 and
+every identity between gadgets on the same spiders. It does not make the
+calculus complete: a re-phasing is over the bits of the spiders as
+independent variables, and identities that hold only through the Hadamard
+edges between spiders with phases that are not multiples of `pi/2` have no
+derivation that the search of section 43 finds, and possibly none at all.
+The remark of section 37 stands: more rules can be added by a minor version.

@@ -373,7 +373,7 @@ class Request:
     #: Try the evidence types of version 1.1 when the exact engine has not produced a certificate.
     version_1_1: bool = True
     #: After those, try a rewrite proof (evidence ``zx-rewrite``, a version 1.2 file, which a checker for
-    #: 1.0 or 1.1 answers with ``unsupported``). Only where there would be no certificate otherwise: a
+    #: 1.0 or 1.1 answers with ``unsupported``; a version 1.3 file when the derivation needs the rule ``pp``). Only where there would be no certificate otherwise: a
     #: certificate of version 1.0 or 1.1 is never replaced by one of 1.2. Needs ``version_1_1``.
     version_1_2: bool = True
     #: Set by a front end that chose ``engine="exact"`` only because a certificate was asked for: when

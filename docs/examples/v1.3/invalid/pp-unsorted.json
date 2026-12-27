@@ -1,0 +1,60 @@
+{
+  "qucert_version": "1.3",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 3,
+      "gates": [
+        {"g": "p", "q": [2], "c": [[0, 1], [1, 1]], "a": [[2, 0]]}
+      ],
+      "sha256": "6571428cfac92ac299f41ab73bf5a6dff2f24971eb20a4fd7a3bd066372b26bb"
+    },
+    "b": {
+      "num_qubits": 3,
+      "gates": [],
+      "sha256": "f068a2dd4d15eda983806fb25602ef149b16abcb20ea21851c851e723b3f7b80"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": [
+      ["unfuse", 6, [], 1],
+      ["unfuse", 7, [], 1],
+      ["unfuse", 10, [], 1],
+      ["pp", [[12, 0, 0], [9, 0, 0], [14, 0, 0], [16, 0, 0], [18, 0, 0], [20, 0, 0], [22, 0, 0]]],
+      ["copy", 9],
+      ["copy", 12],
+      ["copy", 14],
+      ["copy", 16],
+      ["copy", 18],
+      ["copy", 20],
+      ["copy", 22],
+      ["id", 6],
+      ["id", 7],
+      ["id", 10]
+    ]
+  },
+  "context": {
+    "description": "ccp-2pi-identity-pass.json with the first two entries of the pp step exchanged: the entries are in strictly ascending order of the leaf: invalid malformed"
+  },
+  "sha256": "1e2d56a3d0ccf01328d18286dbfb0cdafdf775ae216c59b50e5db0eef4a1d9b1",
+  "requires": ["zx-pp", "zx-rewrite"]
+}

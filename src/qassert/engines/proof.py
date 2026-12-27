@@ -1,7 +1,7 @@
 """Proof engines: ``tableau``, ``phasepoly``, ``interval``, ``symbolic`` and ``zx``; guarantee ``proven``.
 
 Each one is a proof method of the ``qucert`` certificate format, versions 1.1
-and 1.2 (``docs/certificates.md`` parts II and III), run as the *decision* of a
+to 1.3 (``docs/certificates.md`` parts II to IV), run as the *decision* of a
 check instead of after it. The procedures are those of :mod:`qassert.core._certprove` (integers
 and fractions only), the search for the evidence is
 :mod:`qassert.core._cert11`:
@@ -32,7 +32,8 @@ and fractions only), the search for the evidence is
     all-values proof of :mod:`qassert.core._params`.
 
 ``zx``
-    Evidence ``zx-rewrite`` (part III, sections 29 to 37): a derivation in the
+    Evidence ``zx-rewrite`` (part III, sections 29 to 37, and the rule ``pp``
+    of part IV, sections 39 to 45): a derivation in the
     ZX calculus that rewrites the diagram of "circuit ``a``, then the inverse
     of circuit ``b``" to the identity. Any gate of the vocabulary with at most
     6 qubits per controlled gate, any angles, up to 16384 qubits. Equivalence
@@ -259,6 +260,9 @@ class _ProofEngine(Engine):
             details["symbols"] = len(evidence.get("symbols", ()))
             details["grid_points"] = proof.extra.get("points")
         if self.method == "zx-rewrite":
+            if any(step[0] == "pp" for step in evidence["steps"]):  # the rule of format 1.3 (section 40)
+                details["format"] = f"qucert {_cert11.QUCERT_VERSION_PP}"
+                details["specification"] = "docs/certificates.md, sections 33 and 40"
             details["steps"] = len(evidence["steps"])
             details["work"] = proof.extra.get("work")
             details["spiders"] = proof.extra.get("spiders")
@@ -504,8 +508,9 @@ class SymbolicEngine(_ProofEngine):
 
 
 class ZXEngine(_ProofEngine):
-    """Rewrite proofs in the ZX calculus (evidence ``zx-rewrite``, qucert 1.2): equivalence up to a global
-    phase, pass only, any gates and angles, up to 16384 qubits."""
+    """Rewrite proofs in the ZX calculus (evidence ``zx-rewrite``, qucert 1.2, and 1.3 for a derivation
+    that uses the rule ``pp``): equivalence up to a global phase, pass only, any gates and angles, up to
+    16384 qubits."""
 
     method = "zx-rewrite"
     qucert_version = _cert11.QUCERT_VERSION_ZX
@@ -514,7 +519,8 @@ class ZXEngine(_ProofEngine):
 
     def __init__(self, *, name: str = "zx") -> None:
         self.name = name
-        notes = ("proof by a derivation in the ZX calculus (qucert 1.2 evidence 'zx-rewrite'): the diagram of "
+        notes = ("proof by a derivation in the ZX calculus (qucert 1.2 evidence 'zx-rewrite'; a file of version 1.3 "
+                 "when the derivation needs the rule 'pp'): the diagram of "
                  "'a, then the inverse of b' is rewritten to the identity; any gates (at most 6 qubits per "
                  "controlled gate) and angles; equivalence up to a global phase, pass only; the derivation is "
                  "searched for, and none found says nothing about the circuits; 'auto' uses it only where no "

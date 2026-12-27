@@ -18,7 +18,8 @@ Order of evidence, first that proves the verdict:
   (exact identities with angles that are not multiples of pi, at most 7 qubits);
   last, and as a version 1.2 file, ``zx-rewrite`` (a derivation in the ZX
   calculus, found by :mod:`qassert.core._zxprove`: a pass up to a global phase,
-  any gates, any width);
+  any gates, any width; a version 1.3 file when the derivation has a step of
+  the rule ``pp``);
 * state: ``stabilizer-tableau``, then ``interval`` (at most 16 qubits).
 
 Every circuit of such a certificate carries the text of an OpenQASM 2 program
@@ -48,6 +49,9 @@ QUCERT_VERSION = "1.1"
 #: The version of a certificate with evidence ``zx-rewrite`` (part III), and the feature it declares.
 QUCERT_VERSION_ZX = "1.2"
 ZX_FEATURE = "zx-rewrite"
+#: The version of a certificate whose derivation has a step of the rule ``pp`` (part IV), and its feature.
+QUCERT_VERSION_PP = "1.3"
+PP_FEATURE = "zx-pp"
 MAX_K = 10
 PRECISION = 128
 WIDE_QUBITS = 16384
@@ -414,9 +418,10 @@ def _requires(circuits: dict[str, Any]) -> list[str]:
 def _assemble(circuits: dict[str, Any], claim: dict[str, Any], evidence: dict[str, Any], context: dict[str, Any],
               extra: dict[str, Any] | None = None, max_k: int = MAX_K) -> dict[str, Any]:
     zx = evidence.get("type") == "zx-rewrite"
+    pp = zx and any(step[0] == "pp" for step in evidence["steps"])  # the lowest version that has what is used
     certificate: dict[str, Any] = {
-        "qucert_version": QUCERT_VERSION_ZX if zx else QUCERT_VERSION,
-        "requires": sorted(_requires(circuits) + ([ZX_FEATURE] if zx else [])),
+        "qucert_version": QUCERT_VERSION_PP if pp else QUCERT_VERSION_ZX if zx else QUCERT_VERSION,
+        "requires": sorted(_requires(circuits) + ([ZX_FEATURE] if zx else []) + ([PP_FEATURE] if pp else [])),
         "generator": {"name": "qassert", "version": __version__},
         "angle_rule": {"name": _cert.ANGLE_RULE_NAME, "max_k": max_k},
         "ring_order": _cert.ring_order(*[c["gates"] for c in circuits.values()]),
