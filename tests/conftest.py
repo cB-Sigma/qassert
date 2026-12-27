@@ -2,7 +2,7 @@
 
 qassert ships engines that are loaded as plugins (``aer`` when qiskit-aer is
 installed; ``mps``, ``exact`` and the proof engines ``tableau``, ``phasepoly``,
-``interval``, ``symbolic`` always; see ``qassert.engines.registry``).
+``interval``, ``symbolic``, ``zx`` always; see ``qassert.engines.registry``).
 The tests were written against, and pin the behaviour of, the built-in engines
 alone, so every test runs with ``QASSERT_DISABLE_ENGINES`` set to all of them
 (inherited by the subprocesses some tests start) unless it is marked
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-BUNDLED_ENGINES = ("aer", "mps", "exact", "tableau", "phasepoly", "interval", "symbolic")
+BUNDLED_ENGINES = ("aer", "mps", "exact", "tableau", "phasepoly", "interval", "symbolic", "zx")
 
 
 def pytest_configure(config) -> None:

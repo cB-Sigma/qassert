@@ -136,14 +136,14 @@ def test_adapters_are_plugins_of_the_entry_point_group():
 
 
 def test_adapters_can_be_disabled(monkeypatch):
-    proof = "tableau, phasepoly, interval, symbolic"
+    proof = "tableau, phasepoly, interval, symbolic, zx"
     monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "aer, mps, " + proof)
     registry.refresh()
     assert engines.available() == ["statevector", "stabilizer", "qcec", "branch", "exact"]
     monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "aer, mps, exact")
     registry.refresh()
     assert engines.available() == ["statevector", "stabilizer", "qcec", "branch", "interval", "phasepoly",
-                                   "symbolic", "tableau"]
+                                   "symbolic", "tableau", "zx"]
     monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "aer, mps, exact, " + proof)
     registry.refresh()
     assert engines.available() == ["statevector", "stabilizer", "qcec", "branch"]

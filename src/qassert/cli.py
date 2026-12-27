@@ -31,8 +31,10 @@ CERTIFICATE_HELP = ("write a proof certificate of the verdict to PATH (qucert fo
                     "--no-certificate-source is given (version 1.0). When that engine cannot take the circuits "
                     "(angles that are not multiples of pi/2^k, too many qubits) the default engine runs and a "
                     "version 1.1 certificate is built for its verdict where one exists (any angles up to 8 qubits, "
-                    "Clifford and CNOT+phase circuits of any width); when a proof engine (tableau, phasepoly, "
-                    "interval, symbolic) decided the check, the certificate is the evidence it decided with. "
+                    "Clifford and CNOT+phase circuits of any width; failing those, for an equivalence up to a "
+                    "global phase, a version 1.2 certificate with a rewrite proof, which needs a checker for "
+                    "1.2); when a proof engine (tableau, phasepoly, interval, symbolic, zx) decided the check, "
+                    "the certificate is the evidence it decided with. "
                     "--engine interval takes the 16-qubit states and 8-qubit equivalences that are too much "
                     "work for a certificate after the check. If the check reaches pass or fail but no "
                     "certificate can be written, nothing is written to PATH, the reason goes to stderr (and "
@@ -68,8 +70,10 @@ ENGINE_HELP = ("engine that does the work: auto (default: the strongest guarante
                "circuits, up to 16384 qubits), phasepoly (x, cx, swap and diagonal gates with any angles, up "
                "to 16384 qubits; equiv only), interval (any gates and angles; state up to 16 qubits, equiv up "
                "to 8), symbolic (exact identities in the angles, equiv up to 7 qubits; with unbound "
-               "parameters: the proof for all values). auto uses them where no other engine decides, and "
-               "before QCEC when the proof is cheap")
+               "parameters: the proof for all values), zx (a rewrite proof in the ZX calculus: equiv up to a "
+               "global phase, pass only, any gates and angles, up to 16384 qubits; e.g. a Clifford+T circuit "
+               "against its optimised version). auto uses them where no other engine decides, and before "
+               "QCEC when the proof is cheap; zx only where equiv would otherwise be inconclusive")
 
 
 def _int_list(text: str) -> list[int]:

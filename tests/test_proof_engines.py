@@ -43,6 +43,7 @@ from qassert.engines.base import (
 
 pytestmark = pytest.mark.bundled_engines
 
+# (the engine `zx`, whose proof is a search and which `auto` keeps for the end, has its own tests: test_zx.py)
 PROOF_ENGINES = ("tableau", "phasepoly", "interval", "symbolic")
 
 # --------------------------------------------------------------------------- checking certificates
@@ -185,7 +186,7 @@ def ghz(n):
 
 def without_proof_engines(monkeypatch):
     """qassert as it was before the proof engines (the other bundled engines stay)."""
-    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", ",".join(PROOF_ENGINES))
+    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", ",".join(PROOF_ENGINES + ("zx",)))
     registry.refresh()
 
 
@@ -1212,7 +1213,7 @@ def test_what_stays_inconclusive_is_reported_as_before(monkeypatch):
     qc = ghz(30)
     qc.t(3)  # not Clifford, too wide for a dense simulation or a fixed-point one
     without_proof_engines(monkeypatch)
-    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", ",".join(PROOF_ENGINES + ("mps",)))
+    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", ",".join(PROOF_ENGINES + ("mps", "zx")))
     registry.refresh()
     before = qassert.assert_state(qc, "ghz")
     monkeypatch.setenv("QASSERT_DISABLE_ENGINES", "mps")
@@ -1407,7 +1408,7 @@ def register():
 
 def test_cross_check_pairs_a_proof_engine_where_there_was_a_single_engine(monkeypatch):
     wide = ghz(40)
-    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", ",".join(PROOF_ENGINES + ("aer", "mps", "exact")))
+    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", ",".join(PROOF_ENGINES + ("aer", "mps", "exact", "zx")))
     registry.refresh()
     before = qassert.assert_state(wide, "ghz", engine="cross-check")
     assert before.verdict == "inconclusive"
@@ -1445,7 +1446,7 @@ def test_cross_check_pairs_are_unchanged_where_two_engines_computed(monkeypatch)
 
 
 def test_cross_check_disagreement_with_a_proof_engine_is_qa907(register, monkeypatch):
-    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", ",".join(PROOF_ENGINES + ("aer", "mps", "exact")))
+    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", ",".join(PROOF_ENGINES + ("aer", "mps", "exact", "zx")))
     registry.refresh()
     register(WrongProof("fail"))
     wide = ghz(40)
@@ -1457,7 +1458,7 @@ def test_cross_check_disagreement_with_a_proof_engine_is_qa907(register, monkeyp
 
 
 def test_cross_check_replaces_a_proof_engine_that_does_not_decide(register, monkeypatch):
-    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", ",".join(PROOF_ENGINES + ("aer", "mps", "exact")))
+    monkeypatch.setenv("QASSERT_DISABLE_ENGINES", ",".join(PROOF_ENGINES + ("aer", "mps", "exact", "zx")))
     registry.refresh()
     register(WrongProof(None))
     wide = ghz(40)
@@ -1508,10 +1509,15 @@ def test_a_proof_engine_without_a_certificate_says_so(register):
     t = ghz(9)
     t.t(0)
     t.h(0)
-    result = qassert.equiv(t, t.copy(), engine="wrongproof", certificate=True)
+    from qassert.certificate import Request
+
+    result = qassert.equiv(t, t.copy(), engine="wrongproof", certificate=Request(version_1_2=False))
     assert result.verdict == "pass" and result.certificate is None
     assert result.details["certificate"]["emitted"] is False
     assert "does not provide a certificate" in result.details["certificate"]["reason"]
+    # (with the rewrite proofs of version 1.2 the emitter finds evidence for this pair as well)
+    result = qassert.equiv(t, t.copy(), engine="wrongproof", certificate=True)
+    assert result.certificate["evidence"]["type"] == "zx-rewrite" and result.certificate["qucert_version"] == "1.2"
 
 
 # --------------------------------------------------------------------------- certificates
@@ -2288,7 +2294,7 @@ def test_cross_check_keeps_the_proof_that_auto_decided_with(monkeypatch):
     c = ghz(11)
     c.rx(0.3, 2)
     pairs = []
-    for disabled in ("aer,mps,exact", "aer,mps,exact," + ",".join(PROOF_ENGINES)):
+    for disabled in ("aer,mps,exact", "aer,mps,exact,zx," + ",".join(PROOF_ENGINES)):
         monkeypatch.setenv("QASSERT_DISABLE_ENGINES", disabled)
         registry.refresh()
         result = qassert.equiv(c, c.copy(), engine="cross-check", timeout=30)

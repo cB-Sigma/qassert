@@ -1,6 +1,7 @@
-"""qucert 1.1 certificates: arbitrary angles, wide Clifford circuits, phase polynomials, the source text.
+"""qucert 1.1 and 1.2 certificates: arbitrary angles, wide Clifford circuits, phase polynomials, the source
+text; rewrite proofs.
 
-``docs/certificates.md`` part II is the specification. A 1.0 certificate is
+``docs/certificates.md`` parts II and III are the specification. A 1.0 certificate is
 written by the exact engine from the simulation that proved the verdict
 (:mod:`qassert.certificate`). A 1.1 certificate is built here, *after* a check
 has reached its verdict by whatever engine: the circuits are lowered to the
@@ -15,9 +16,12 @@ Order of evidence, first that proves the verdict:
   gates, any width, any angles), ``stabilizer-tableau`` (Clifford circuits, any
   width), ``interval`` (any gates and angles, at most 8 qubits), ``symbolic``
   (exact identities with angles that are not multiples of pi, at most 7 qubits);
+  last, and as a version 1.2 file, ``zx-rewrite`` (a derivation in the ZX
+  calculus, found by :mod:`qassert.core._zxprove`: a pass up to a global phase,
+  any gates, any width);
 * state: ``stabilizer-tableau``, then ``interval`` (at most 16 qubits).
 
-Every circuit of a 1.1 certificate carries the text of an OpenQASM 2 program
+Every circuit of such a certificate carries the text of an OpenQASM 2 program
 in the profile ``qasm2-flat`` whenever its gate list has one
 (:mod:`qassert.core._certsource`), so a checker derives the gate list from the
 program itself.
@@ -36,11 +40,14 @@ from qassert._version import __version__
 from qassert.core import _certprove as _prove
 from qassert.core import _certsource as _source
 
-__all__ = ["CLIFFORD", "Declined", "METHODS", "PHASE_POLYNOMIAL", "Profile", "Proof", "QUCERT_VERSION", "equivalence",
+__all__ = ["CLIFFORD", "Declined", "METHODS", "METHODS_1_1", "PHASE_POLYNOMIAL", "Profile", "Proof", "QUCERT_VERSION", "equivalence",
            "estimated_work", "link_sources", "lower", "lowered", "not_linked", "phase_forms", "prove_equivalence",
            "prove_state", "scouted", "state", "to_qiskit", "widen"]
 
 QUCERT_VERSION = "1.1"
+#: The version of a certificate with evidence ``zx-rewrite`` (part III), and the feature it declares.
+QUCERT_VERSION_ZX = "1.2"
+ZX_FEATURE = "zx-rewrite"
 MAX_K = 10
 PRECISION = 128
 WIDE_QUBITS = 16384
@@ -52,8 +59,9 @@ LIMIT_GRID = 4096
 WORK_BUDGET = 2**32
 #: qassert's own caps, below the checker's budget: building a certificate stays a matter of seconds.
 #: ``monomials``: the monomials a phase-polynomial pass test expands (None: up to the checker's limit).
+#: ``zx-rewrite``: the work (section 34) up to which a derivation is searched for.
 EMIT_BUDGET: dict[str, Any] = {"interval": 2**28, "stabilizer-tableau": 2**32, "phase-polynomial": 2**32,
-                               "monomials": 2**18}
+                               "monomials": 2**18, "zx-rewrite": 2**23}
 EMIT_GRID = 256
 EMIT_GRID_FIRST = 32
 
@@ -330,6 +338,8 @@ def estimated_work(certificate: dict[str, Any], extra: dict[str, Any] | None = N
     if kind == "symbolic":
         extra = extra or {}
         return symbolic_work(n, len(a["gates"]), len(b["gates"]), extra["points"], extra["order"])
+    if kind == "zx-rewrite":
+        return int((extra or {})["work"])  # (known from the replay of the derivation, section 34)
     raise Declined(f"no work estimate for evidence '{kind}'")
 
 
@@ -403,9 +413,10 @@ def _requires(circuits: dict[str, Any]) -> list[str]:
 
 def _assemble(circuits: dict[str, Any], claim: dict[str, Any], evidence: dict[str, Any], context: dict[str, Any],
               extra: dict[str, Any] | None = None, max_k: int = MAX_K) -> dict[str, Any]:
+    zx = evidence.get("type") == "zx-rewrite"
     certificate: dict[str, Any] = {
-        "qucert_version": QUCERT_VERSION,
-        "requires": _requires(circuits),
+        "qucert_version": QUCERT_VERSION_ZX if zx else QUCERT_VERSION,
+        "requires": sorted(_requires(circuits) + ([ZX_FEATURE] if zx else [])),
         "generator": {"name": "qassert", "version": __version__},
         "angle_rule": {"name": _cert.ANGLE_RULE_NAME, "max_k": max_k},
         "ring_order": _cert.ring_order(*[c["gates"] for c in circuits.values()]),
@@ -664,7 +675,9 @@ def _try_symbolic(ga: Any, gb: Any, n: int, strict: bool, measured: bool,
 # are the two steps in one call, for a verdict that another engine reported.
 
 #: The evidence types, in the order they are tried.
-METHODS = ("phase-polynomial", "stabilizer-tableau", "symbolic", "interval")
+METHODS_1_1 = ("phase-polynomial", "stabilizer-tableau", "symbolic", "interval")
+#: With the evidence type of version 1.2 last: it is used only where no other proves the verdict.
+METHODS = METHODS_1_1 + ("zx-rewrite",)
 
 
 @dataclass
@@ -724,6 +737,9 @@ class Proof:
         d = self.data
         lists = [d["ga"], d["gb"]] if self.kind == "equivalence" else [d["gates"], d["target_gates"] or []]
         compact = sum(len(json.dumps(gates, separators=(",", ":"))) for gates in lists)
+        steps = self.evidence.get("steps")
+        if steps:  # (a derivation is written one step per line)
+            compact += len(json.dumps(steps, separators=(",", ":"))) + 4 * len(steps)
         # (the file holds a gate list indented and, at most, a program text of about its size)
         if 4 * compact + 2**20 <= _cert.LIMIT_FILE_BYTES:
             return None
@@ -1146,6 +1162,40 @@ def _eq_interval(ga: Any, gb: Any, n: int, strict: bool, measured: bool, verdict
     return None
 
 
+def _eq_zx(ga: Any, gb: Any, n: int, strict: bool, measured: bool, verdict: str, tau: Fraction,
+           reasons: list[str], memo: dict[str, Any], budget: dict[str, Any]
+           ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Evidence ``zx-rewrite`` (part III): a derivation that rewrites the diagram of "a, then the inverse of
+    b" to the identity. It proves a pass up to a global phase and nothing else."""
+    from qassert.core import _zxprove
+
+    if verdict != "pass":
+        reasons.append("zx-rewrite: a rewrite proof proves equivalence only (a pass)")
+        return None
+    if measured or strict:
+        reasons.append("zx-rewrite: a rewrite proof is up to a global phase (not with the phase, not for the "
+                       "comparison of measured circuits)")
+        return None
+    if tau < 0:
+        reasons.append("zx-rewrite: the tolerance left after the angles were read is negative")
+        return None
+    limit = int(budget.get("zx-rewrite", EMIT_BUDGET["zx-rewrite"]))
+    if "zx" not in memo or memo["zx"][0] < limit:
+        try:
+            memo["zx"] = (limit, _zxprove.prove(n, ga, gb, budget=limit))
+        except _prove.GateSet as exc:
+            memo["zx"] = (WORK_BUDGET, (None, {"reason": str(exc)}))
+    steps, info = memo["zx"][1]
+    if steps is None:
+        more = ""
+        if limit < WORK_BUDGET and "work limit" in str(info.get("reason")):
+            more = f"; engine='zx' searches up to a work of {WORK_BUDGET}"
+        reasons.append(f"zx-rewrite: {info.get('reason')}{more}")
+        return None
+    return {"type": "zx-rewrite", "steps": steps}, {"work": info["work"], "steps": len(steps),
+                                                   "spiders": info["spiders"]}
+
+
 def _equivalence_evidence(ga: Any, gb: Any, n: int, strict: bool, measured: bool, verdict: str, tau: Fraction,
                           reasons: list[str], methods: Sequence[str] = METHODS, budget: dict[str, int] | None = None,
                           grids: tuple[int, int] = (EMIT_GRID_FIRST, EMIT_GRID), memo: dict[str, Any] | None = None,
@@ -1187,6 +1237,11 @@ def _equivalence_evidence(ga: Any, gb: Any, n: int, strict: bool, measured: bool
             symbolic_reason = f"symbolic: {exc}"
     if symbolic_reason is not None:
         reasons.append(symbolic_reason)
+    # ---- a derivation in the ZX calculus: exact, any width, and a search that may find nothing
+    if "zx-rewrite" in methods:
+        found = _eq_zx(ga, gb, n, strict, measured, verdict, tau, reasons, memo, budget)
+        if found is not None:
+            return found
     return None
 
 
@@ -1221,10 +1276,12 @@ def prove_equivalence(a: Any, b: Any, *, atol: float, up_to_global_phase: bool, 
 
 
 def equivalence(a: Any, b: Any, *, atol: float, up_to_global_phase: bool, measured: bool, verdict: str,
-                result: Any = None, sources: dict[str, Any] | None = None) -> dict[str, Any]:
-    """A 1.1 certificate that proves ``verdict`` for ``equiv(a, b)``; raises :class:`Declined` when none is found."""
+                result: Any = None, sources: dict[str, Any] | None = None,
+                methods: Sequence[str] = METHODS) -> dict[str, Any]:
+    """A 1.1 certificate (or, with ``zx-rewrite`` among ``methods`` and no 1.1 evidence, a 1.2 one) that proves
+    ``verdict`` for ``equiv(a, b)``; raises :class:`Declined` when none is found."""
     proof = prove_equivalence(a, b, atol=atol, up_to_global_phase=up_to_global_phase, measured=measured,
-                              verdicts=(verdict,))
+                              verdicts=(verdict,), methods=methods)
     return proof.certificate(sources)
 
 

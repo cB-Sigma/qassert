@@ -137,9 +137,9 @@ def _many_checks(tool: str, args: tuple, kwargs: dict) -> bool:
 
 
 #: Proof engines whose run time the size of the circuits does not bound (a fixed-point simulation of every
-#: column, a grid of exact evaluations): when one is asked for by name with a timeout, the check runs in the
+#: column, a grid of exact evaluations, a search for a derivation): when one is asked for by name with a timeout, the check runs in the
 #: worker whatever its size.
-WORKER_PROOF_ENGINES = ("interval", "symbolic")
+WORKER_PROOF_ENGINES = ("interval", "symbolic", "zx")
 #: Any other engine asked for by name for a proof runs in the worker when its estimate is above this cost
 #: (in "complex amplitude updates", see ``Engine.estimate``; about a tenth of a second).
 INLINE_MAX_PROOF_COST = float(2**24)

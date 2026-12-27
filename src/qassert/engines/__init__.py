@@ -5,7 +5,7 @@ Quick reference::
     import qassert.engines as engines
 
     engines.available()               # ['statevector', 'stabilizer', 'qcec', 'branch', 'exact', 'mps',
-                                      #  'tableau', 'phasepoly', 'interval', 'symbolic', ...]
+                                      #  'tableau', 'phasepoly', 'interval', 'symbolic', 'zx', ...]
     engines.available(details=True)   # capabilities, sources, and plugins that failed to load
     engines.get("statevector")        # the engine object
     engines.register(MyEngine())      # add an engine for this process

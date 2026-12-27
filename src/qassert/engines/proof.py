@@ -1,8 +1,8 @@
-"""Proof engines: ``tableau``, ``phasepoly``, ``interval`` and ``symbolic``; guarantee ``proven``.
+"""Proof engines: ``tableau``, ``phasepoly``, ``interval``, ``symbolic`` and ``zx``; guarantee ``proven``.
 
-Each one is a proof method of the ``qucert`` certificate format, version 1.1
-(``docs/certificates.md`` part II), run as the *decision* of a check instead of
-after it. The procedures are those of :mod:`qassert.core._certprove` (integers
+Each one is a proof method of the ``qucert`` certificate format, versions 1.1
+and 1.2 (``docs/certificates.md`` parts II and III), run as the *decision* of a
+check instead of after it. The procedures are those of :mod:`qassert.core._certprove` (integers
 and fractions only), the search for the evidence is
 :mod:`qassert.core._cert11`:
 
@@ -30,6 +30,17 @@ and fractions only), the search for the evidence is
     proved by exact evaluations on a grid. Equivalence, pass only, up to 7
     qubits and 8 symbols. For circuits with unbound parameters it is the
     all-values proof of :mod:`qassert.core._params`.
+
+``zx``
+    Evidence ``zx-rewrite`` (part III, sections 29 to 37): a derivation in the
+    ZX calculus that rewrites the diagram of "circuit ``a``, then the inverse
+    of circuit ``b``" to the identity. Any gate of the vocabulary with at most
+    6 qubits per controlled gate, any angles, up to 16384 qubits. Equivalence
+    up to a global phase, pass only: the derivation is *searched for*
+    (:mod:`qassert.core._zxprove`), and a search that finds none says nothing
+    about the circuits. ``auto`` therefore keeps this engine for the end
+    (``Capability.auto_last_resort``): it runs where the check would otherwise
+    be "inconclusive", for a few seconds at most (``ZX_AUTO_WORK``).
 
 An operation of these engines takes a claim (:class:`StateClaim`,
 :class:`EquivalenceClaim`: the circuits as given and what is asserted) and
@@ -77,7 +88,8 @@ from qassert.engines.base import (
     StateClaim,
 )
 
-__all__ = ["AUTO_MAX_COST", "IntervalEngine", "PhasePolynomialEngine", "SymbolicEngine", "TableauEngine"]
+__all__ = ["AUTO_MAX_COST", "IntervalEngine", "PhasePolynomialEngine", "SymbolicEngine", "TableauEngine",
+           "ZXEngine", "ZX_AUTO_MAX_COST", "ZX_AUTO_WORK"]
 
 #: Largest estimate at which ``auto`` and ``cross-check`` use a proof engine. Costs are in "complex
 #: amplitude updates" of the dense kernel (a few nanoseconds each), so this is about a second.
@@ -104,6 +116,15 @@ _COST_PARITY = 1000.0  # one parity term of a phase polynomial, plus per 64-bit 
 _COST_PARITY_WORD = 2.0
 _COST_MONOMIAL = 2500.0  # one monomial of the residue test of a phase-polynomial pass (section 21.3)
 _COST_EXACT_POINT = 5.0e6  # one grid point of a symbolic proof, before its simulation
+_COST_ZX_GATE = 12000.0  # translating one gate to a diagram, for the search and again for the replay
+_COST_ZX_WORK = 100.0  # one unit of the work of a rewrite proof (section 34), searched and replayed
+#: Work (section 34) up to which ``auto`` and ``cross-check`` search for a rewrite proof: two to three
+#: seconds. That is more than ``AUTO_MAX_COST``, which the other proof engines keep to: this one runs only
+#: where a check would otherwise end "inconclusive" (``Capability.auto_last_resort``), usually after an
+#: equivalence checker has spent its time limit, and the widest pairs it then decides need the room.
+ZX_AUTO_WORK = 2**23
+#: Largest estimate at which ``auto`` and ``cross-check`` use the engine ``zx`` (about four seconds).
+ZX_AUTO_MAX_COST = float(2**30)
 
 
 def _reading(*gate_lists: Any) -> float:
@@ -133,13 +154,15 @@ class _ProofEngine(Engine):
     implementation = "qassert-certprove"
     #: the evidence type of the certificate format this engine decides with
     method = ""
+    #: the version of the format that has it
+    qucert_version = _cert11.QUCERT_VERSION
 
     def _capability(self, operation: str, gate_set: str, limit: int, notes: str) -> Capability:
         return Capability(operation, "proven", gate_set, limit, notes=notes, auto_max_cost=AUTO_MAX_COST)
 
     def describe(self) -> dict[str, Any]:
         info = super().describe()
-        info["settings"] = {"evidence": self.method, "qucert_version": _cert11.QUCERT_VERSION,
+        info["settings"] = {"evidence": self.method, "qucert_version": self.qucert_version,
                             "auto_max_cost": AUTO_MAX_COST, "work_budget": WORK_BUDGET}
         return info
 
@@ -223,9 +246,10 @@ class _ProofEngine(Engine):
         details: dict[str, Any] = {
             "evidence": self.method,
             "scope": proof.scope,
-            "format": f"qucert {_cert11.QUCERT_VERSION}",
+            "format": f"qucert {self.qucert_version}",
             "specification": "docs/certificates.md, section " + {
-                "interval": "18", "symbolic": "19", "stabilizer-tableau": "20", "phase-polynomial": "21"}[self.method],
+                "interval": "18", "symbolic": "19", "stabilizer-tableau": "20", "phase-polynomial": "21",
+                "zx-rewrite": "33"}[self.method],
             "angle_shift_bound": float(proof.data.get("delta", 0)),
         }
         for member in ("precision", "witness"):
@@ -234,6 +258,10 @@ class _ProofEngine(Engine):
         if self.method == "symbolic":
             details["symbols"] = len(evidence.get("symbols", ()))
             details["grid_points"] = proof.extra.get("points")
+        if self.method == "zx-rewrite":
+            details["steps"] = len(evidence["steps"])
+            details["work"] = proof.extra.get("work")
+            details["spiders"] = proof.extra.get("spiders")
         return ProofOutcome(proof.verdict, self.method, proof.scope, None, proof.certificate, details)
 
     def _search(self, find: Any) -> ProofOutcome:
@@ -473,3 +501,54 @@ class SymbolicEngine(_ProofEngine):
         d = plan["order"] // 2
         per_point = _COST_EXACT_POINT + (len(ga) + len(gb) + 2 + 2 * d) * 4.0**n * d * 64.0
         return _reading(ga, gb) + plan["points"] * per_point
+
+
+class ZXEngine(_ProofEngine):
+    """Rewrite proofs in the ZX calculus (evidence ``zx-rewrite``, qucert 1.2): equivalence up to a global
+    phase, pass only, any gates and angles, up to 16384 qubits."""
+
+    method = "zx-rewrite"
+    qucert_version = _cert11.QUCERT_VERSION_ZX
+    #: its own diagrams and rules; nothing of the other proof methods
+    implementation = "qassert-zx"
+
+    def __init__(self, *, name: str = "zx") -> None:
+        self.name = name
+        notes = ("proof by a derivation in the ZX calculus (qucert 1.2 evidence 'zx-rewrite'): the diagram of "
+                 "'a, then the inverse of b' is rewritten to the identity; any gates (at most 6 qubits per "
+                 "controlled gate) and angles; equivalence up to a global phase, pass only; the derivation is "
+                 "searched for, and none found says nothing about the circuits; 'auto' uses it only where no "
+                 "other engine decides")
+        self.capabilities = {
+            EQUIVALENCE_PROOF: Capability(EQUIVALENCE_PROOF, "proven", "any", _cert11.WIDE_QUBITS, notes=notes,
+                                          auto_max_cost=ZX_AUTO_MAX_COST, auto_last_resort=True),
+        }
+
+    def describe(self) -> dict[str, Any]:
+        info = super().describe()
+        info["settings"]["auto_work"] = ZX_AUTO_WORK
+        info["settings"]["auto_max_cost"] = ZX_AUTO_MAX_COST
+        return info
+
+    def _cost(self, claim: Any, operation: str) -> float:
+        from qassert.core import _zx
+
+        if claim.measured:
+            raise _Declined("a rewrite proof does not decide the comparison of measured circuits")
+        if not claim.up_to_global_phase:
+            raise _Declined("a rewrite proof is up to a global phase; it does not decide a claim in which the "
+                            "phase counts")
+        n, ga, gb = self._pair(claim)
+        for gates, what in ((ga, "circuit a"), (gb, "circuit b")):
+            for gate in gates:
+                if _zx.factors(gate) > _zx.MAX_FACTORS:
+                    raise _Declined(f"{what} has a controlled '{gate['g']}' gate on more than {_zx.MAX_FACTORS} "
+                                    "qubits, which is outside the gate set of a rewrite proof")
+        gates = len(ga) + len(gb)
+        limit = ZX_AUTO_WORK if getattr(claim, "within_auto_cost", False) else WORK_BUDGET
+        # (what the search will take is not known before it is made; the run stops at `limit`)
+        return _reading(ga, gb) + _COST_ZX_GATE * gates + _COST_ZX_WORK * min(limit, 64 * gates + 2 * n)
+
+    def _budget(self, claim: Any) -> dict[str, Any]:
+        return dict(_BUDGET, **{"zx-rewrite": ZX_AUTO_WORK if getattr(claim, "within_auto_cost", False)
+                                else WORK_BUDGET})
