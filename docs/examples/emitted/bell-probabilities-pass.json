@@ -2,7 +2,7 @@
   "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
-    "version": "0.3.1"
+    "version": "0.4.0"
   },
   "angle_rule": {
     "name": "ulp8-grid20",
@@ -61,7 +61,7 @@
     "engine": {
       "name": "exact",
       "implementation": "qassert-exact",
-      "version": "0.3.1"
+      "version": "0.4.0"
     },
     "summary": "The circuit's probabilities match the target (fidelity 1).",
     "finding_codes": [],
@@ -69,5 +69,5 @@
       "circuit": "no program text: not asked for (link_source=False, --no-certificate-source)"
     }
   },
-  "sha256": "22ebf7db45bee424e02e362f8bdf0136eb3b3fe4cd5e086c1a445149f3915111"
+  "sha256": "bc45de1558bbb1d15bb65cc4433cb061032d19d81e57d3f37d28af2bec0a9b76"
 }

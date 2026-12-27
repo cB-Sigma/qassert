@@ -2,7 +2,7 @@
   "qucert_version": "1.1",
   "generator": {
     "name": "qassert",
-    "version": "0.3.1"
+    "version": "0.4.0"
   },
   "angle_rule": {
     "name": "ulp8-grid20",
@@ -77,7 +77,7 @@
     "engine": {
       "name": "exact",
       "implementation": "qassert-exact",
-      "version": "0.3.1"
+      "version": "0.4.0"
     },
     "summary": "The circuit's state matches the target (fidelity 1).",
     "finding_codes": [],
@@ -86,6 +86,6 @@
       "target": "the program text was written by qassert from the circuit it analysed (gate definitions expanded); it is not the bytes of a file the user wrote"
     }
   },
-  "sha256": "b129fc9888f917d90eaeebdbe5adba41bc8f17e5edd210e260900109381b89fe",
+  "sha256": "c1ca5797b59875c9967f67ce79d62fcdae551b649935a938622734ecbd017f88",
   "requires": ["source-text"]
 }
