@@ -26,14 +26,37 @@ from qiskit.circuit.library import CUGate, GlobalPhaseGate, IGate, U1Gate, U2Gat
 import qassert
 from qassert import certificate as cert_mod
 from qassert.cli import EXIT_NO_CERTIFICATE, main
-from qassert.core import _cyclo, _exactsim, _sim
+from qassert.core import _cert11, _cyclo, _exactsim, _sim
+
+REAL_LINK_SOURCES = _cert11.link_sources
 
 jsonschema = pytest.importorskip("jsonschema")
 
 pytestmark = pytest.mark.bundled_engines
 
+
+@pytest.fixture(autouse=True)
+def _version_1_0_only(monkeypatch):
+    """These tests pin the version 1.0 emitter (the exact engine's certificates) and when a result has none.
+    The version 1.1 proofs that qassert otherwise looks for in that case are switched off here; they are
+    tested in ``test_certificates_v11.py``."""
+    from qassert.core import _cert11
+
+    def declined(*args, **kwargs):
+        raise _cert11.Declined("switched off in this test")
+
+    monkeypatch.setattr(_cert11, "equivalence", declined)
+    monkeypatch.setattr(_cert11, "state", declined)
+    # the exact engine's certificates get their program text by default (a 1.1 file): kept 1.0 here
+    real_not_linked = _cert11.not_linked
+
+    def unlinked(certificate, sources=None, fallback=None):
+        return real_not_linked(certificate, {name: "switched off in this test" for name in certificate["circuits"]})
+
+    monkeypatch.setattr(_cert11, "link_sources", unlinked)
+
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = json.loads((ROOT / "schemas" / "qcert-v1.schema.json").read_text(encoding="utf-8"))
+SCHEMA = json.loads((ROOT / "schemas" / "qucert-v1.schema.json").read_text(encoding="utf-8"))
 EXAMPLES = ROOT / "docs" / "examples"
 BELL_QASM = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[2];\nh q[0];\ncx q[0],q[1];\n'
 PI4 = "3fe921fb54442d18"  # math.pi / 4
@@ -208,8 +231,13 @@ def test_lowering_of_cu_is_controlled_u_then_a_phase_under_the_same_controls():
         {"g": "gphase", "q": [], "c": [[1, 0]], "a": [[1, 3, _exactsim.float_bits(math.pi / 8)]]},
     ]
     qc = QuantumCircuit(2)
-    qc.append(CUGate(math.pi / 2, 0.0, 0.0, 0.0), [0, 1])  # gamma exactly 0: no phase gate
-    assert [g["g"] for g in lowered(qc)] == ["u"]
+    qc.append(CUGate(math.pi / 2, 0.0, 0.0, 0.0), [0, 1])  # gamma exactly 0: still written, as `cu` lowers (22.3)
+    gates = lowered(qc)
+    assert [g["g"] for g in gates] == ["u", "gphase"]
+    assert gates[1] == {"g": "gphase", "q": [], "c": [[0, 1]], "a": [[0, 0, "0000000000000000"]]}
+    qc = QuantumCircuit(2)
+    qc.append(CUGate(math.pi / 2, 0.0, 0.0, -0.0), [0, 1])  # the sign of the zero is kept in f
+    assert lowered(qc)[1]["a"] == [[0, 0, "8000000000000000"]]
 
 
 def test_global_phases_are_lowered_also_when_a_nonzero_float_reads_as_zero():
@@ -695,7 +723,8 @@ def test_certificate_survives_the_timeout_worker(tmp_path):
 
     path = tmp_path / "worker.json"
     r = _deadline.run_check("equiv", one_qubit(("rz", math.pi / 4)), one_qubit(("t",)), timeout=120,
-                            inline_max_qubits=0, engine="exact", certificate=cert_mod.Request(path=path))
+                            inline_max_qubits=0, engine="exact",
+                            certificate=cert_mod.Request(path=path, link_source=False))  # the worker is not patched
     assert r.verdict == "pass" and r.details.get("timeout_enforced", True)
     c = emitted(r)
     assert json.loads(path.read_text(encoding="utf-8")) == c
@@ -778,8 +807,13 @@ def test_cli_without_a_certificate_exits_4_and_writes_nothing(tmp_path, capsys):
     code, d, err = _cli(capsys, "state", "OPENQASM 2.0; nonsense", "--target", "bell", "--certificate", str(out))
     assert code == 3 and "no certificate written" in err and not out.exists()
     odd = 'OPENQASM 2.0; include "qelib1.inc"; qreg q[1]; rz(0.3) q[0];'
-    code, d, err = _cli(capsys, "equiv", odd, odd, "--certificate", str(out))
+    code, d, err = _cli(capsys, "equiv", odd, odd, "--engine", "exact", "--certificate", str(out))
     assert code == 3 and d["verdict"] == "error" and not out.exists()
+    # without --engine the exact engine is only the first choice: it cannot take rz(0.3), the default engine
+    # decides, and (the 1.1 proofs being switched off here) there is no certificate for its verdict
+    code, d, err = _cli(capsys, "equiv", odd, odd, "--certificate", str(out))
+    assert code == 4 and d["verdict"] == "pass" and d["details"]["engine"]["name"] != "exact" and not out.exists()
+    assert "No version 1.1 certificate either" in err
     # a path that cannot be written
     code, d, err = _cli(capsys, "state", BELL_QASM, "--target", "bell", "--certificate",
                         str(tmp_path / "no" / "dir.json"))
@@ -793,7 +827,8 @@ def test_cli_in_a_subprocess(tmp_path):
     out = tmp_path / "sub.json"
     env = {"PYTHONPATH": str(ROOT / "src"), "PATH": "/usr/bin:/bin"}
     proc = subprocess.run(
-        [sys.executable, "-m", "qassert.cli", "state", BELL_QASM, "-t", "bell", "--certificate", str(out)],
+        [sys.executable, "-m", "qassert.cli", "state", BELL_QASM, "-t", "bell", "--certificate", str(out),
+         "--no-certificate-source"],
         capture_output=True, text=True, env=env, timeout=300,
     )
     assert proc.returncode == 0, proc.stderr
@@ -808,15 +843,18 @@ def test_mcp_returns_the_certificate_inline():
     pytest.importorskip("mcp")
     from qassert import mcp_server as ms
 
-    d = ms.assert_state(BELL_QASM, "bell", certificate=True)
+    d = ms.assert_state(BELL_QASM, "bell", certificate=True, certificate_source=False)
     assert d["verdict"] == "pass" and d["confidence"] == "proven" and d["details"]["engine"]["name"] == "exact"
     c = structurally_valid(d["certificate"])
     assert c["circuits"]["circuit"]["source"]["sha256"] == hashlib.sha256(BELL_QASM.encode()).hexdigest()
-    assert d["details"]["certificate"] == {"emitted": True, "sha256": c["sha256"], "scope": "float"}
+    assert d["details"]["certificate"] == {
+        "emitted": True, "sha256": c["sha256"], "scope": "float", "source_text": [],
+        "source_not_linked": {name: "no program text: not asked for (link_source=False, --no-certificate-source)"
+                              for name in ("circuit", "target")}}
     json.dumps(d)
     a = 'OPENQASM 2.0; include "qelib1.inc"; qreg q[1]; rz(pi/4) q[0];'
     b = 'OPENQASM 2.0; include "qelib1.inc"; qreg q[1]; t q[0];'
-    d = ms.check_equivalence(a, b, certificate=True)
+    d = ms.check_equivalence(a, b, certificate=True, certificate_source=False)
     c = structurally_valid(d["certificate"])
     assert c["evidence"] == {"type": "phase", "power": 1} and set(c["circuits"]["b"]["source"]) == {"format", "sha256", "size"}
     # an engine that does not prove: no certificate, and the reason
@@ -849,15 +887,17 @@ def test_every_example_fits_the_schema(path):
     jsonschema.Draft202012Validator(SCHEMA).validate(json.loads(path.read_text(encoding="utf-8")))
 
 
-def test_emitted_examples_regenerate_byte_for_byte(tmp_path):
+def test_emitted_examples_regenerate_byte_for_byte(tmp_path, monkeypatch):
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("qcert_examples", EXAMPLES / "emitted" / "generate.py")
+    monkeypatch.setattr(_cert11, "link_sources", REAL_LINK_SOURCES)  # as qassert runs: the fallback example
+
+    spec = importlib.util.spec_from_file_location("qucert_examples", EXAMPLES / "emitted" / "generate.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     written = module.generate(tmp_path)
     committed = sorted((EXAMPLES / "emitted").glob("*.json"))
-    assert sorted(p.name for p in written) == [p.name for p in committed] and len(committed) == 8
+    assert sorted(p.name for p in written) == [p.name for p in committed] and len(committed) == 9
     for path in committed:
         fresh = (tmp_path / path.name).read_bytes()
         assert fresh == path.read_bytes(), (
@@ -873,7 +913,7 @@ def test_emitted_examples_state_the_claims_of_the_hand_written_ones(name):
     everything normative, except where the specification leaves a choice (see docs/examples/emitted/README.md)."""
     hand = json.loads((EXAMPLES / f"{name}.json").read_text(encoding="utf-8"))
     ours = json.loads((EXAMPLES / "emitted" / f"{name}.json").read_text(encoding="utf-8"))
-    for key in ("qcert_version", "angle_rule", "ring_order", "evidence"):
+    for key in ("qucert_version", "angle_rule", "ring_order", "evidence"):
         assert hand[key] == ours[key], key
 
     def bare(circuit):
@@ -963,7 +1003,7 @@ def test_limits_are_the_engines_and_the_specifications():
 
 
 def test_estimated_work_is_the_checkers():
-    """W by the formula of section 11; the numbers are what the qcert checker charges for these certificates."""
+    """W by the formula of section 11; the numbers are what the qucert checker charges for these certificates."""
     hh = QuantumCircuit(2)
     hh.h([0, 1])
     w = QuantumCircuit(3)

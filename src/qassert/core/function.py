@@ -1703,7 +1703,7 @@ def reference_circuit(roles: Roles, table: _Table, num_qubits: int) -> QuantumCi
 
 def _attach_certificate(result: CheckResult, request: Any, circuit: Any, carrier: dict[str, Any], atol: Any,
                         up_to_global_phase: Any) -> None:
-    """``certificate=``: a qcert 1.0 certificate has two claims, a state and an equivalence of two
+    """``certificate=``: a qucert 1.0 certificate has two claims, a state and an equivalence of two
     circuits. A function check fits the second when the checked subspace is the whole space (no
     ancilla that must start in |0>): then it is the equivalence of the circuit with the reference
     circuit of the truth table, which is certified by running ``equiv`` on the two."""
@@ -1745,8 +1745,9 @@ def _attach_certificate(result: CheckResult, request: Any, circuit: Any, carrier
         from qassert.certificate import Request
 
         sources = {"a": request.sources["circuit"]} if "circuit" in request.sources else {}
+        inner = Request(path=request.path, sources=sources, link_source=request.link_source)
         other = equiv(circuit, reference, up_to_global_phase=bool(up_to_global_phase), atol=float(atol),
-                      method="operator", engine="exact", certificate=Request(path=request.path, sources=sources))
+                      method="operator", engine="exact", certificate=inner)
     except Exception as exc:  # noqa: BLE001 - the verdict stands without its certificate
         return no(f"internal error while building the certificate ({type(exc).__name__}: {exc})"[:500])
     theirs = other.details.get("certificate") if isinstance(other.details, dict) else None

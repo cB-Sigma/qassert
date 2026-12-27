@@ -1,0 +1,49 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "rz", "q": [0], "a": [{"rad": [5404319552844595, "18014398509481984"], "f": "3fd3333333333333"}]},
+        {"g": "rz", "q": [0], "a": [{"rad": [3602879701896397, "9007199254740992"], "f": "3fd999999999999a"}]}
+      ],
+      "sha256": "57366f59f0eb6b7723efa50043032aa4e87185ec2d104ce60e7529e156471fe0"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "rz", "q": [0], "a": [{"rad": [3152519739159347, 4503599627370496], "f": "3fe6666666666666"}]}
+      ],
+      "sha256": "d19748c1547013586da33aca6d0728330e16e1689e919ac2b6f1a2bef989188d"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "interval",
+    "precision": 128,
+    "phase": ["340282366920938463463374607431768211456", 0]
+  },
+  "context": {
+    "description": "The doubles 0.3 + 0.4 and 0.7 differ by 5.55e-17 as rationals, so the circuits are not exactly equivalent; they are within 1e-8."
+  },
+  "sha256": "fb5558617c3f0f297500b3019ef0076cdb44024db631535b8dcb5bd0335d1887",
+  "requires": ["rational-angles"]
+}

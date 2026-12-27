@@ -1,0 +1,46 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "z", "q": [1], "c": [[0, 1]]}
+      ],
+      "sha256": "d5d4b3d8008816ff99e5959f2370b37222f82399c81b1b8b654d7c0c3d55d5ba"
+    },
+    "b": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "x", "q": [1], "c": [[0, 1]]}
+      ],
+      "sha256": "c3b4be5fd4d1010df122267e9e544e85ccfc7f58bc1c39a19828b669f1ea1047"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "stabilizer-tableau"
+  },
+  "context": {
+    "description": "cz is not cx: the tableaux differ. invalid, not_proven."
+  },
+  "sha256": "fc8285faf37fdea5c9ce6580a3172026bbfa8bcfb916a63a85be4bfc901d9d69",
+  "requires": []
+}

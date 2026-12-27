@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "hand-written example",
     "version": "1"
@@ -46,5 +46,5 @@
   "context": {
     "description": "Qubit 0 of a GHZ state is maximally mixed; against the target |0> (the empty one-qubit circuit) F = 1/2, and 1 - F = 1/2 > atol."
   },
-  "sha256": "731c1b4736ca984c6b6d87b04f1f3b78ba309f9c5b601d45620d3ee9c3e2d5dd"
+  "sha256": "21c03a3ca5edd157cd6051617237128dee07ce51f185c8a0ba1d42d23cfd170e"
 }

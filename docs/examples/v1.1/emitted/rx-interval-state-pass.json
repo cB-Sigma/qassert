@@ -1,0 +1,64 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "qassert",
+    "version": "0.2.0"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "circuit": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "rx", "q": [0], "a": [{"rad": [5404319552844595, "18014398509481984"], "f": "3fd3333333333333"}]}
+      ],
+      "sha256": "2a74c3bde945a7ea70dad75c50261ea54bef17128c8aa86f5857c7a3b13e0c70",
+      "source": {
+        "format": "qasm2-flat",
+        "sha256": "e23b3b798913808f653693092f015b61dd8a532bd0bd834f7374b1ea1da20fc6",
+        "size": 61,
+        "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[1];\nrx(0.3) q[0];\n",
+        "name": "rx.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "state",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [7378697629483821, "73786976294838206464"],
+    "circuit": "circuit",
+    "logical_qubits": 1,
+    "qubits": [0],
+    "up_to_global_phase": true,
+    "target": {
+      "kind": "probabilities",
+      "entries": [[0, [8009, 8192]], [1, [183, 8192]]]
+    }
+  },
+  "evidence": {
+    "type": "interval",
+    "precision": 128
+  },
+  "context": {
+    "tool": "assert_state",
+    "arguments": {
+      "qubits": [0],
+      "up_to_global_phase": true,
+      "target": "probability dict (exact binary rationals)"
+    },
+    "atol": {
+      "float64": "3f1a36e2eb1c432d",
+      "repr": "0.0001"
+    },
+    "sources": {
+      "circuit": "the program text is the source that was given to qassert, byte for byte"
+    },
+    "proof": "found by qassert after the check; the verdict it proves does not depend on the engine that reported it"
+  },
+  "sha256": "0e2e72b9005d92926a672ecb7068666382a10ee696b4a803a00ef6e620898005",
+  "requires": ["rational-angles", "source-text"]
+}

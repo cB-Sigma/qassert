@@ -1,0 +1,48 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 100,
+      "gates": [
+        {"g": "z", "q": [99], "c": [[0, 1]]}
+      ],
+      "sha256": "f51af374e70e7770992457b69b9b899e172bef7d8401b2b05c3c28a067983c45"
+    },
+    "b": {
+      "num_qubits": 100,
+      "gates": [
+        {"g": "h", "q": [99]},
+        {"g": "x", "q": [99], "c": [[0, 1]]},
+        {"g": "h", "q": [99]}
+      ],
+      "sha256": "25b112324fd0e2882f3085c4b15e3eac0a2244e52fbed1d370732851ed8cd059"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "stabilizer-tableau"
+  },
+  "context": {
+    "description": "cz(0, 99) = h(99) cx(0, 99) h(99) on 100 qubits: equal tableaux."
+  },
+  "sha256": "14406c7190d0dcdf5669b5701eb9a24932c0d1b76228599efdc9902730b9ac48",
+  "requires": ["wide"]
+}

@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
     "version": "0.2.0"
@@ -81,7 +81,11 @@
       "version": "0.2.0"
     },
     "summary": "The circuits are equivalent.",
-    "finding_codes": []
+    "finding_codes": [],
+    "sources": {
+      "a": "no program text: not asked for (link_source=False, --no-certificate-source)",
+      "b": "no program text: not asked for (link_source=False, --no-certificate-source)"
+    }
   },
-  "sha256": "106c64c128d35f0e4c7a2cd433d8efcb3382f14798f32360bdbf8cd745a1e5c2"
+  "sha256": "2dbaa251593d75c360d88a79b56fc480cf9dd919d8926eac0d45682753c629c4"
 }

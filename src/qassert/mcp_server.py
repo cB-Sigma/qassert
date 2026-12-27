@@ -107,14 +107,27 @@ EngineSpec = Annotated[str | None, Field(description=(
 
 CertificateFlag = Annotated[bool | None, Field(description=(
     "true: also return a proof certificate of the verdict, inline as the member `certificate` of the result "
-    "(JSON, qcert format 1.0): the circuits as exact gate lists, the claim with atol as an exact rational, and "
-    "the evidence an independent checker (the `qcert` package: integer arithmetic, JSON and SHA-256 only) needs "
-    "to re-verify the verdict without qassert. Only a verdict of confidence 'proven' has one, so with "
-    "`certificate` true and no `engine` the engine 'exact' is used. `details.certificate` says "
-    "{emitted: true, sha256, scope} or {emitted: false, reason}; scope 'float' means the verdict is proven for "
-    "the circuit with its float angles too, 'interpreted' only for the angles read as pi*m/2^k. Circuits given "
-    "as text are bound to the certificate by the SHA-256 of that text (circuits.<name>.source). Omit for no "
-    "certificate."))]
+    "(JSON, qucert format): the circuits as exact gate lists, the claim with atol as an exact rational, and "
+    "the evidence an independent checker (the `qucert` package: integer arithmetic, JSON and SHA-256 only) needs "
+    "to re-verify the verdict without qassert. With `certificate` true and no `engine` the engine 'exact' is "
+    "used first (for a verdict of confidence 'proven'); when it cannot take the "
+    "circuits, or another engine was asked for, a version 1.1 certificate is built for the verdict where one "
+    "exists (any angles up to 8 qubits, Clifford and CNOT+phase circuits of any width), which proves the "
+    "verdict by itself. `details.certificate` says {emitted: true, sha256, scope} (plus version, evidence and "
+    "source_text for 1.1) or {emitted: false, reason}; scope 'float' means the verdict is proven for "
+    "the circuit with its float angles too, 'interpreted' only for the angles read as pi*m/2^k. A 1.0 "
+    "certificate binds circuits given as text by the SHA-256 of that text (circuits.<name>.source); a 1.1 "
+    "certificate carries the program text itself, from which a checker derives the gate list. A certificate "
+    "of the engine 'exact' carries the program text by default (it then has version 1.1; see "
+    "`certificate_source`); details.certificate.source_text lists the circuits with a text and "
+    "source_not_linked says why the others have none. Omit for no certificate."))]
+CertificateSourceFlag = Annotated[bool | None, Field(description=(
+    "With `certificate` true: whether a certificate of the engine 'exact' carries the program text of the "
+    "circuits (OpenQASM 2, profile qasm2-flat), so that a checker derives the gate lists from the programs. "
+    "Omit or true (default): yes, when there is such a program; otherwise the version 1.0 certificate is "
+    "returned as before and details.certificate.source_not_linked (and the certificate's context.sources) "
+    "says why. false: no text, the certificate stays version 1.0 for 1.0 checkers. Certificates with a 1.1 "
+    "evidence type always carry the text when there is one."))]
 Bindings = Annotated[Union[dict[str, Any], list[dict[str, Any]], None], Field(description=(
     "Values for the parameters of a parameterised circuit (OpenQASM 3 `input float theta;`). One object "
     "{name: value} runs the check at those values; a list of objects runs one check per object and returns "
@@ -184,10 +197,13 @@ def _circ(text: Any, what: str = "circuit", sources: dict[str, Any] | None = Non
     return circuit
 
 
-def _certificate(name: str, flag: Any, engine: Any, sources: dict[str, Any], kwargs: dict[str, Any]) -> None:
+def _certificate(name: str, flag: Any, engine: Any, sources: dict[str, Any], kwargs: dict[str, Any],
+                 link_source: Any = None) -> None:
     """``certificate: true``: ask the core for an inline certificate; the engine defaults to ``exact``."""
     from qassert.io import QAssertInputError
 
+    if link_source is not None and not isinstance(link_source, bool):
+        raise QAssertInputError(f"certificate_source must be true or false, got {link_source!r}")
     if flag is None or flag is False:
         return
     if flag is not True:
@@ -198,7 +214,8 @@ def _certificate(name: str, flag: Any, engine: Any, sources: dict[str, Any], kwa
     if not supports_kwarg(name, "certificate"):
         raise QAssertInputError(f"certificates are not supported by this qassert server's {name} check",
                                 hint="Omit 'certificate', or upgrade qassert on the server.")
-    kwargs["certificate"] = Request(sources=sources)
+    kwargs["certificate"] = Request(sources=sources, link_source=link_source is not False,
+                                    engine_fallback=engine is None)
     if engine is None:
         kwargs["engine"] = "exact"
 
@@ -231,6 +248,7 @@ def assert_state(
     engine: EngineSpec = None,
     timeout: Timeout = None,
     certificate: CertificateFlag = None,
+    certificate_source: CertificateSourceFlag = None,
     bindings: Bindings = None,
 ) -> dict[str, Any]:
     def run():
@@ -240,7 +258,7 @@ def assert_state(
         tgt = load_target_for(target, circ, qubits=qubits, clbits=clbits, allow_files=False,
                               allow_python=False, sources=sources)
         kw: dict[str, Any] = {}
-        _certificate("assert_state", certificate, engine, sources, kw)
+        _certificate("assert_state", certificate, engine, sources, kw, certificate_source)
         _optional("assert_state", "apply_layout", apply_layout, kw)
         _optional("assert_state", "per_outcome", per_outcome, kw)
         _optional("assert_state", "clbits", clbits, kw)
@@ -301,6 +319,7 @@ def check_equivalence(
         "Wall-clock limit in seconds (default 60, or the server's QASSERT_MCP_TIMEOUT); QCEC gets "
         "slightly less. Past it the verdict is 'inconclusive' (QA903): not a pass."))] = None,
     certificate: CertificateFlag = None,
+    certificate_source: CertificateSourceFlag = None,
     bindings: Bindings = None,
 ) -> dict[str, Any]:
     def run():
@@ -319,7 +338,7 @@ def check_equivalence(
         sources: dict[str, Any] = {}
         a = _circ(circuit_a, "circuit_a", sources, "a")
         b = _circ(circuit_b, "circuit_b", sources, "b")
-        _certificate("equiv", certificate, engine, sources, kw)
+        _certificate("equiv", certificate, engine, sources, kw, certificate_source)
         return _run("equiv", timeout, a, b, up_to_global_phase=up_to_global_phase, method=method, **kw)
     return _guard("equiv", run)
 
@@ -462,6 +481,7 @@ def assert_function(
     engine: EngineSpec = None,
     timeout: Timeout = None,
     certificate: CertificateFlag = None,
+    certificate_source: CertificateSourceFlag = None,
 ) -> dict[str, Any]:
     def run():
         if (truth_table is None) == (expression is None):
@@ -474,7 +494,7 @@ def assert_function(
                 kw[name] = value
         sources: dict[str, Any] = {}
         circ = _circ(circuit, "circuit", sources, "circuit")
-        _certificate("assert_function", certificate, engine, sources, kw)
+        _certificate("assert_function", certificate, engine, sources, kw, certificate_source)
         function = expression if expression is not None else truth_table
         # every basis input is simulated: the time limit is enforced by a worker from 9 qubits on
         return _run("assert_function", timeout, circ, function, inputs=inputs, kind=kind, atol=atol,
@@ -531,9 +551,12 @@ def qassert_info() -> dict[str, Any]:
         "result_shape": ["tool", "qassert_version", "verdict", "confidence", "summary", "metrics",
                          "findings", "details"],
         "certificates": "assert_state and check_equivalence take `certificate: true` and then return a proof "
-                        "certificate (qcert format 1.0) as the extra member `certificate` when the verdict has "
-                        "confidence 'proven' (engine 'exact'); details.certificate says whether one was emitted "
-                        "and why not. An independent checker (package `qcert`) verifies it without qassert. "
+                        "certificate (qucert format, version 1.0 or 1.1) as the extra member `certificate`: "
+                        "from the engine 'exact' when the verdict has confidence 'proven' (version 1.1 with the "
+                        "program text by default, version 1.0 with `certificate_source: false` or when no "
+                        "program text exists), else version 1.1 where a proof of the verdict exists; "
+                        "details.certificate says whether one was emitted and why not, and which circuits "
+                        "carry their program text (source_text, source_not_linked). An independent checker (package `qucert`) verifies it without qassert. "
                         "assert_function takes it too: a certificate exists for a proven bit-flip or phase oracle "
                         "without ancillas (equivalence to the reference circuit of the truth table).",
         "complex_numbers": "Serialised as [re, im]. Floats rounded to 10 decimal places.",

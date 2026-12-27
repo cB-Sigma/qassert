@@ -732,7 +732,7 @@ observation* passes the full criterion above, so it is verified:
 - QA507: `g = f XOR mask` (inverted output bits), `g = f + c` per result
   register (mod its size), or `g(x) = f(x +- 1)` for a single input register.
 
-**Certificates.** qcert 1.0 has two claims: a state, and the equivalence of
+**Certificates.** qucert 1.0 has two claims: a state, and the equivalence of
 two circuits. The oracle claim is about a subspace (ancillas in |0>), which
 neither expresses, except when the subspace is the whole space: kinds `xor`
 and `phase`, every gate-touched qubit an input, output or borrowed qubit, no
@@ -1348,7 +1348,7 @@ angles were moved by reading them, at most 8 ulps each), so for a yes/no
 answer `auto` loses nothing.
 
 **Certificates.** A `proven` verdict can be re-verified without qassert:
-[docs/certificates.md](docs/certificates.md) specifies the `qcert` certificate
+[docs/certificates.md](docs/certificates.md) specifies the `qucert` certificate
 format (version 1.0) and the procedure of an independent checker (pure Python,
 standard library only). A certificate holds the circuits as the engine read
 them (a closed gate vocabulary, every angle `pi*m/2^k` next to the float it was
@@ -1360,7 +1360,40 @@ angle reading with integer arithmetic, bounds the operator-norm distance
 can so confirm the verdict for the float circuit too (decided at `atol -
 delta` for a pass, `atol + delta` for a fail; "scope `float`"). The lowering
 from the user's circuit to the gate list is bound by hash, not proven.
-Examples: `docs/examples/`, schema: `schemas/qcert-v1.schema.json`.
+Examples: `docs/examples/`, schema: `schemas/qucert-v1.schema.json`.
+
+*Version 1.1* ([docs/certificates.md](docs/certificates.md) part II) adds, without
+changing 1.0: angles as exact rationals in radians; evidence `interval`
+(fixed-point simulation with one global error bound; the tests of 1.0 decided
+with the thresholds moved by that bound, three-valued), `symbolic` (an exact
+identity in the angles, by the all-values theorem of `_params`: the checker
+evaluates on the grid), `stabilizer-tableau` (Pauli propagation and
+post-selected Z measurements, 16384 wires) and `phase-polynomial` (affine map
+plus phases on parities, compared exactly; 16384 wires); and the source text
+(profile `qasm2-flat`: the checker parses the program and lowers it by a
+table, so the gate list is derived, not trusted). Code:
+
+- `core/_certprove.py`: the decision procedures on gate lists, integers and
+  fractions only (`trig`, `simulate`, `Tableau`, `StabilizerState`,
+  `PhasePolynomial` and the tests of sections 18 to 21).
+- `core/_certsource.py`: the profile (`lower`, `export`, `read_angle`).
+- `core/_cert11.py`: Qiskit circuit to gate list, choice of evidence, work
+  estimates, assembly. Entered from `certificate.finish(result, collector,
+  fallback)` after a check that ended with pass or fail and no 1.0
+  certificate; the result's verdict and confidence are never changed.
+- Source text by default (0.3.0): `finish` also passes every 1.0 certificate
+  of the exact engine to `_cert11.link_sources` unless `Request.link_source`
+  is False (CLI `--no-certificate-source`, MCP `certificate_source: false`).
+  The linked file has the same claim and evidence and is kept only if it
+  states the verdict that was proven and passes `check_limits`; otherwise,
+  and when no circuit has a program in the profile or linking raises, the 1.0
+  certificate is kept with `context.sources` saying why per circuit
+  (`_cert11.not_linked`), and `details.certificate.source_not_linked` repeats
+  it. Linking never turns a certificate into none.
+- ZX rewrite proofs are specified as a plan only (section 26), for 1.2.
+- Tests: `tests/test_certificates_v11.py` (procedures against numpy/Qiskit,
+  emitted certificates re-decided from their JSON, the examples in
+  `docs/examples/v1.1/`). Schema: `schemas/qucert-v1.1.schema.json`.
 
 *Emission* (`qassert.certificate`; the checker is a separate package).
 

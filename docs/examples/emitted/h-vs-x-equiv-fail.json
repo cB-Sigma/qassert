@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
     "version": "0.2.0"
@@ -78,7 +78,11 @@
       "version": "0.2.0"
     },
     "summary": "The circuits are not equivalent (process fidelity 0.5).",
-    "finding_codes": ["QA201"]
+    "finding_codes": ["QA201"],
+    "sources": {
+      "a": "no program text: not asked for (link_source=False, --no-certificate-source)",
+      "b": "no program text: not asked for (link_source=False, --no-certificate-source)"
+    }
   },
-  "sha256": "f41a96cfd03daedb8c044e7acee1e7b30ea8190c7c63ab972d722616098e537e"
+  "sha256": "fd38f64a4b7be45e2492c2e5102e20e5ed258cb22f54712f27ad5d99aec775d1"
 }

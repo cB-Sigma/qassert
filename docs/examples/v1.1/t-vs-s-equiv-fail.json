@@ -1,0 +1,50 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "t", "q": [0]}
+      ],
+      "sha256": "47383c3e62978e599b53978a14882f924c7bbc0c489cae783be9d0af4302ab24"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "s", "q": [0]}
+      ],
+      "sha256": "f4f4a513427cf5132b874aa6a4c08fbaf18a756f94f2786a654d90d1dcd53704"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "fail",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "phase-polynomial",
+    "witness": {
+      "x": 0,
+      "y": 1
+    }
+  },
+  "context": {
+    "description": "Phi_b - Phi_a is 0 at x = 0 and pi/4 at x = 1."
+  },
+  "sha256": "7cae9ed1feec90194a8433ff47076e972feb6d7b9f8b311c8d6d5939f88cad64",
+  "requires": []
+}

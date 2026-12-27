@@ -1,0 +1,90 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "qassert",
+    "version": "0.2.0"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "u", "q": [1], "c": [[0, 1]], "a": [[1, 1, "3ff921fb54442d18"], [0, 0, "0000000000000000"], [1, 0, "400921fb54442d18"]]},
+        {"g": "gphase", "q": [], "c": [[0, 1]], "a": [[0, 0, "0000000000000000"]]}
+      ],
+      "sha256": "f7feb29b22a91ec0c8edab6cb38c6c17659260820410b4238d7da55490e481b3",
+      "source": {
+        "format": "qasm2-flat",
+        "sha256": "d8efe48bf3e08a83b5330f888b2888696d02c698cb2331ff4ebd8132923ecde2",
+        "size": 74,
+        "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[2];\ncu(pi/2,0,pi,0) q[0],q[1];\n",
+        "name": "cu.qasm"
+      }
+    },
+    "b": {
+      "num_qubits": 2,
+      "gates": [
+        {"g": "h", "q": [1], "c": [[0, 1]]}
+      ],
+      "sha256": "1256831ecb1b72bb0f186379339ea06b4507d00bcf6515854005482e015d7fbf",
+      "source": {
+        "format": "qasm2-flat",
+        "sha256": "d6d69fa497439ac832c0343bbd95eea83e00f4dece5f6a4dc984f4e6ef699096",
+        "size": 61,
+        "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[2];\nch q[0],q[1];\n",
+        "name": "ch.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "phase",
+    "power": 0
+  },
+  "context": {
+    "tool": "equiv",
+    "arguments": {
+      "up_to_global_phase": true,
+      "compare": "unitary"
+    },
+    "atol": {
+      "float64": "3e45798ee2308c3a",
+      "repr": "1e-08"
+    },
+    "lowering": {
+      "num_qubits_compared": 2,
+      "layout_applied": {
+        "a": false,
+        "b": false
+      },
+      "wire_to_original_qubit": [0, 1]
+    },
+    "not_checked": "The gate lists are what qassert's exact engine simulated. How they were obtained from the user's circuit (gate definitions expanded, final measurements stripped, layouts undone, idle qubits dropped, as recorded here) is not checked by a certificate checker.",
+    "engine": {
+      "name": "exact",
+      "implementation": "qassert-exact",
+      "version": "0.2.0"
+    },
+    "summary": "The circuits are equivalent.",
+    "finding_codes": [],
+    "sources": {
+      "a": "the program text is the source that was given to qassert, byte for byte",
+      "b": "the program text is the source that was given to qassert, byte for byte"
+    }
+  },
+  "sha256": "20521f7db6a2876dded121f84d938cac8e3fffea65e098610624fa13b3fe7611",
+  "requires": ["source-text"]
+}

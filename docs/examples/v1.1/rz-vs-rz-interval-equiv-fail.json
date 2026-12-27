@@ -1,0 +1,52 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "rz", "q": [0], "a": [{"rad": [5404319552844595, "18014398509481984"], "f": "3fd3333333333333"}]}
+      ],
+      "sha256": "a783c6d8c12f3d0296451279a5959de64769be7c3893ee4def867d2ea26212fe"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "rz", "q": [0], "a": [{"rad": [5584463537939415, "18014398509481984"], "f": "3fd3d70a3d70a3d7"}]}
+      ],
+      "sha256": "dc6f163f7259a58b851528b05e2e92058323ec069b0c539312a8ac3c8f323f1d"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "fail",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "interval",
+    "precision": 128,
+    "witness": {
+      "x": 0,
+      "y": 1,
+      "s": 0
+    }
+  },
+  "context": {
+    "description": "Witness (|0> + |1>)/sqrt(2): v = cos(0.005)."
+  },
+  "sha256": "6294302578fe89c2ff3b8fc37edc0212f7b94da2fab12c56f8cc95b7396891ab",
+  "requires": ["rational-angles"]
+}

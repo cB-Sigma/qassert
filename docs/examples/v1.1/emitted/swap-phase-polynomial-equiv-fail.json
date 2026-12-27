@@ -1,0 +1,74 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "qassert",
+    "version": "0.2.0"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 66,
+      "gates": [
+        {"g": "x", "q": [65], "c": [[0, 1]]},
+        {"g": "x", "q": [0], "c": [[65, 1]]}
+      ],
+      "sha256": "11fd298a398041845e9546ab12eb57a70f93a01f66ae2d8f8d686511dbd91d8f",
+      "source": {
+        "format": "qasm2-flat",
+        "sha256": "d50d8010d80a8b7b04abd24c1dc4f494010d45e8d7ae5b670261b311c1542742",
+        "size": 78,
+        "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[66];\ncx q[0],q[65];\ncx q[65],q[0];\n",
+        "name": "no_swap.qasm"
+      }
+    },
+    "b": {
+      "num_qubits": 66,
+      "gates": [
+        {"g": "swap", "q": [0, 65]}
+      ],
+      "sha256": "0eb1ab6f729fad87a5e06285705f4cb4f65a14eff8830da85710d8ea2315c628",
+      "source": {
+        "format": "qasm2-flat",
+        "sha256": "8fadc1cc80a330c9ea933dd4f5a74a072f62432042c6de64eac2f89f2559790e",
+        "size": 65,
+        "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[66];\nswap q[0],q[65];\n",
+        "name": "swap.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "fail",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "phase-polynomial"
+  },
+  "context": {
+    "tool": "equiv",
+    "arguments": {
+      "up_to_global_phase": true,
+      "compare": "unitary"
+    },
+    "atol": {
+      "float64": "3e45798ee2308c3a",
+      "repr": "1e-08"
+    },
+    "sources": {
+      "a": "the program text is the source that was given to qassert, byte for byte",
+      "b": "the program text is the source that was given to qassert, byte for byte"
+    },
+    "proof": "found by qassert after the check; the verdict it proves does not depend on the engine that reported it"
+  },
+  "sha256": "2bc703c0f767b3ac6c08b8c06ae76183217e9f968ae1c0ee9a077f3f81c095ec",
+  "requires": ["source-text", "wide"]
+}

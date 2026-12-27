@@ -1,9 +1,9 @@
-"""Proof certificates (``qcert`` format, version 1.0) for verdicts of confidence ``proven``.
+"""Proof certificates (``qucert`` format, version 1.0) for verdicts of confidence ``proven``.
 
 The format and the procedure of an independent checker are specified in
 ``docs/certificates.md``; this module writes certificates and nothing else. It
 does **not** check them: the point of a certificate is that a separate,
-small program (the ``qcert`` checker: integers, JSON and SHA-256 only)
+small program (the ``qucert`` checker: integers, JSON and SHA-256 only)
 re-derives the verdict without trusting qassert.
 
 What a certificate is made from
@@ -49,7 +49,7 @@ from typing import Any, Sequence
 from qassert._version import __version__
 
 __all__ = [
-    "QCERT_VERSION",
+    "QUCERT_VERSION",
     "ANGLE_RULE_NAME",
     "NoCertificate",
     "Request",
@@ -65,7 +65,7 @@ __all__ = [
     "write",
 ]
 
-QCERT_VERSION = "1.0"
+QUCERT_VERSION = "1.0"
 ANGLE_RULE_NAME = "ulp8-grid20"
 
 #: Per gate with angles: how each angle enters ("f" full, "h" half), in the order of section 4.
@@ -78,7 +78,7 @@ PLAIN_GATES: dict[str, int] = {
 }
 _TARGETS = {**PLAIN_GATES, "p": 1, "rz": 1, "rx": 1, "ry": 1, "rzz": 2, "r": 1, "u": 1, "gphase": 0}
 
-_TOP_LEVEL = ("qcert_version", "generator", "angle_rule", "ring_order", "circuits", "claim", "evidence", "context",
+_TOP_LEVEL = ("qucert_version", "generator", "angle_rule", "ring_order", "circuits", "claim", "evidence", "context",
               "sha256")
 _MAX_QUBITS = 64
 _MAX_SAFE = 2**53
@@ -256,7 +256,7 @@ def angle_shift(angle: Sequence[Any]) -> Fraction:
     """The shift of one angle ``[m, k]`` or ``[m, k, f]`` (section 5): a rational upper bound on
     ``|x - pi*m/2^k|`` for the float ``x`` it was read from; 0 for an angle without a float, and for a
     float that is zero."""
-    if len(angle) < 3:
+    if isinstance(angle, dict) or len(angle) < 3:  # an angle in radians is the float itself (section 16.3)
         return Fraction(0)
     x = float_value(angle[2])
     if x == 0:
@@ -281,7 +281,8 @@ def shift_bound(gates: Sequence[dict[str, Any]]) -> Fraction:
 
 def float_angle_count(gates: Sequence[dict[str, Any]]) -> int:
     """How many angles of the gate list carry the float they were read from."""
-    return sum(1 for gate in gates for angle in gate.get("a", ()) if len(angle) == 3)
+    return sum(1 for gate in gates for angle in gate.get("a", ())
+               if (angle.get("f") if isinstance(angle, dict) else len(angle) == 3))
 
 
 def ring_order(*gate_lists: Sequence[dict[str, Any]]) -> int:
@@ -292,7 +293,7 @@ def ring_order(*gate_lists: Sequence[dict[str, Any]]) -> int:
         for gate in gates:
             kinds = ANGLE_KINDS.get(gate["g"], "")
             for kind, angle in zip(kinds, gate.get("a", ())):
-                if int(angle[0]) != 0:
+                if not isinstance(angle, dict) and integer_value(angle[0]) != 0:
                     need = max(need, 2 ** (int(angle[1]) + (1 if kind == "f" else 2)))
     return need
 
@@ -300,17 +301,42 @@ def ring_order(*gate_lists: Sequence[dict[str, Any]]) -> int:
 # --------------------------------------------------------------------------- requests
 
 
+class SourceInfo(dict):  # type: ignore[type-arg]
+    """The ``source`` member of a circuit, with the program text it describes kept beside it (``text``,
+    not a member of the dict): a version 1.1 certificate embeds that text when it is in the profile
+    ``qasm2-flat`` and lowers to the certified gate list (section 22)."""
+
+    text: str | None = None
+
+    def __reduce__(self) -> Any:  # the request crosses into a worker process with its text
+        return (_source_info_from, (dict(self), self.text))
+
+
+def _source_info_from(members: dict[str, Any], text: str | None) -> SourceInfo:
+    info = SourceInfo(members)
+    info.text = text
+    return info
+
+
 def source_info(data: Any, format: str, name: str | None = None) -> dict[str, Any]:
     """The ``source`` member of a circuit: format, SHA-256 and size of the source bytes.
 
     ``data`` is the bytes of the file the circuit was read from, or program
-    text (hashed as UTF-8). ``name`` (optional) is information only.
+    text (hashed as UTF-8). ``name`` (optional) is information only. For an
+    OpenQASM 2 source the result also carries the text itself (the attribute
+    ``text`` of a :class:`SourceInfo`), for the source text of a version 1.1
+    certificate.
     """
     if isinstance(data, str):
         data = data.encode("utf-8")
-    info: dict[str, Any] = {"format": str(format), "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+    info = SourceInfo({"format": str(format), "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
     if name:
         info["name"] = str(name)
+    if str(format) == "openqasm2" and len(data) <= 2**22:
+        try:
+            info.text = data.decode("ascii")
+        except UnicodeDecodeError:
+            pass
     return info
 
 
@@ -327,6 +353,19 @@ class Request:
 
     path: str | None = None
     sources: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Put the program text of each circuit into a certificate of the exact engine as well, when there is
+    #: one (default). That makes it a version 1.1 certificate (a 1.0 checker answers ``unsupported``). When
+    #: no circuit has a program in the profile ``qasm2-flat``, or the text would put the certificate beyond
+    #: the limits, the 1.0 certificate is emitted as before and ``context.sources`` (and
+    #: ``details.certificate.source_not_linked``) says why. ``False``: never add the text to a certificate
+    #: of the exact engine (a 1.0 file). Certificates with a 1.1 evidence type always carry the text when
+    #: there is one.
+    link_source: bool = True
+    #: Try the evidence types of version 1.1 when the exact engine has not produced a certificate.
+    version_1_1: bool = True
+    #: Set by a front end that chose ``engine="exact"`` only because a certificate was asked for: when
+    #: that engine cannot take the input, the check is repeated with the default engine.
+    engine_fallback: bool = False
 
     def __post_init__(self) -> None:
         if self.path is not None:
@@ -337,7 +376,8 @@ class Request:
             self._target = None
         if not isinstance(self.sources, dict):
             raise ValueError("Request.sources must be a dict {circuit name: source_info(...)}")
-        self.sources = {str(name): dict(info) for name, info in self.sources.items() if info}
+        self.sources = {str(name): _source_info_from(dict(info), getattr(info, "text", None))
+                        for name, info in self.sources.items() if info}
 
 
 def parse_request(value: Any) -> Request | None:
@@ -353,6 +393,23 @@ def parse_request(value: Any) -> Request | None:
             raise ValueError("certificate path is empty")
         return Request(path=os.fspath(value))
     raise ValueError(f"certificate must be True, False, a path or a qassert.certificate.Request, got {value!r}")
+
+
+def without_fallback(request: Request) -> Request:
+    """``request`` for the second run of a check (see :func:`retry_without_exact`)."""
+    return Request(path=request.path, sources=request.sources, link_source=request.link_source,
+                   version_1_1=request.version_1_1, engine_fallback=False)
+
+
+def retry_without_exact(request: Request | None, engine: Any, result: Any) -> bool:
+    """Did a front end choose the exact engine only for the certificate, and that engine cannot take the input?
+    Then the check runs again with the default engine, and a version 1.1 certificate is tried for its verdict."""
+    if request is None or not request.engine_fallback or not request.version_1_1 or engine != "exact":
+        return False
+    if result.verdict != "error" or not isinstance(result.details, dict):
+        return False
+    selection = (result.details.get("engine") or {}).get("selection") or {}
+    return any(entry.get("name") == "exact" for entry in selection.get("rejected", ()))
 
 
 class Collector:
@@ -462,7 +519,7 @@ def _circuit(n: int, gates: list[dict[str, Any]], source: dict[str, Any] | None)
 def _assemble(max_k: int, circuits: dict[str, Any], claim: dict[str, Any], evidence: dict[str, Any],
               context: dict[str, Any]) -> dict[str, Any]:
     certificate: dict[str, Any] = {
-        "qcert_version": QCERT_VERSION,
+        "qucert_version": QUCERT_VERSION,
         "generator": {"name": "qassert", "version": __version__},
         "angle_rule": {"name": ANGLE_RULE_NAME, "max_k": int(max_k)},
         "ring_order": ring_order(*[c["gates"] for c in circuits.values()]),
@@ -880,18 +937,23 @@ def _why_not(result: Any) -> str:
     )
 
 
-def finish(result: Any, collector: Collector | None) -> Any:
+def finish(result: Any, collector: Collector | None, fallback: Any = None) -> Any:
     """Attach the certificate a check produced to its final ``result`` (or the reason there is none).
 
     Sets ``result.certificate`` and ``result.details["certificate"]``; for an
     emitted certificate also ``details.exact.certificate`` and, when the
     request names a file, writes it.
+
+    ``fallback(verdict)`` builds a version 1.1 certificate for a pass or fail
+    that the exact engine did not certify (:mod:`qassert.core._cert11`); it
+    raises ``Declined`` with the reason when it finds none.
     """
     if collector is None:
         return result
     request = collector.request
     certificate: Any = None
     reason: str | None = None
+    version = QUCERT_VERSION
     if result.verdict not in ("pass", "fail") or result.confidence != "proven":
         reason = _why_not(result)
     else:
@@ -906,12 +968,60 @@ def finish(result: Any, collector: Collector | None) -> Any:
             reason = offered
         else:
             reason = "the proven result was not produced by an exact decision that certificates cover"
+    if certificate is not None and request.link_source:
+        from qassert.core import _cert11
+
+        try:
+            wide = None
+            if fallback is not None and request.version_1_1:
+                verdict = result.verdict
+                wide = lambda: fallback(verdict)  # noqa: E731 - the circuits as given, with a 1.1 evidence type
+            linked = _cert11.link_sources(certificate, request.sources, wide)
+        except Exception as exc:  # noqa: BLE001 - the certificate stands without the text
+            linked = _cert11.not_linked(certificate, {
+                name: f"no program text: internal error while adding it ({type(exc).__name__}: {exc})"
+                for name in certificate["circuits"]})
+        # never weaker: the linked certificate is the same claim, and states the verdict that was proven
+        if isinstance(linked, dict) and linked.get("claim", {}).get("verdict") == result.verdict:
+            certificate = linked
+    elif certificate is not None:
+        from qassert.core import _cert11
+
+        certificate = _cert11.not_linked(certificate, {
+            name: "no program text: not asked for (link_source=False, --no-certificate-source)"
+            for name in certificate["circuits"]})
+    elif certificate is None and fallback is not None and request.version_1_1 and result.verdict in ("pass", "fail"):
+        from qassert.core import _cert11
+
+        try:
+            certificate = fallback(result.verdict)
+        except _cert11.Declined as exc:
+            reason = f"{reason} No version 1.1 certificate either: {exc}"[:2000]
+        except Exception as exc:  # noqa: BLE001 - the verdict stands without a certificate
+            reason = f"{reason} Internal error while building a version 1.1 certificate ({type(exc).__name__}: {exc})"[:2000]
     info: dict[str, Any]
     if certificate is None:
         info = {"emitted": False, "reason": reason}
     else:
         result.certificate = certificate
+        version = certificate["qucert_version"]
         info = {"emitted": True, "sha256": certificate["sha256"], "scope": certificate["claim"]["scope"]}
+        with_text = sorted(
+            name for name, circuit in certificate["circuits"].items() if "text" in circuit.get("source", {}))
+        notes = (certificate.get("context") or {}).get("sources") or {}
+        without = {name: str(notes.get(name, "no program text")) for name in sorted(certificate["circuits"])
+                   if name not in with_text}
+        if version != QUCERT_VERSION:
+            info["version"] = version
+            info["evidence"] = certificate["evidence"]["type"]
+        info["source_text"] = with_text
+        if without:
+            info["source_not_linked"] = without
+        if version != QUCERT_VERSION and result.confidence != "proven":
+            info["note"] = (
+                f"the certificate proves the verdict '{result.verdict}' by itself; the engine that reported it "
+                f"has confidence '{result.confidence}'"
+            )
         summary = {"sha256": certificate["sha256"], "scope": certificate["claim"]["scope"]}
         if request.path is not None:
             try:

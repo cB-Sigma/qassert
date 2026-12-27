@@ -25,11 +25,34 @@ EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2, "error": 3}
 #: ``--certificate PATH`` was given, the verdict is pass or fail, and no certificate was written.
 EXIT_NO_CERTIFICATE = 4
 
-CERTIFICATE_HELP = ("write a proof certificate of the verdict to PATH (qcert format, docs/certificates.md), which "
-                    "an independent checker can verify without qassert. Only a verdict of confidence 'proven' has "
-                    "one: without --engine this option selects the engine 'exact'. If the check reaches pass or "
-                    "fail but no certificate can be written, nothing is written to PATH, the reason goes to "
-                    "stderr (and details.certificate) and the exit code is 4")
+CERTIFICATE_HELP = ("write a proof certificate of the verdict to PATH (qucert format, docs/certificates.md), which "
+                    "an independent checker can verify without qassert. Without --engine this option selects the "
+                    "engine 'exact'; its certificate carries the circuit's program text (version 1.1) unless "
+                    "--no-certificate-source is given (version 1.0). When that engine cannot take the circuits "
+                    "(angles that are not multiples of pi/2^k, too many qubits) the default engine runs and a "
+                    "version 1.1 certificate is built for its verdict where one exists (any angles up to 8 qubits, "
+                    "Clifford and CNOT+phase circuits of any width). If the check reaches pass or fail but no "
+                    "certificate can be written, nothing is written to PATH, the reason goes to stderr (and "
+                    "details.certificate) and the exit code is 4")
+CERTIFICATE_SOURCE_HELP = ("accepted for compatibility; this is the default. With --certificate, a certificate of the "
+                           "exact engine carries the circuit's program text (OpenQASM 2, profile qasm2-flat) when "
+                           "there is one, so that a checker derives the gate list from the program itself (a "
+                           "version 1.1 certificate). When there is none, the version 1.0 certificate is written "
+                           "and details.certificate.source_not_linked says why")
+NO_CERTIFICATE_SOURCE_HELP = ("with --certificate: do not put the program text into a certificate of the exact "
+                              "engine, which keeps it a version 1.0 file for 1.0 checkers. Certificates with a 1.1 "
+                              "evidence type always carry the text when there is one")
+
+
+def _certificate_options(parser) -> None:
+    """``--certificate PATH`` and the switch for the program text."""
+    parser.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--certificate-source", dest="certificate_source", action="store_true", default=True,
+                        help=CERTIFICATE_SOURCE_HELP)
+    source.add_argument("--no-certificate-source", dest="certificate_source", action="store_false",
+                        help=NO_CERTIFICATE_SOURCE_HELP)
+
 
 #: `function` simulates every basis input: with --timeout, circuits above this width run in a worker.
 FUNCTION_INLINE_QUBITS = 8
@@ -164,7 +187,9 @@ def _certificate_request(args, name: str, sources: dict[str, Any], kw: dict[str,
     if not supports_kwarg(name, "certificate"):
         raise_input(f"--certificate is not supported by this version of qassert's {name} check")
     try:
-        kw["certificate"] = Request(path=args.certificate, sources={k: v for k, v in sources.items() if v})
+        kw["certificate"] = Request(path=args.certificate, sources={k: v for k, v in sources.items() if v},
+                                    link_source=bool(getattr(args, "certificate_source", True)),
+                                    engine_fallback=args.engine is None)
     except (TypeError, ValueError) as exc:
         raise_input(f"--certificate: {exc}")
     if args.engine is None:
@@ -456,6 +481,11 @@ def render_text(result: CheckResult) -> str:
                          + (f"; {cert['write_error']}" if cert.get("write_error") else ""))
         else:
             lines.append(f"  certificate: none: {cert.get('reason')}")
+        missing = cert.get("source_not_linked") if cert.get("emitted") else None
+        if isinstance(missing, dict):
+            for name, why in missing.items():
+                why = str(why).removeprefix("no program text: ")
+                lines.append(f"  certificate: no program text for circuit '{name}': {why[:300]}")
     exact = det.get("exact") if isinstance(det, dict) else None
     if isinstance(exact, dict):
         how = {
@@ -535,7 +565,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="for a dynamic circuit, only require the state averaged over the measurement "
                         "outcomes to match (default: every outcome must match)")
     s.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
-    s.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
+    _certificate_options(s)
     s.add_argument("--bindings", default=None, metavar="JSON", help=BINDINGS_HELP)
     s.set_defaults(func=_cmd_state)
 
@@ -571,7 +601,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="instrument comparison: classical bits whose value is compared ('none': ignore the "
                         "classical bits). Default: all")
     e.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
-    e.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
+    _certificate_options(e)
     e.add_argument("--bindings", default=None, metavar="JSON",
                    help=BINDINGS_HELP + ". Without it, circuits with unbound parameters are compared for ALL "
                         "parameter values: pass only with a proof, fail with a concrete binding (QA209), else "
@@ -616,7 +646,7 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--no-apply-layout", action="store_true",
                    help="for a transpiled circuit, address its physical qubits instead of undoing its layout")
     f.add_argument("--engine", type=_engine_name, default=None, metavar="ENGINE", help=ENGINE_HELP)
-    f.add_argument("--certificate", default=None, metavar="PATH", help=CERTIFICATE_HELP)
+    _certificate_options(f)
     f.set_defaults(func=_cmd_function)
 
     c = sub.add_parser("cost", parents=[common, timed], help="gate counts and depth before/after transpiling")

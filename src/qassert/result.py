@@ -123,7 +123,7 @@ class CheckResult:
     metrics: dict[str, Any] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
     details: dict[str, Any] = field(default_factory=dict)
-    #: The proof certificate of the verdict (``qcert`` format, see docs/certificates.md), when one was
+    #: The proof certificate of the verdict (``qucert`` format, see docs/certificates.md), when one was
     #: asked for with ``certificate=`` and the result is ``proven``; else None.
     certificate: dict[str, Any] | None = None
 

@@ -1,0 +1,781 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:qucert:schema:1.1",
+  "title": "qucert proof certificate, versions 1.0 and 1.1",
+  "description": "Structure of a certificate as specified in docs/certificates.md, parts I and II. The schema checks shape only, and loosely where the rules depend on each other (which evidence fits which claim, what `requires` must list, which angles and widths an evidence type takes): hashes, canonical number forms, the angle rule, the ring order, the source text and the claim itself are checked by a qucert checker. Where this schema and docs/certificates.md differ, the document is right. schemas/qucert-v1.schema.json is the stricter schema of version 1.0 files.",
+  "type": "object",
+  "required": [
+    "qucert_version",
+    "angle_rule",
+    "ring_order",
+    "circuits",
+    "claim",
+    "evidence",
+    "sha256"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "qucert_version": {
+      "type": "string",
+      "pattern": "^1\\.(0|[1-9][0-9]*)$"
+    },
+    "generator": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "angle_rule": {
+      "type": "object",
+      "required": [
+        "name",
+        "max_k"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "const": "ulp8-grid20"
+        },
+        "max_k": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 24
+        }
+      }
+    },
+    "ring_order": {
+      "enum": [
+        8,
+        16,
+        32,
+        64,
+        128,
+        256,
+        512,
+        1024,
+        2048,
+        4096,
+        8192,
+        16384,
+        32768,
+        65536,
+        131072,
+        262144,
+        524288,
+        1048576,
+        2097152,
+        4194304,
+        8388608,
+        16777216,
+        33554432,
+        67108864
+      ]
+    },
+    "circuits": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 2,
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/circuit"
+      }
+    },
+    "claim": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/stateClaim"
+        },
+        {
+          "$ref": "#/$defs/equivalenceClaim"
+        }
+      ]
+    },
+    "evidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "recompute"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "power"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "phase"
+            },
+            "power": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "powers"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "row_phases"
+            },
+            "powers": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "x",
+            "y",
+            "s"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "witness"
+            },
+            "x": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "y": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "s": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "precision"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "interval"
+            },
+            "precision": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 384
+            },
+            "phase": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/integer"
+                },
+                {
+                  "$ref": "#/$defs/integer"
+                }
+              ],
+              "items": false,
+              "minItems": 2
+            },
+            "witness": {
+              "type": "object",
+              "required": [
+                "x",
+                "y",
+                "s"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "x": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "y": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "s": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "symbols",
+            "coefficients"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "symbolic"
+            },
+            "symbols": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "$ref": "#/$defs/rational"
+              }
+            },
+            "coefficients": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "integer",
+                  "minimum": -1048576,
+                  "maximum": 1048576
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "stabilizer-tableau"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "phase-polynomial"
+            },
+            "witness": {
+              "type": "object",
+              "required": [
+                "x",
+                "y"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "x": {
+                  "$ref": "#/$defs/integer"
+                },
+                "y": {
+                  "$ref": "#/$defs/integer"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "context": {
+      "type": "object"
+    },
+    "sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "requires": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "rational-angles",
+          "source-text",
+          "wide"
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "float64": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "integer": {
+      "description": "A JSON integer below 2^53 in magnitude, or a decimal string for larger values.",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "string",
+          "pattern": "^-?[1-9][0-9]{15,4999}$"
+        }
+      ]
+    },
+    "rational": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/integer"
+        },
+        {
+          "$ref": "#/$defs/integer"
+        }
+      ],
+      "items": false,
+      "minItems": 2
+    },
+    "qubit": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16383
+    },
+    "gate": {
+      "type": "object",
+      "required": [
+        "g",
+        "q"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "g": {
+          "enum": [
+            "x",
+            "y",
+            "z",
+            "h",
+            "s",
+            "sdg",
+            "t",
+            "tdg",
+            "sx",
+            "sxdg",
+            "swap",
+            "iswap",
+            "p",
+            "rz",
+            "rx",
+            "ry",
+            "rzz",
+            "r",
+            "u",
+            "gphase"
+          ]
+        },
+        "q": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/qubit"
+          },
+          "maxItems": 2,
+          "uniqueItems": true
+        },
+        "c": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/qubit"
+              },
+              {
+                "enum": [
+                  0,
+                  1
+                ]
+              }
+            ],
+            "items": false,
+            "minItems": 2
+          }
+        },
+        "a": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/angle"
+          }
+        }
+      }
+    },
+    "circuit": {
+      "type": "object",
+      "required": [
+        "num_qubits",
+        "gates",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "num_qubits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16384
+        },
+        "gates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gate"
+          }
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "source": {
+          "type": "object",
+          "required": [
+            "format",
+            "sha256",
+            "size"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "type": "string"
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "name": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "ringElement": {
+      "description": "Non-zero terms [j, c_j], j strictly increasing.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "integer",
+            "minimum": 0
+          },
+          {
+            "$ref": "#/$defs/integer"
+          }
+        ],
+        "items": false,
+        "minItems": 2
+      }
+    },
+    "ringArray": {
+      "type": "object",
+      "required": [
+        "exponent",
+        "elements"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "exponent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "elements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ringElement"
+          }
+        }
+      }
+    },
+    "target": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "amplitudes"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "vector"
+            },
+            "amplitudes": {
+              "$ref": "#/$defs/ringArray"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "circuit",
+            "logical_qubits"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "circuit"
+            },
+            "circuit": {
+              "$ref": "#/$defs/name"
+            },
+            "logical_qubits": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16384
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "entries"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "probabilities"
+            },
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "$ref": "#/$defs/integer"
+                  },
+                  {
+                    "$ref": "#/$defs/rational"
+                  }
+                ],
+                "items": false,
+                "minItems": 2
+              }
+            }
+          }
+        }
+      ]
+    },
+    "stateClaim": {
+      "type": "object",
+      "required": [
+        "type",
+        "verdict",
+        "scope",
+        "atol",
+        "circuit",
+        "logical_qubits",
+        "qubits",
+        "up_to_global_phase",
+        "target"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "state"
+        },
+        "verdict": {
+          "enum": [
+            "pass",
+            "fail"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "interpreted",
+            "float"
+          ]
+        },
+        "atol": {
+          "$ref": "#/$defs/rational"
+        },
+        "circuit": {
+          "$ref": "#/$defs/name"
+        },
+        "logical_qubits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16384
+        },
+        "qubits": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/qubit"
+          }
+        },
+        "up_to_global_phase": {
+          "type": "boolean"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        }
+      }
+    },
+    "equivalenceClaim": {
+      "type": "object",
+      "required": [
+        "type",
+        "verdict",
+        "scope",
+        "atol",
+        "a",
+        "b",
+        "compare",
+        "up_to_global_phase"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "equivalence"
+        },
+        "verdict": {
+          "enum": [
+            "pass",
+            "fail"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "interpreted",
+            "float"
+          ]
+        },
+        "atol": {
+          "$ref": "#/$defs/rational"
+        },
+        "a": {
+          "$ref": "#/$defs/name"
+        },
+        "b": {
+          "$ref": "#/$defs/name"
+        },
+        "compare": {
+          "enum": [
+            "unitary",
+            "measured"
+          ]
+        },
+        "up_to_global_phase": {
+          "type": "boolean"
+        }
+      }
+    },
+    "gridAngle": {
+      "description": "[m, k] or [m, k, f]: pi*m/2^k, optionally with the float64 it was read from.",
+      "type": "array",
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/integer"
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 24
+        },
+        {
+          "$ref": "#/$defs/float64"
+        }
+      ],
+      "items": false,
+      "minItems": 2
+    },
+    "radAngle": {
+      "description": "An exact angle in radians (section 16.3), optionally with the float64 it is. The denominator is a power of two of at most 2^1100, which this schema cannot express.",
+      "type": "object",
+      "required": [
+        "rad"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "rad": {
+          "$ref": "#/$defs/rational"
+        },
+        "f": {
+          "$ref": "#/$defs/float64"
+        }
+      }
+    },
+    "angle": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/gridAngle"
+        },
+        {
+          "$ref": "#/$defs/radAngle"
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "qucert_version": {
+            "const": "1.0"
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "requires"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "requires"
+        ]
+      }
+    }
+  ]
+}

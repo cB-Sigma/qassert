@@ -1,0 +1,75 @@
+{
+  "qucert_version": "1.1",
+  "generator": {
+    "name": "qassert",
+    "version": "0.2.0"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 66,
+      "gates": [
+        {"g": "x", "q": [65], "c": [[0, 1]]},
+        {"g": "x", "q": [0], "c": [[65, 1]]},
+        {"g": "x", "q": [65], "c": [[0, 1]]}
+      ],
+      "sha256": "cf62111eae45aa962bf786a361d71729a4fe285c76ad35415ad4ed68c02b7176",
+      "source": {
+        "format": "qasm2-flat",
+        "sha256": "bea7a1369f466fab5d317cc88aedbabf516afede9bf8eda46bae416a6443fe6e",
+        "size": 93,
+        "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[66];\ncx q[0],q[65];\ncx q[65],q[0];\ncx q[0],q[65];\n",
+        "name": "swap_cx.qasm"
+      }
+    },
+    "b": {
+      "num_qubits": 66,
+      "gates": [
+        {"g": "swap", "q": [0, 65]}
+      ],
+      "sha256": "0eb1ab6f729fad87a5e06285705f4cb4f65a14eff8830da85710d8ea2315c628",
+      "source": {
+        "format": "qasm2-flat",
+        "sha256": "8fadc1cc80a330c9ea933dd4f5a74a072f62432042c6de64eac2f89f2559790e",
+        "size": 65,
+        "text": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[66];\nswap q[0],q[65];\n",
+        "name": "swap.qasm"
+      }
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "phase-polynomial"
+  },
+  "context": {
+    "tool": "equiv",
+    "arguments": {
+      "up_to_global_phase": true,
+      "compare": "unitary"
+    },
+    "atol": {
+      "float64": "3e45798ee2308c3a",
+      "repr": "1e-08"
+    },
+    "sources": {
+      "a": "the program text is the source that was given to qassert, byte for byte",
+      "b": "the program text is the source that was given to qassert, byte for byte"
+    },
+    "proof": "found by qassert after the check; the verdict it proves does not depend on the engine that reported it"
+  },
+  "sha256": "dfcad3113472b29cc098c7d7de1c7f6b8bf295adacaf76e450af3f416a0c224e",
+  "requires": ["source-text", "wide"]
+}
