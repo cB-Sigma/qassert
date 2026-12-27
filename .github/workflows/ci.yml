@@ -46,9 +46,13 @@ jobs:
 
   engines:
     # The base matrix above runs without optional extras (so the no-extras path stays tested: the
-    # `aer` adapter is then unavailable and the adapter tests that need it are skipped). This job
-    # installs the extras and runs the engine tests with every adapter available.
-    name: engine adapters (extras, ${{ matrix.os }}, Python ${{ matrix.python-version }})
+    # `aer` adapter is then unavailable and the adapter tests that need it are skipped, and the
+    # certificates of the proof engines are re-decided by the test suite's own procedures). This job
+    # installs the extras and runs the engine tests with every adapter available, and it installs the
+    # independent certificate checker `qucert` (pinned in the `qucert` extra): with
+    # QASSERT_REQUIRE_QUCERT=1 the tests fail unless qucert itself checked the certificates they build
+    # (tests/test_proof_engines.py::test_zz_every_certificate_was_checked).
+    name: engine adapters and qucert (extras, ${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -56,6 +60,8 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         python-version: ["3.12"]
+    env:
+      QASSERT_REQUIRE_QUCERT: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -66,13 +72,17 @@ jobs:
       - name: Install with extras
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,aer]"
+          python -m pip install -e ".[dev,aer,qucert]"
       - name: Show versions
-        run: python -m pip list | grep -i -E "qiskit|qcec|numpy|mcp|pytest"
+        run: python -m pip list | grep -i -E "qiskit|qcec|qucert|numpy|mcp|pytest"
+      - name: The certificate checker is the pinned release
+        run: python -c "import importlib.metadata as m; v = m.version('qucert'); print('qucert', v); assert v == '0.1.0', v"
       - name: Engines available
         run: qassert engines --format text
       - name: Engine tests
         run: python -m pytest -q -ra tests/test_engine_adapters.py tests/test_engines.py
+      - name: Proof engines, every certificate checked by qucert
+        run: python -m pytest -q -ra -s tests/test_proof_engines.py
       - name: Whole suite with the extras installed
         run: python -m pytest -q -ra --ignore=benchmarks
 

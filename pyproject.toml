@@ -46,6 +46,11 @@ aer = ["qiskit-aer>=0.17"]
 cirq = ["cirq-core>=1.4"]
 pennylane = ["pennylane>=0.40"]
 dev = ["pytest>=8", "mcp>=2.0", "build>=1.2", "twine>=5", "jsonschema>=4.18"]
+# The independent checker of proof certificates (a separate package, standard library only). The tests
+# check every certificate they build with it when it is installed, and re-decide the file with the
+# procedures of the test suite when it is not; CI runs both ways (the job "engine adapters" installs it
+# and fails if it checked nothing). Pinned: a checker release is tested against before it is taken.
+qucert = ["qucert==0.1.0"]
 
 [project.urls]
 Homepage = "https://github.com/cB-Sigma/qassert"
