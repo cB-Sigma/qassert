@@ -825,3 +825,123 @@ def test_cli_writes_a_1_1_certificate_with_the_users_program(tmp_path, capsys):
     linked = json.loads(out.read_text())
     assert linked["qucert_version"] == "1.1" and linked["evidence"]["type"] == "phase"
     assert linked["circuits"]["a"]["source"]["text"] == t.read_text()
+
+
+# --------------------------------------------------------------------------- gates by class, the profile on tokens
+
+
+def test_gates_are_recognised_by_class_not_by_name():
+    from qiskit import qasm2
+    from qiskit.circuit.library import UnitaryGate
+
+    # a gate that is only *called* s: its definition is sdg
+    body = QuantumCircuit(1, name="s")
+    body.sdg(0)
+    circuit = QuantumCircuit(1)
+    circuit.h(0)
+    circuit.append(body.to_gate(), [0])
+    circuit.rz(0.3, 0)
+    n, gates = _cert11.lower(circuit, "circuit")
+    assert [gate["g"] for gate in gates] == ["h", "sdg", "rz"]
+    assert np.allclose(Operator(_cert11.to_qiskit(n, gates)).data, Operator(circuit).data)
+    # a program that defines its own h (really an x)
+    loaded = qasm2.loads("OPENQASM 2.0;\ngate h a { U(pi,0,pi) a; }\nqreg q[1];\nh q[0];\nU(0,0,0.3) q[0];\n")
+    n, gates = _cert11.lower(loaded, "circuit")
+    assert gates[0]["g"] == "u"
+    assert np.allclose(Operator(_cert11.to_qiskit(n, gates)).data, Operator(loaded).data)
+    # the certificate is about the circuit that was given
+    reference = QuantumCircuit(1)
+    reference.h(0)
+    reference.s(0)
+    reference.rz(0.3, 0)
+    result = qassert.assert_state(circuit, reference, certificate=True, engine="statevector")
+    assert result.verdict == "fail"
+    assert decide(result.certificate) is True and result.certificate["claim"]["verdict"] == "fail"
+    assert [gate["g"] for gate in result.certificate["circuits"]["circuit"]["gates"]] == ["h", "sdg", "rz"]
+    # a gate given by a float matrix has no exact gate list
+    matrix = QuantumCircuit(1)
+    matrix.append(UnitaryGate(Operator(reference).data), [0])
+    with pytest.raises(_cert11.Declined, match="floating-point matrix"):
+        _cert11.lower(matrix, "circuit")
+    # a controlled gate that carries idle qubits is not "x with controls on everything else"
+    wide = QuantumCircuit(3)
+    wide.append(body.to_gate().control(2), [0, 1, 2])
+    n, gates = _cert11.lower(wide, "circuit")
+    assert np.allclose(Operator(_cert11.to_qiskit(n, gates)).data, Operator(wide).data)
+
+
+HEADER = 'OPENQASM 2.0;\ninclude "qelib1.inc";\n'
+
+
+@pytest.mark.parametrize("text", [
+    HEADER + "qreg q[1];\nrz(" + "(" * 5000 + "1" + ")" * 5000 + ") q[0];\n",   # nesting: a limit, not a crash
+    HEADER + "qreg q[1];\nrz(" + "(" * 33 + "1" + ")" * 33 + ") q[0];\n",
+    HEADER + "qreg q[1];\nrz(1/1e999) q[0];\n",                # an infinite intermediate value
+    HEADER + "qreg q[1];\nrz(1e999-1e999) q[0];\n",
+    HEADER + "qreg q[1];\nrz(1e200*1e200/1e300) q[0];\n",
+    HEADER + "qreg q[1];\nrz(" + "1" * 65 + ") q[0];\n",       # a number of more than 64 characters
+    HEADER + "qreg q[1];\x0bh q[0];\n",                        # a character outside the profile
+    HEADER + "qreg q[1];\nh q[0];\x00\n",
+    HEADER + "qreg q[1];\nh q[0]; // caf\u00e9\n",
+    HEADER + "qreg q[2];\nh q[01];\n",                         # integers have one spelling
+    HEADER + "qreg q[1e0];\nh q[0];\n",
+    HEADER + "qreg q[1];\nh q[" + "0" * 5000 + "];\n",
+    HEADER + "qreg q[1];\nid q[0];\nqreg r[1];\n",             # a qreg after a gate statement
+    HEADER + "qreg q[1];\nbarrier q;\nqreg r[1];\n",
+    HEADER + "qreg q[1];\nh() q[0];\n",
+    HEADER + "qreg q[1];\nh q[0] q[0];\n",
+    HEADER + "qreg q[1];\nh q[0],;\n",
+    HEADER + "qreg q[1];\ncreg c[999999999];\nmeasure q -> c;\n",
+    HEADER + "qreg q[1];\ncreg c[1];\nmeasure q[0] - > c[0];\n",
+    HEADER + "qreg q[1];\nrz(2pi) q[0];\n",
+    HEADER + "qreg Q[1];\nh Q[0];\n",
+    'OPENQASM 2.00;\nqreg q[1];\n',
+    'OPENQASM 2.0;\ninclude "other.inc";\nqreg q[1];\n',
+    HEADER + "qreg q[1];\nh q[0];;\n",
+])
+def test_out_of_profile_texts_are_refused_without_crashing(text):
+    with pytest.raises(_certsource.OutOfProfile):
+        _certsource.lower(text, 10)
+
+
+def test_the_profile_is_defined_on_tokens():
+    # white space is optional between tokens and a comment ends at the line feed only
+    dense = 'OPENQASM 2.0;include"qelib1.inc";qreg q[2];creg c[2];cx q[0],q[1];rz(-pi/2)q[0];measure q->c;'
+    spaced = ('OPENQASM  2.0 ;\r\n include "qelib1.inc" ;\n qreg q [ 2 ] ; creg c [ 2 ] ;\n cx q [ 0 ] , q [ 1 ] ;\n'
+              '\trz ( - pi / 2 ) q [ 0 ] ; // h q[1];\r h q[1];\n measure q -> c ;\n')
+    expected = (2, [{"g": "x", "q": [1], "c": [[0, 1]]},
+                    {"g": "rz", "q": [0], "a": [[-1, 1, struct.pack(">d", -math.pi / 2).hex()]]}])
+    assert _certsource.lower(dense, 10) == expected
+    assert _certsource.lower(spaced, 10) == expected
+    # signs belong to the atom and are applied without recursion
+    assert _certsource._evaluate("-" * 100001 + "1") == -1.0
+    assert _certsource._evaluate("--pi/2") == math.pi / 2
+    # a text of a few bytes cannot make the lowering run away
+    bomb = HEADER + "qreg a[8192];\nqreg b[8192];\n" + "cx a,b;\n" * 100
+    with pytest.raises(_certsource.OutOfProfile, match="more than 1000 gates"):
+        _certsource.lower(bomb, 10, max_gates=1000)
+    assert len(_certsource.lower(HEADER + "qreg a[8192];\nqreg b[8192];\ncx a,b;\n", 10)[1]) == 8192
+
+
+def test_angles_in_radians_are_dyadic_and_long_targets_are_charged():
+    # 16.3: the denominator of an angle in radians is a power of two of at most 2^1100
+    rng = random.Random(5)
+    for x in [5e-324, 2.2250738585072014e-308, 0.3, 1e-9, 1234.5678, -4294967295.999] + [
+            rng.uniform(-10, 10) * 10.0 ** rng.randint(-300, 5) for _ in range(200)]:
+        for value in (x, x / 2):
+            angle = _certsource.read_angle(value, 10)
+            if isinstance(angle, dict):
+                den = cert_module.integer_value(angle["rad"][1])
+                assert den & (den - 1) == 0 and den <= 2**1100
+    # section 23: the common denominator of a probabilities target is part of the work (Pq)
+    bell = QuantumCircuit(2)
+    bell.h(0)
+    bell.cx(0, 1)
+    result = qassert.assert_state(bell, {"00": 0.5, "11": 0.5}, certificate=True, engine="statevector")
+    certificate = copy.deepcopy(result.certificate)
+    assert certificate["evidence"]["type"] == "stabilizer-tableau"
+    small = _cert11.estimated_work(certificate)
+    big = 3**2000
+    certificate["claim"]["target"]["entries"] = [[0, [str((big - 1) // 2), str(big)]], [3, [str((big + 1) // 2), str(big)]]]
+    words = big.bit_length() // 64 + 1
+    assert _cert11.estimated_work(certificate) >= small + 4 * words

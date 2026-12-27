@@ -98,184 +98,234 @@ _EXPORT = {
     ("ry", 1): "cry", ("u", 0): "u3", ("u", 1): "cu3",
 }
 
+# --------------------------------------------------------------------------- tokens (section 22.1)
+
+MAX_QUBITS = 16384
+MAX_GATES = 2**20
+MAX_NUMBER_LENGTH = 64
+MAX_PARENTHESES = 32
+_INTEGER = re.compile(r"(?:0|[1-9][0-9]{0,8})$")
+_TOKEN = re.compile(
+    r"(?P<space>[ \t\r\n]+)"
+    r"|(?P<word>[A-Za-z][A-Za-z0-9_]*)"
+    r"|(?P<number>(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)"
+    r'|(?P<string>"qelib1\.inc")'
+    r"|(?P<punct>->|[\[\](),;+\-*/])"
+)
+Token = tuple[str, str]
+_END: Token = ("end", "")
+
+
+def _tokens(text: str) -> list[list[Token]]:
+    """The statements of a program, each a list of tokens ``(kind, text)`` without its ``;``."""
+    for ch in text:
+        if not (" " <= ch <= "~" or ch in "\t\n\r"):
+            raise OutOfProfile("the program has a character other than printable ASCII, tab, LF and CR")
+    body = "\n".join(line.split("//", 1)[0] for line in text.split("\n"))
+    statements: list[list[Token]] = []
+    current: list[Token] = []
+    position = 0
+    while position < len(body):
+        match = _TOKEN.match(body, position)
+        if match is None:
+            raise OutOfProfile(f"cannot read the program at {body[position:position + 20]!r}")
+        position = match.end()
+        kind = match.lastgroup or ""
+        value = match.group()
+        if kind == "space":
+            continue
+        if kind == "number" and len(value) > MAX_NUMBER_LENGTH:
+            raise OutOfProfile(f"a number has more than {MAX_NUMBER_LENGTH} characters")
+        if value == ";":
+            statements.append(current)
+            current = []
+        else:
+            current.append((kind, value))
+    if current:
+        raise OutOfProfile("the program does not end with ';'")
+    return statements
+
+
 # --------------------------------------------------------------------------- expressions (section 22.2)
 
-_TOKEN = re.compile(r"\s*(?:(?P<number>(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)|(?P<pi>pi\b)|(?P<op>[-+*/()]))")
+
+def _finite(x: float, what: str) -> float:
+    if not math.isfinite(x):
+        raise OutOfProfile(f"{what} has no finite value")
+    return x
 
 
-def _evaluate(text: str) -> float:
-    tokens: list[tuple[str, str]] = []
-    position = 0
-    text = text.strip()
-    while position < len(text):
-        match = _TOKEN.match(text, position)
-        if match is None:
-            raise OutOfProfile(f"cannot read the expression {text!r}")
-        kind = match.lastgroup or ""
-        tokens.append((kind, match.group(kind)))
-        position = match.end()
-    index = 0
+def _expression(tokens: list[Token], index: int) -> tuple[float, int]:
+    """The value of the expression that starts at ``tokens[index]`` and the index after it."""
 
     def peek() -> str:
-        return tokens[index][1] if index < len(tokens) and tokens[index][0] == "op" else ""
+        return tokens[index][1] if index < len(tokens) and tokens[index][0] == "punct" else ""
 
-    def atom() -> float:
+    def atom(depth: int) -> float:
         nonlocal index
-        if index >= len(tokens):
-            raise OutOfProfile(f"the expression {text!r} is incomplete")
-        kind, value = tokens[index]
+        negative = False
+        while peek() in ("-", "+"):
+            negative ^= peek() == "-"
+            index += 1
+        kind, value = tokens[index] if index < len(tokens) else _END
         index += 1
         if kind == "number":
-            return float(value)
-        if kind == "pi":
-            return math.pi
-        if value == "(":
-            inner = total()
+            result = _finite(float(value), f"the number {value}")
+        elif (kind, value) == ("word", "pi"):
+            result = math.pi
+        elif value == "(" and kind == "punct":
+            if depth >= MAX_PARENTHESES:
+                raise OutOfProfile(f"parentheses are nested more than {MAX_PARENTHESES} deep")
+            result = total(depth + 1)
             if peek() != ")":
-                raise OutOfProfile(f"unbalanced parentheses in {text!r}")
+                raise OutOfProfile("unbalanced parentheses in a parameter")
             index += 1
-            return inner
-        if value == "-":
-            return -atom()
-        if value == "+":
-            return atom()
-        raise OutOfProfile(f"cannot read the expression {text!r}")
+        else:
+            raise OutOfProfile(f"cannot read a parameter at {value!r}")
+        return -result if negative else result
 
-    def product() -> float:
+    def product(depth: int) -> float:
         nonlocal index
-        left = atom()
+        left = atom(depth)
         while peek() in ("*", "/"):
             op = peek()
             index += 1
-            right = atom()
+            right = atom(depth)
             if op == "/" and right == 0:
-                raise OutOfProfile(f"division by zero in {text!r}")
-            left = left * right if op == "*" else left / right
+                raise OutOfProfile("division by zero in a parameter")
+            left = _finite(left * right if op == "*" else left / right, "a parameter")
         return left
 
-    def total() -> float:
+    def total(depth: int) -> float:
         nonlocal index
-        left = product()
+        left = product(depth)
         while peek() in ("+", "-"):
             op = peek()
             index += 1
-            right = product()
-            left = left + right if op == "+" else left - right
+            right = product(depth)
+            left = _finite(left + right if op == "+" else left - right, "a parameter")
         return left
 
-    result = total()
-    if index != len(tokens):
+    return total(0), index
+
+
+def _evaluate(text: str) -> float:
+    """The value of one parameter expression given as text."""
+    statements = _tokens(text + ";")
+    if len(statements) != 1:
         raise OutOfProfile(f"cannot read the expression {text!r}")
-    if not math.isfinite(result):
-        raise OutOfProfile(f"the expression {text!r} has no finite value")
-    return result
-
-
-def _split(text: str) -> list[str]:
-    """``text`` split at the commas outside parentheses."""
-    parts, depth, start = [], 0, 0
-    for i, ch in enumerate(text):
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-        elif ch == "," and depth == 0:
-            parts.append(text[start:i])
-            start = i + 1
-    parts.append(text[start:])
-    return parts
+    value, index = _expression(statements[0], 0)
+    if index != len(statements[0]):
+        raise OutOfProfile(f"cannot read the expression {text!r}")
+    return value
 
 
 # --------------------------------------------------------------------------- lowering (section 22)
 
-_NAME = r"[a-z][A-Za-z0-9_]*"
-_DECL = re.compile(rf"(qreg|creg)\s+({_NAME})\s*\[\s*([0-9]+)\s*\]$")
-_ARG = re.compile(rf"({_NAME})(?:\s*\[\s*([0-9]+)\s*\])?$")
-_GATE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)\s*(?:\((.*)\))?\s*(.*)$", re.S)
+_NAME = re.compile(r"[a-z][A-Za-z0-9_]*$")
 
 
-def lower(text: str, max_k: int) -> tuple[int, list[dict[str, Any]]]:
-    """The circuit a program in the profile denotes: ``(num_qubits, gates)``. Raises :class:`OutOfProfile`."""
-    if not text.isascii():
-        raise OutOfProfile("the program is not ASCII")
-    body = "\n".join(line.split("//", 1)[0] for line in text.split("\n"))
-    statements = [part.strip() for part in body.split(";")]
-    if statements and statements[-1] == "":
-        statements.pop()
-    else:
-        raise OutOfProfile("the program does not end with ';'")
-    if not statements or re.fullmatch(r"OPENQASM\s+2\.0", statements[0]) is None:
+def lower(text: str, max_k: int, max_gates: int = MAX_GATES) -> tuple[int, list[dict[str, Any]]]:
+    """The circuit a program in the profile denotes: ``(num_qubits, gates)``. Raises :class:`OutOfProfile`
+    (also for a program that lowers to more than ``max_gates`` gates)."""
+    statements = _tokens(text)
+    if not statements or statements[0] != [("word", "OPENQASM"), ("number", "2.0")]:
         raise OutOfProfile("the program does not start with 'OPENQASM 2.0;'")
     statements = statements[1:]
-    if statements and re.fullmatch(r'include\s+"qelib1\.inc"', statements[0]):
+    if statements and statements[0] == [("word", "include"), ("string", '"qelib1.inc"')]:
         statements = statements[1:]
     registers: dict[str, tuple[str, int, int]] = {}
     n = 0
     gates: list[dict[str, Any]] = []
     measured: set[int] = set()
+    declarations_open = True
 
-    def operands(text: str, kind: str) -> list[list[int]]:
+    def integer(token: Token) -> int:
+        if token[0] != "number" or _INTEGER.match(token[1]) is None:
+            raise OutOfProfile(f"{token[1]!r} is not an integer of the profile")
+        return int(token[1])
+
+    def operands(tokens: list[Token], index: int, kind: str) -> tuple[list[tuple[int, int, bool]], int]:
+        """Operands from ``tokens[index]`` on: ``(first bit, size, whole register)`` each, and the index after."""
         out = []
-        for part in _split(text):
-            match = _ARG.match(part.strip())
-            if match is None or match.group(1) not in registers or registers[match.group(1)][0] != kind:
-                raise OutOfProfile(f"cannot read the operand {part.strip()!r}")
-            _, offset, size = registers[match.group(1)]
-            if match.group(2) is None:
-                out.append([offset + i for i in range(size)])
+        while True:
+            token = tokens[index] if index < len(tokens) else _END
+            if token[0] != "word" or token[1] not in registers or registers[token[1]][0] != kind:
+                raise OutOfProfile(f"cannot read the operand {token[1]!r}")
+            _, offset, size = registers[token[1]]
+            index += 1
+            if index < len(tokens) and tokens[index] == ("punct", "["):
+                if index + 2 >= len(tokens) or tokens[index + 2] != ("punct", "]"):
+                    raise OutOfProfile(f"cannot read the operand {token[1]!r}")
+                bit = integer(tokens[index + 1])
+                if bit >= size:
+                    raise OutOfProfile(f"the operand {token[1]}[{bit}] is out of range")
+                out.append((offset + bit, 1, False))
+                index += 3
             else:
-                if int(match.group(2)) >= size:
-                    raise OutOfProfile(f"the operand {part.strip()!r} is out of range")
-                out.append([offset + int(match.group(2))])
-        return out
-
-    def broadcast(args: list[list[int]], whole: list[bool]) -> list[list[int]]:
-        sizes = {len(a) for a, w in zip(args, whole) if w}
-        if len(sizes) > 1:
-            raise OutOfProfile("registers of different sizes in one statement")
-        count = sizes.pop() if sizes else 1
-        return [[a[i] if w else a[0] for a, w in zip(args, whole)] for i in range(count)]
-
-    def is_whole(text: str) -> list[bool]:
-        return ["[" not in part for part in _split(text)]
+                out.append((offset, size, True))
+            if index < len(tokens) and tokens[index] == ("punct", ","):
+                index += 1
+                continue
+            return out, index
 
     for statement in statements:
-        if statement == "":
+        if not statement:
             raise OutOfProfile("an empty statement")
-        declaration = _DECL.match(statement)
-        if declaration:
-            kind, name, size = declaration.group(1), declaration.group(2), int(declaration.group(3))
+        head = statement[0]
+        if head[0] != "word":
+            raise OutOfProfile(f"a statement starts with {head[1]!r}")
+        if head[1] in ("qreg", "creg"):
+            if (len(statement) != 5 or statement[1][0] != "word" or _NAME.match(statement[1][1]) is None
+                    or statement[2] != ("punct", "[") or statement[4] != ("punct", "]")):
+                raise OutOfProfile(f"cannot read a {head[1]} declaration")
+            name, size = statement[1][1], integer(statement[3])
             if name in registers or size < 1:
                 raise OutOfProfile(f"cannot declare the register {name!r}")
-            if kind == "qreg":
-                if gates or measured:
-                    raise OutOfProfile("a qreg is declared after the first gate")
-                registers[name] = (kind, n, size)
+            if head[1] == "qreg":
+                if not declarations_open:
+                    raise OutOfProfile("a qreg is declared after a gate, a barrier or a measurement")
+                if n + size > MAX_QUBITS:
+                    raise OutOfProfile(f"more than {MAX_QUBITS} qubits")
+                registers[name] = ("qreg", n, size)
                 n += size
-                if n > 16384:
-                    raise OutOfProfile("more than 16384 qubits")
             else:
-                registers[name] = (kind, 0, size)
+                registers[name] = ("creg", 0, size)
             continue
-        if statement.startswith("barrier") and re.match(r"barrier\b", statement):
-            operands(statement[7:], "qreg")
+        declarations_open = False
+        if head[1] == "barrier":
+            _, index = operands(statement, 1, "qreg")
+            if index != len(statement):
+                raise OutOfProfile("cannot read a barrier statement")
             continue
-        if re.match(r"measure\b", statement):
-            left, arrow, right = statement[7:].partition("->")
-            if not arrow:
+        if head[1] == "measure":
+            left, index = operands(statement, 1, "qreg")
+            if len(left) != 1 or index >= len(statement) or statement[index] != ("punct", "->"):
                 raise OutOfProfile("cannot read a measure statement")
-            qubits, bits = operands(left, "qreg"), operands(right, "creg")
-            if len(qubits) != 1 or len(bits) != 1 or len(qubits[0]) != len(bits[0]):
+            right, index = operands(statement, index + 1, "creg")
+            if len(right) != 1 or index != len(statement) or left[0][1:] != right[0][1:]:
                 raise OutOfProfile("cannot read a measure statement")
-            measured.update(qubits[0])
+            measured.update(range(left[0][0], left[0][0] + left[0][1]))
             continue
-        match = _GATE.match(statement)
-        name = match.group(1) if match else ""
-        if match is None or (name not in TABLE and name != "id" and name != "cu"):
-            raise OutOfProfile(f"the statement {statement.split()[0] if statement.split() else ''!r} is not in the profile")
-        parameters = [] if match.group(2) is None else [_evaluate(part) for part in _split(match.group(2))]
-        args = operands(match.group(3), "qreg")
-        calls = broadcast(args, is_whole(match.group(3)))
+        name = head[1]
+        if name not in TABLE and name != "id" and name != "cu":
+            raise OutOfProfile(f"the statement {name!r} is not in the profile")
+        parameters: list[float] = []
+        index = 1
+        if index < len(statement) and statement[index] == ("punct", "("):
+            index += 1
+            while True:
+                value, index = _expression(statement, index)
+                parameters.append(value)
+                token = statement[index] if index < len(statement) else _END
+                index += 1
+                if token == ("punct", ")"):
+                    break
+                if token != ("punct", ","):
+                    raise OutOfProfile(f"cannot read the parameters of '{name}'")
+        args, index = operands(statement, index, "qreg")
+        if index != len(statement):
+            raise OutOfProfile(f"cannot read the operands of '{name}'")
         if name == "id":
             entry: tuple[str, int, int, tuple[Any, ...]] = ("id", 0, 1, ())
             expected = 0
@@ -288,7 +338,13 @@ def lower(text: str, max_k: int) -> tuple[int, list[dict[str, Any]]]:
         vocabulary, controls, targets, spec = entry
         if len(parameters) != expected or len(args) != controls + targets:
             raise OutOfProfile(f"wrong number of parameters or operands for '{name}'")
-        for qubits in calls:
+        sizes = {size for _, size, whole in args if whole}
+        if len(sizes) > 1:
+            raise OutOfProfile("registers of different sizes in one statement")
+        angles = [[1, 1] if i == _HALF_PI else read_angle(parameters[i], max_k) for i in spec]
+        phase = read_angle(parameters[3], max_k, True) if name == "cu" else None
+        for i in range(sizes.pop() if sizes else 1):
+            qubits = [first + i if whole else first for first, _, whole in args]
             if len(set(qubits)) != len(qubits):
                 raise OutOfProfile(f"'{name}' is applied to the same qubit twice")
             if measured.intersection(qubits):
@@ -299,10 +355,13 @@ def lower(text: str, max_k: int) -> tuple[int, list[dict[str, Any]]]:
             if controls:
                 gate["c"] = sorted([q, 1] for q in qubits[:controls])
             if spec:
-                gate["a"] = [[1, 1] if i == _HALF_PI else read_angle(parameters[i], max_k) for i in spec]
+                gate["a"] = [list(angle) if isinstance(angle, list) else dict(angle) for angle in angles]
             gates.append(gate)
-            if name == "cu":
-                gates.append({"g": "gphase", "q": [], "c": gate["c"], "a": [read_angle(parameters[3], max_k, True)]})
+            if phase is not None:
+                gates.append({"g": "gphase", "q": [], "c": gate["c"],
+                              "a": [list(phase) if isinstance(phase, list) else dict(phase)]})
+            if len(gates) > max_gates:
+                raise OutOfProfile(f"the program has more than {max_gates} gates")
     if n == 0:
         raise OutOfProfile("the program declares no qubits")
     return n, gates

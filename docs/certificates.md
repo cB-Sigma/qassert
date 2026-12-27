@@ -1078,11 +1078,16 @@ Besides `[m, k]` and `[m, k, f]` (section 4), an angle may be
 
 | member | meaning |
 |---|---|
-| `rad` | A Rational `r` of section 3 with `|r| < 2^32`: the exact angle is `r` radians (not a multiple of pi). |
+| `rad` | A Rational `r` of section 3 with `|r| < 2^32` whose denominator is a power of two, at most `2^1100` (`malformed` otherwise): the exact angle is `r` radians (not a multiple of pi). |
 | `f` | Optional: the Float64 the angle was read from. Its value MUST equal `r` exactly (`malformed` otherwise). |
 
-No other member is allowed. A double is a rational number, so every angle a
-program can hold has this form, exactly. Its shift (section 5) is 0: the
+No other member is allowed. A double is a rational number with a power of
+two of at most `2^1074` as denominator, so every angle a program can hold has
+this form, exactly, and so has half of it. (Other denominators are excluded
+because they buy nothing and would make the exact sums of section 21 as
+large as the file: with them the common denominator of a sum of angles grows
+with every gate, and a few megabytes of angles would cost hours under a work
+`W` of a few thousand.) Its shift (section 5) is 0: the
 float circuit `F` of section 9 has the same angle as `E`. Sections 5 and 9
 apply unchanged to the angles of the form `[m, k, f]` in the same file;
 `delta` is the sum of *their* shifts. The ring order (section 6) is derived
@@ -1194,9 +1199,12 @@ rational arithmetic (`PI_LO`, `PI_HI` of section 5):
 6. `(C, S)` is `(C0, S0)`, `(-S0, C0)`, `(-C0, -S0)`, `(S0, -C0)` for
    `j mod 4 = 0, 1, 2, 3`.
 
-*Why it is within 1.* `|rho - x| <= |f| 10^-150 + 2^-q`, and
-`|f| < 2^32` because `|r| < 2^32` and `|d|` is bounded by the format, so this
-is below `2^(1-q)`; cosine and sine are 1-Lipschitz. The Taylor remainder is
+*Why it is within 1.* `j` is the integer nearest to `2a/pi` up to the
+relative error `10^-150` of `PI_LO`, so `|rho| <= pi/4 + 2^-400 < 1` and
+`|f| <= |r|/pi + 1/2`. `|rho - x| <= |f| 10^-150 + 2^-q`; this is below
+`2^(1-q)` whenever `|r| < 2^64`, which covers the angles of 16.3
+(`|r| < 2^32`) and the sums of angles that section 21.4 forms; cosine and
+sine are 1-Lipschitz. The Taylor remainder is
 at most `|x|^(2T) / (2T)! <= 2^-(q+2)`. Rounding adds at most `1/2` unit of
 `2^-p`. Together: at most `(1/2 + 2^-30) 2^-p`.
 
@@ -1713,7 +1721,11 @@ for `2d mod 4 = 0, 1, 2, 3`; otherwise `cos(r + pi d)` is irrational, and the
 checker compares `(C -+ 1)/2^p` from `TRIG(r, d, p)` (18.2) with the bound
 for `p = 64, 128, 256, 384` until one decides; if none does:
 `unsupported` (`undecided`). A checker MUST decide whenever
-`|cos(r + pi d) - bound| > 2^-380`.
+`|cos(r + pi d) - bound| > 2^-380`. The angles compared here are sums over
+the gates of both circuits, so their rational part can exceed the `2^32` of
+16.3; within the limits of section 23 it stays below `2^60` (a gate adds
+less than `3 * 2^32` in absolute value to `Phi(x)`), and `TRIG` holds as
+stated for `|r| < 2^64`.
 
 | claim | evidence | test |
 |---|---|---|
@@ -1774,49 +1786,87 @@ What remains outside is stated in 22.4.
 
 ### 22.1 Programs
 
-The profile is a subset of OpenQASM 2.0. The text is ASCII. A comment runs
-from `//` to the end of the line and is removed. What remains is split at
-every `;`; each piece, with surrounding white space removed, is a
-*statement*, and nothing but white space may follow the last `;`. In order:
+The profile is a subset of OpenQASM 2.0, defined on characters and tokens so
+that every checker reads a text the same way. Anything this section does not
+allow is outside the profile.
 
-1. `OPENQASM 2.0` (required, first);
+**Characters.** The text consists of the characters U+0020 to U+007E, tab
+(U+0009), line feed (U+000A) and carriage return (U+000D); any other
+character is outside the profile. *White space* is space, tab, line feed and
+carriage return. A comment runs from `//` up to, not including, the next line
+feed (or to the end of the text) and is removed first.
+
+**Tokens.** What remains is a sequence of tokens, taken greedily from left to
+right (each token is the longest one that matches at its position); white
+space may stand between any two tokens, is required nowhere except where two
+tokens would otherwise read as one, and is not allowed inside a token:
+
+| token | form |
+|---|---|
+| word | `[A-Za-z][A-Za-z0-9_]*` |
+| number | `NUMBER` of 22.2, at most 64 characters |
+| string | `"qelib1.inc"`, exactly these characters |
+| punctuation | `[` `]` `(` `)` `,` `;` `->` `+` `-` `*` `/` |
+
+An *integer* is a number token of the form `0` or `[1-9][0-9]{0,8}` (no sign,
+no leading zero, at most 9 digits). A *statement* is the (non-empty) run of
+tokens before a `;`; the last token of the text is a `;`. In order:
+
+1. `OPENQASM 2.0` (required, first: the word `OPENQASM` and the number token
+   `2.0`);
 2. optionally `include "qelib1.inc"` (second; the file is not read: the
-   gates are those of 22.3);
+   gates are those of 22.3, with or without this statement);
 3. any number of the following, in any order except as noted.
 
 | statement | meaning |
 |---|---|
-| `qreg NAME[SIZE]` | declares `SIZE >= 1` qubits; they are numbered consecutively in the order of the declarations, starting at 0. All `qreg` come before the first gate or measurement. At most 16384 qubits, at least 1. |
-| `creg NAME[SIZE]` | declares classical bits (`SIZE >= 1`); otherwise ignored. |
+| `qreg NAME [ SIZE ]` | declares `SIZE >= 1` qubits; they are numbered consecutively in the order of the declarations, starting at 0. Every `qreg` comes before the first `barrier`, `measure` or gate statement (`id` included). At most 16384 qubits in all, at least 1. |
+| `creg NAME [ SIZE ]` | declares classical bits (`SIZE >= 1`); otherwise ignored. |
 | `barrier ARGS` | ignored (its operands must be qubit operands). |
-| `measure QARG -> CARG` | both sides a single bit or whole registers of equal size. The qubits become *measured*; nothing else happens. |
-| `GATE ARGS` or `GATE(EXPRS) ARGS` | a gate of 22.3 |
+| `measure QARG -> CARG` | one qubit operand and one classical operand: both a single bit, or both whole registers of equal size. The qubits become *measured*; nothing else happens. |
+| `GATE ARGS` or `GATE ( EXPRS ) ARGS` | a gate of 22.3; `EXPRS` is one or more expressions of 22.2 separated by commas (`GATE ( )` is outside the profile) |
 
-`NAME` is a lower-case letter followed by letters, digits and `_`, declared
-once. An operand is `NAME` (the whole register) or `NAME[INDEX]` with
-`INDEX < SIZE`, operands are separated by commas. A gate whose operands
-include whole registers is applied once for each index `i = 0, 1, ...`, with
+The first word of a statement decides which row applies; `SIZE` and `INDEX`
+are integers. `NAME` is a word that starts with a lower-case letter, declared
+once (`qreg` and `creg` share one name space). An operand is `NAME` (the
+whole register) or `NAME [ INDEX ]` with `INDEX < SIZE`; `ARGS` is one or
+more operands separated by commas; a qubit operand names a `qreg`, a
+classical operand a `creg`. A gate whose operands include whole registers is
+applied once for each index `i = 0, 1, ..., SIZE - 1`, in this order, with
 every whole register replaced by its `i`-th qubit; all whole registers in
 one statement have the same size. The operands of one application are
-distinct qubits. A gate on a measured qubit is outside the profile
-(measurements are final). Everything else (an empty statement, `gate` and
-`opaque` definitions, `reset`, `if`, other includes) is outside the profile.
+distinct qubits. A gate (`id` included) on a measured qubit is outside the
+profile (measurements are final). Everything else (an empty statement, `gate`
+and `opaque` definitions, `reset`, `if`, other includes) is outside the
+profile.
+
+**Bounded work.** A program of a few bytes can stand for many gates
+(`cx a, b;` on two registers of 8192 qubits). A checker compares the result
+with the circuit's `gates`, so it MUST stop as soon as the lowering has more
+gates than `gates` has (`invalid`, `source_mismatch`); a text is never a
+reason to do more work than the gate list it has to equal.
 
 ### 22.2 Parameter expressions
 
-Parameters are separated by commas outside parentheses. Grammar:
+Grammar, on the tokens of 22.1 (`pi` is the word `pi`):
 
     expr := term (('+' | '-') term)*
     term := atom (('*' | '/') atom)*
-    atom := NUMBER | 'pi' | '(' expr ')' | '-' atom | '+' atom
+    atom := ('-' | '+')* (NUMBER | 'pi' | '(' expr ')')
     NUMBER := (DIGITS ['.' [DIGITS]] | '.' DIGITS) [('e' | 'E') ['+' | '-'] DIGITS]
+
+Parentheses are nested at most 32 deep (outside the profile beyond).
 
 Evaluation is in IEEE 754 binary64 with round-to-nearest-even: a `NUMBER` is
 the double nearest to its decimal value (correctly rounded, as
 `strtod`/Python `float` do), `pi` is the double `400921fb54442d18`, `+ - * /`
 are the binary64 operations applied left to right as the grammar groups
-them, unary minus flips the sign. A division by zero or a result that is not
-finite is outside the profile. Functions and `^` are outside the profile.
+them, and each `-` in front of an atom flips the sign of its value (so the
+signs apply to the atom alone: `-pi/2` is `(-pi)/2`). A `NUMBER` whose
+nearest double is not finite (an overflow such as `1e999`), a division whose
+divisor is zero (either sign), and an operation whose result is not finite
+are outside the profile, also when a later operation would give a finite
+value (`1/1e999`). Functions and `^` are outside the profile.
 
 The resulting double is read as an angle by 16.3 (with the `gphase`
 tolerance only for the fourth parameter of `cu`).
@@ -1886,11 +1936,11 @@ and `n` its number of wires:
 
 | evidence, claim | `W` |
 |---|---|
-| `interval`, state | `I(circuit)` (`+ I(target circuit)`) |
+| `interval`, state | `I(circuit)` (`+ I(target circuit)`), or `I(circuit) + Pq + 2^k * L(bits(D))` with `probabilities` |
 | `interval`, equivalence pass | `2^n * (I(a) + I(b))` |
 | `interval`, equivalence fail | `I(a) + I(b)` |
 | `symbolic` | `(prod K_j) * 2^n * (S*(a) + S*(b))` |
-| `stabilizer-tableau`, state | `B(g(circuit) + 2 g(target circuit), n_w) + sel * 4 n_w L(2 n_w)` |
+| `stabilizer-tableau`, state | `B(g(circuit) + 2 g(target circuit), n_w) + sel * 4 n_w L(2 n_w)` (`+ Pq` with `probabilities`) |
 | `stabilizer-tableau`, equivalence | `B(2 g(a), n) + B(2 g(b), n)` |
 | `phase-polynomial` | `(terms(a) + terms(b) + monomials + 2n) * L(n)` |
 
@@ -1900,6 +1950,11 @@ and `n` its number of wires:
 - `B(g, n) = (16 g + 4 n) * L(2n)`; `sel` is the number of `SELECT`
   operations: `(n_w - n) + k` with a target circuit,
   `(n_w - n) + k * (number of entries)` with `probabilities`;
+- `Pq`: the long-integer work on a `probabilities` target, whose
+  denominators nothing else bounds (as `P` in section 11). With the entries
+  `q_1, ..., q_m` in the order listed, `b_i` the denominator of `q_i`,
+  `D_0 = 1`, `D_i = lcm(D_(i-1), b_i)`, `D = D_m` and `bits` as in section 11:
+  `Pq = sum over i = 1..m of (floor((bits(D_(i-1)) + bits(b_i)) / 64) + 1) + 2 m L(bits(D))`;
 - `terms(c)`: 1 for every `x` and `swap`; for a diagonal gate, the number of
   terms 21.1 adds: `2^m - 1` for each product of `m >= 1` functions, 1 for
   `m = 0` (so `rz` with `j` controls counts `(2^j - 1 or 1) + 2^(j+1) - 1`);
@@ -1929,10 +1984,14 @@ charges them as they arise, and building the canonical forms costs
   circuits, the default engine.
 - **What is covered.** `equiv` of two static circuits of equal width without
   measurements, layouts or qubit maps; `assert_state` of such a circuit
-  against a named state, a target circuit or exact probabilities. Gates are
-  lowered by name (controlled gates as their base gate with controls, any
-  control state); a gate without a counterpart is expanded with Qiskit's
-  `decompose` until it has one.
+  against a named state, a target circuit or exact probabilities. A gate is
+  recognised by its class, as the exact engine does (section 13): a Qiskit
+  standard gate of the vocabulary is written as that gate, a standard
+  controlled gate as its base gate with controls (any control state), and
+  every other gate is expanded through its definition, down to such gates. A
+  gate that only has the *name* of a standard gate (a `gate h a { ... }` of
+  the user's program, a `to_gate()` labelled `s`) is expanded like any other
+  definition, and a gate given by a floating-point matrix has no certificate.
 - **Angles.** Every float is read by 16.3 with `max_k = 10`.
 - **Order of evidence.** Equivalence: `phase-polynomial`, then
   `stabilizer-tableau`, then `symbolic` if it needs at most 32 exact

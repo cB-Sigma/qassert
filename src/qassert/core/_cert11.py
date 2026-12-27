@@ -60,29 +60,104 @@ class Declined(Exception):
 
 # --------------------------------------------------------------------------- Qiskit circuit -> gate list
 
-_PLAIN = set(_cert.PLAIN_GATES)
-_ANGLED = {"p": "p", "u1": "p", "rz": "rz", "rx": "rx", "ry": "ry", "rzz": "rzz", "r": "r", "u": "u", "u3": "u"}
+_MAX_DEFINITION_DEPTH = 64
 
 
-def _base_gate(name: str, params: Sequence[float], targets: list[int], max_k: int) -> list[dict[str, Any]] | None:
-    """The vocabulary gates of an uncontrolled Qiskit gate, or None when it has to be expanded."""
-    if name in ("id", "barrier"):
-        return []
-    if name in _PLAIN:
-        return [{"g": name, "q": targets}]
-    if name in _ANGLED:
-        return [{"g": _ANGLED[name], "q": targets, "a": [_source.read_angle(x, max_k) for x in params]}]
-    if name == "u2":
-        return [{"g": "u", "q": targets, "a": [[1, 1]] + [_source.read_angle(x, max_k) for x in params]}]
-    if name == "global_phase":
-        return [{"g": "gphase", "q": [], "a": [_source.read_angle(params[0], max_k, True)]}]
-    return None
+def _lower_operation(operation: Any, qubits: list[int], controls: tuple[tuple[int, int], ...], gates: list[dict[str, Any]],
+                     max_k: int, what: str, depth: int) -> None:
+    """Append the vocabulary gates of one operation. Gates are recognised by *class*, as the exact engine does
+    (``_exactsim._Compiler.add``): a standard gate of the table is written by name, a standard controlled gate as
+    its base gate under controls, and everything else is expanded through its definition. A gate that is merely
+    *called* ``h`` or ``cx`` (a definition in a program, ``to_gate(label)``) is not the standard gate."""
+    from qiskit import QuantumCircuit
+    from qiskit.circuit import Barrier, ControlFlowOp, ControlledGate, Delay
+
+    from qassert.core import _exactsim, _sim
+
+    name = str(getattr(operation, "name", "?"))
+    if isinstance(operation, Barrier):
+        return
+    if isinstance(operation, (Delay, ControlFlowOp)) or name in ("measure", "reset", "delay"):
+        raise Declined(f"{what} contains '{name}', which a 1.1 certificate does not cover")
+    if depth > _MAX_DEFINITION_DEPTH:
+        raise Declined(f"{what}: gate definitions are nested more than {_MAX_DEFINITION_DEPTH} deep at '{name}'")
+    if len(qubits) != int(getattr(operation, "num_qubits", len(qubits))) or len(set(qubits)) != len(qubits):
+        raise Declined(f"{what}: operation '{name}' is not applied to distinct qubits of its size")
+    if set(qubits).intersection(q for q, _ in controls):
+        raise Declined(f"{what}: operation '{name}' acts on its own control")
+    native, controlled, cu_class, by_definition = _exactsim._class_tables()
+    cls = getattr(operation, "base_class", type(operation))
+    params = list(getattr(operation, "params", []) or [])
+
+    def angles(values: Sequence[Any], phase: bool = False) -> list[Any]:
+        return [_source.read_angle(float(x), max_k, phase) for x in values]
+
+    def write(gate: str, targets: Sequence[int], inner: tuple[tuple[int, int], ...], read: Sequence[Any] = ()) -> None:
+        made: dict[str, Any] = {"g": gate, "q": [int(q) for q in targets]}
+        if inner:
+            made["c"] = [[int(q), int(v)] for q, v in sorted(inner)]
+        if read:
+            made["a"] = list(read)
+        gates.append(made)
+
+    if cls in native and _sim.is_standard_gate(operation):
+        spec = native[cls]
+        if spec == "id":
+            return
+        if spec == "u2":
+            write("u", qubits, controls, [[1, 1]] + angles(params))  # u2(phi, lam) = u(pi/2, phi, lam)
+        elif spec == "global_phase":
+            write("gphase", (), controls, angles(params, True))
+        elif spec in _cert.PLAIN_GATES:
+            write(spec, qubits, controls)
+        else:
+            write(_exactsim._SPEC_NAMES.get(spec, spec), qubits, controls, angles(params))
+        return
+    if (cls in controlled or cls is cu_class) and isinstance(operation, ControlledGate):
+        count = int(operation.num_ctrl_qubits)
+        base = operation.base_gate
+        state = int(operation.ctrl_state)
+        if base is not None and count + int(base.num_qubits) == len(qubits) and 0 <= state < 2**count:
+            inner = controls + tuple((int(qubits[i]), (state >> i) & 1) for i in range(count))
+            rest = list(qubits[count:])
+            if cls is cu_class:
+                # CUGate(theta, phi, lam, gamma) is controlled e^{i gamma} U(theta, phi, lam)
+                if len(params) != 4:
+                    raise Declined(f"{what}: a CU gate does not have four parameters")
+                write("u", rest, inner, angles(params[:3]))
+                write("gphase", (), inner, angles(params[3:], True))
+            else:
+                _lower_operation(base, rest, inner, gates, max_k, what, depth + 1)
+            return
+    # a gate of an OpenQASM 2 program (`gate name ... { ... }`) has a matrix as a convenience and is defined by
+    # its body; any other gate with a matrix of its own is floating point
+    from_program = type(operation).__module__ == "qiskit.qasm2.parse"
+    if (hasattr(operation, "__array__") and not _sim.is_standard_gate(operation) and cls not in by_definition
+            and not from_program):
+        raise Declined(f"{what}: gate '{name}' is defined by a floating-point matrix (class "
+                       f"{type(operation).__name__}), not by gates")
+    try:
+        definition = getattr(operation, "definition", None)
+    except Exception as exc:  # noqa: BLE001 - no usable definition
+        raise Declined(f"{what} contains a gate without a usable definition ({name})") from exc
+    if not isinstance(definition, QuantumCircuit):
+        raise Declined(f"{what} contains a gate without a definition ({name})")
+    if definition.num_qubits != len(qubits) or definition.num_clbits or getattr(definition, "parameters", None):
+        raise Declined(f"{what}: the definition of gate '{name}' cannot be expanded")
+    position = {q: j for j, q in enumerate(definition.qubits)}
+    for sub in definition.data:
+        if sub.clbits:
+            raise Declined(f"{what}: the definition of '{name}' uses classical bits")
+        _lower_operation(sub.operation, [qubits[position[q]] for q in sub.qubits], controls, gates, max_k, what,
+                         depth + 1)
+    phase = float(definition.global_phase)
+    if phase != 0.0:
+        write("gphase", (), controls, angles([phase], True))
 
 
 def lower(circuit: Any, what: str, max_k: int = MAX_K) -> tuple[int, list[dict[str, Any]]]:
     """``(num_qubits, gates)`` of a static, unitary ``QuantumCircuit`` in the certificate vocabulary."""
     from qiskit import QuantumCircuit
-    from qiskit.circuit import ControlledGate
 
     if not isinstance(circuit, QuantumCircuit):
         raise Declined(f"{what} is not a QuantumCircuit")
@@ -93,27 +168,6 @@ def lower(circuit: Any, what: str, max_k: int = MAX_K) -> tuple[int, list[dict[s
     n = circuit.num_qubits
     if n > WIDE_QUBITS:
         raise Declined(f"{what} has {n} qubits; a certificate holds at most {WIDE_QUBITS}")
-    for _ in range(16):
-        expand = set()
-        for instruction in circuit.data:
-            op = instruction.operation
-            if op.name in ("barrier", "id", "measure"):
-                continue
-            if instruction.clbits or op.name in ("reset", "delay") or getattr(op, "condition", None):
-                raise Declined(f"{what} contains '{op.name}', which a 1.1 certificate does not cover")
-            base = op.base_gate.name if isinstance(op, ControlledGate) else op.name
-            if base not in _PLAIN and base not in _ANGLED and base not in ("u2", "global_phase"):
-                expand.add(op.name)
-            elif isinstance(op, ControlledGate) and base in ("u2", "global_phase"):
-                expand.add(op.name)
-        if not expand:
-            break
-        if any(getattr(instruction.operation, "definition", None) is None
-               for instruction in circuit.data if instruction.operation.name in expand):
-            raise Declined(f"{what} contains a gate without a definition ({sorted(expand)[0]})")
-        circuit = circuit.decompose(gates_to_decompose=sorted(expand))
-    else:
-        raise Declined(f"{what} could not be expanded to the certificate vocabulary")
     index = {qubit: i for i, qubit in enumerate(circuit.qubits)}
     gates: list[dict[str, Any]] = []
     measured: set[int] = set()
@@ -126,24 +180,13 @@ def lower(circuit: Any, what: str, max_k: int = MAX_K) -> tuple[int, list[dict[s
             if op.name == "measure":  # final measurements are dropped, as the checks themselves do
                 measured.update(qubits)
                 continue
+            if instruction.clbits or getattr(op, "condition", None):
+                raise Declined(f"{what} contains '{op.name}', which a 1.1 certificate does not cover")
             if measured.intersection(qubits):
                 raise Declined(f"{what} has a gate after a measurement of its qubit")
-            params = [float(x) for x in op.params]
-            if isinstance(op, ControlledGate):
-                count = op.num_ctrl_qubits
-                controls = sorted([qubits[i], (op.ctrl_state >> i) & 1] for i in range(count))
-                base_params = params[:3] if op.name == "cu" else [float(x) for x in op.base_gate.params]
-                made = _base_gate(op.base_gate.name, base_params, qubits[count:], max_k)
-                assert made is not None
-                if op.name == "cu":
-                    made.append({"g": "gphase", "q": [], "a": [_source.read_angle(params[3], max_k, True)]})
-                for gate in made:
-                    gates.append({"g": gate["g"], "q": gate["q"], "c": controls,
-                                  **({"a": gate["a"]} if "a" in gate else {})})
-            else:
-                made = _base_gate(op.name, params, qubits, max_k)
-                assert made is not None
-                gates.extend(made)
+            _lower_operation(op, qubits, (), gates, max_k, what, 0)
+            if len(gates) > _cert.LIMIT_GATES:
+                raise Declined(f"{what} has more than 2^20 gates")
         phase = float(circuit.global_phase)
         if phase != 0.0:
             gates.append({"g": "gphase", "q": [], "a": [_source.read_angle(phase, max_k, True)]})
@@ -208,14 +251,23 @@ def estimated_work(certificate: dict[str, Any], extra: dict[str, Any] | None = N
         main = circuits[claim["circuit"]]
         target = claim["target"]
         other = circuits[target["circuit"]] if target["kind"] == "circuit" else None
+        k = len(claim["qubits"])
+        long_work = common_words = 0
+        if other is None:  # Pq: the common denominator of the target probabilities and the numerators over it
+            common = 1
+            for _, (_, den) in target["entries"]:
+                den = _cert.integer_value(den)
+                long_work += (common.bit_length() + den.bit_length()) // 64 + 1
+                common = math.lcm(common, den)
+            common_words = _words(common.bit_length())
+            long_work += 2 * len(target["entries"]) * common_words
         if kind == "interval":
             return _interval_work(main, evidence["precision"]) + (
-                _interval_work(other, evidence["precision"]) if other else 0)
+                _interval_work(other, evidence["precision"]) if other else long_work + 2**k * common_words)
         n = main["num_qubits"]
-        k = len(claim["qubits"])
         gates = len(main["gates"]) + (2 * len(other["gates"]) if other else 0)
         selections = (n - claim["logical_qubits"]) + (k if other else k * len(target["entries"]))
-        return _tableau_work(gates, n) + selections * 4 * n * _words(2 * n)
+        return _tableau_work(gates, n) + selections * 4 * n * _words(2 * n) + long_work
     a, b = circuits[claim["a"]], circuits[claim["b"]]
     n = a["num_qubits"]
     if kind == "interval":

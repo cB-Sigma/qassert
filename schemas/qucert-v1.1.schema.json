@@ -729,7 +729,7 @@
       "minItems": 2
     },
     "radAngle": {
-      "description": "An exact angle in radians (section 16.3), optionally with the float64 it is.",
+      "description": "An exact angle in radians (section 16.3), optionally with the float64 it is. The denominator is a power of two of at most 2^1100, which this schema cannot express.",
       "type": "object",
       "required": [
         "rad"
