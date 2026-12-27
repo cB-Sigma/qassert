@@ -1026,14 +1026,32 @@ def _assert_state_dense(
     # ---- engine: a dense statevector when one fits, else a stabilizer state, else a query state (MPS).
     # An exact-arithmetic state comes first for the engines that provide one; `auto` only considers
     # them when they ask for it (Capability.auto_min_qubits), so by default it starts at the dense one.
-    choice = session.select(
-        [
-            Strategy(_engines.EXACT_STATE, (prepared,), auto_max_qubits=AUTO_EXACT_QUBITS),
-            Strategy(_engines.STATEVECTOR, (prepared,)),
-            Strategy(_engines.STABILIZER_STATE, (prepared,)),
-            Strategy(_engines.QUERY_STATE, (prepared,)),
-        ]
-    )
+    strategies = [
+        Strategy(_engines.EXACT_STATE, (prepared,), auto_max_qubits=AUTO_EXACT_QUBITS),
+        Strategy(_engines.STATEVECTOR, (prepared,)),
+        Strategy(_engines.STABILIZER_STATE, (prepared,)),
+        Strategy(_engines.QUERY_STATE, (prepared,)),
+    ]
+    choice = session.select(strategies)
+    # A wide Clifford circuit that `auto` would hand to an external dense engine (Aer, above the built-in
+    # width): the exact stabilizer comparison first, which needs no floating-point state. Only its pass
+    # or fail is kept; when it cannot decide (global phase asked for, a statevector or non-stabilizer
+    # target, ...), the dense engine runs as before.
+    if (
+        session.mode == _session.AUTO and choice is not None and choice.operation == _engines.STATEVECTOR
+        and total > MAX_STATEVECTOR_QUBITS
+    ):
+        dense = choice.name
+        stabilizer = session.select([Strategy(_engines.STABILIZER_STATE, (prepared,))])
+        if stabilizer is not None:
+            early = _stabilizer_check(
+                prepared, n, target, sel, atol, up_to_global_phase, dict(details), list(info), apply_layout,
+                engine=stabilizer.engine,
+            )
+            if early.verdict in ("pass", "fail"):
+                session.reason += f" (a Clifford circuit above {MAX_STATEVECTOR_QUBITS} qubits: tried before '{dense}')"
+                return early
+        choice = session.select(strategies)
     if choice is not None and choice.operation == _engines.QUERY_STATE:
         return _query_state_check(
             prepared, n, target, sel, qubits is not None, atol, up_to_global_phase, details, info, apply_layout,

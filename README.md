@@ -467,7 +467,7 @@ option listed under [Checks](#checks) works here. The plain functions
 ```json
 {
   "tool": "assert_state",
-  "qassert_version": "0.3.0",
+  "qassert_version": "0.3.1",
   "verdict": "fail",
   "confidence": "exact",
   "summary": "one line",
@@ -1047,9 +1047,10 @@ and the pytest helpers accept `engine=`.
 built-in engines, whether or not the adapters are installed (their results are
 byte-for-byte the same). Above that:
 
-- Clifford circuits go to `stabilizer` (any width), unless Aer can take them
-  densely (25 to 28 qubits, memory permitting), which gives the full dense
-  diagnoses. Pass `engine="stabilizer"` if speed matters more.
+- Clifford circuits go to `stabilizer` (any width). In `assert_state`, when the
+  stabilizer comparison cannot decide (`up_to_global_phase=False`, a
+  statevector or non-stabilizer target), Aer takes them densely (25 to 28
+  qubits, memory permitting).
 - Other unitary circuits go to `aer` up to its limit, then to `mps`. The MPS
   path compares whole-register state targets (named states, target circuits)
   and `{bitstring: probability}` targets on any qubits; it lists no

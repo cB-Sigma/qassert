@@ -21,17 +21,32 @@ Selection
     dense engine works: results up to 24 qubits (12 for a unitary) are exactly
     what they are without Aer installed. Above that the dense ``statevector``
     strategy comes first in ``assert_state`` (it carries the full diagnoses),
-    so Aer is used for 25..``max_qubits`` qubits, Clifford or not. A forced
+    so Aer is used for 25..``max_qubits`` qubits; for a Clifford circuit
+    ``assert_state`` first tries the exact ``stabilizer`` comparison and uses
+    Aer only when that cannot decide. A forced
     ``engine="aer"`` and ``engine="cross-check"`` use it at any width up to its
     limit.
 
 Exactness
     Aer is run with ``method="statevector"`` (``"unitary"`` for operators) in
     double precision with a fixed seed; nothing is sampled, so the result is an
-    exact algorithm carried out in floating point: guarantee ``exact``. Gate
-    fusion is left on (it multiplies gate matrices together, which changes
-    rounding at the 1e-15 level only). Agreement with the built-in dense engine
-    to 1e-12 is tested on several hundred random circuits.
+    exact algorithm carried out in floating point: guarantee ``exact``.
+    Agreement with the built-in dense engine to 1e-12 is tested on several
+    hundred random circuits.
+
+    Two Aer defects are worked around (both seen in qiskit-aer 0.17 and 0.18):
+
+    * Aer's single-qubit diagonal kernel applies a matrix that is *exactly*
+      ``diag(i, 1)`` or ``diag(-i, 1)`` as ``diag(1, i)`` / ``diag(1, -i)``
+      (statevector and unitary methods). Such a matrix is never handed to Aer:
+      it is passed as ``-matrix`` followed by a global ``-1`` (see
+      ``_append_matrix``).
+    * Gate fusion (on by default from 15 qubits for statevectors, 8 for
+      unitaries) multiplies gates into such matrices: ``x; sdg; x`` on one
+      qubit becomes ``diag(-i, 1)``, so Clifford circuits came out wrong.
+      Fusion is therefore always disabled (``fusion_enable=False``, see
+      ``SIMULATOR_OPTIONS``); every simulator qassert builds goes through
+      ``_simulator``.
 
 Gates
     A gate is handed to Aer by name only when it *is* the Qiskit standard gate of
@@ -77,6 +92,9 @@ FALLBACK_MAX_QUBITS = _sim.MAX_STATEVECTOR_QUBITS + 2
 MAX_MATRIX_QUBITS = 10
 #: Fixed simulator seed (nothing is sampled; set for good measure).
 AER_SEED = 1
+#: Options of every Aer simulator qassert builds. Gate fusion is off: Aer fuses gates into matrices
+#: its own kernels then apply wrongly (see the module docstring), so a fused run can be wrong.
+SIMULATOR_OPTIONS: dict[str, Any] = {"precision": "double", "seed_simulator": AER_SEED, "fusion_enable": False}
 #: States saved per Aer run when computing a trajectory (bounded by memory, see ``_chunk``).
 TRAJECTORY_AMPLITUDE_BUDGET = 2**24
 
@@ -114,6 +132,15 @@ def _threads() -> int:
         return max(0, int(os.environ.get(THREADS_ENV, "0").strip() or 0))
     except ValueError:
         return 0
+
+
+def _misapplied_by_aer(matrix: Any) -> bool:
+    """True for exactly ``diag(i, 1)`` and ``diag(-i, 1)``: Aer's one-qubit diagonal kernel applies them
+    with the two entries swapped (qiskit-aer 0.17 and 0.18; any off-diagonal or rounding error avoids it)."""
+    m = np.asarray(matrix)
+    return (
+        m.shape == (2, 2) and m[0, 1] == 0 and m[1, 0] == 0 and m[1, 1] == 1 and m[0, 0] in (1j, -1j)
+    )
 
 
 def _standard_gates(supported: Any) -> dict[str, type]:
@@ -178,14 +205,24 @@ class AerEngine(Engine):
     def _simulator(self, method: str) -> Any:
         from qiskit_aer import AerSimulator
 
-        return AerSimulator(
-            method=method, precision="double", seed_simulator=AER_SEED, max_parallel_threads=_threads()
-        )
+        return AerSimulator(method=method, max_parallel_threads=_threads(), **SIMULATOR_OPTIONS)
 
     def _native_gates(self) -> dict[str, type]:
         if self._native is None:
             self._native = _standard_gates(self._simulator("statevector").configuration().basis_gates)
         return self._native
+
+    @staticmethod
+    def _append_matrix(qc: Any, matrix: np.ndarray, qubits: list[int]) -> None:
+        """Append ``matrix`` as a ``UnitaryGate``, avoiding the matrices Aer applies wrongly."""
+        from qiskit.circuit.library import UnitaryGate
+
+        if _misapplied_by_aer(matrix):
+            # -matrix is diag(-a, -1), which Aer applies correctly; the global -1 restores the phase
+            qc.append(UnitaryGate(-matrix, check_input=False), qubits)
+            qc.append(UnitaryGate(-np.eye(2), check_input=False), [qubits[0]])
+            return
+        qc.append(UnitaryGate(matrix, check_input=False), qubits)
 
     def _append(self, qc: Any, operation: Any, qubits: tuple[int, ...], index: int, depth: int = 0) -> None:
         """Append ``operation`` to ``qc`` in a form Aer runs exactly (see the module docstring)."""
@@ -203,15 +240,18 @@ class AerEngine(Engine):
             qc.append(operation, list(qubits))
             return
         if name == "unitary" and isinstance(operation, UnitaryGate):
-            qc.append(operation, list(qubits))
+            if len(qubits) == 1 and _misapplied_by_aer(np.asarray(operation.to_matrix())):
+                self._append_matrix(qc, np.asarray(operation.to_matrix(), dtype=complex), list(qubits))
+            else:
+                qc.append(operation, list(qubits))
             return
         if len(qubits) <= MAX_MATRIX_QUBITS:
             matrix = _sim.op_matrix(operation)
             if matrix is not None and matrix.shape == (2 ** len(qubits),) * 2:
                 if len(qubits) == 0:  # a global-phase operation: applied at this point, on qubit 0
-                    qc.append(UnitaryGate(complex(matrix[0, 0]) * np.eye(2), check_input=False), [0])
+                    self._append_matrix(qc, complex(matrix[0, 0]) * np.eye(2), [0])
                     return
-                qc.append(UnitaryGate(matrix, check_input=False), list(qubits))
+                self._append_matrix(qc, np.asarray(matrix, dtype=complex), list(qubits))
                 return
         definition = getattr(operation, "definition", None)
         if definition is None or definition.num_qubits != len(qubits):
@@ -226,7 +266,7 @@ class AerEngine(Engine):
         phase = float(definition.global_phase)
         if phase:
             # a global phase *at this point* (it matters for a trajectory): exp(i phase) * identity
-            qc.append(UnitaryGate(np.exp(1j * phase) * np.eye(2), check_input=False), [qubits[0]])
+            self._append_matrix(qc, np.exp(1j * phase) * np.eye(2), [qubits[0]])
 
     def _circuit(self, prepared: Prepared, ops: Any) -> Any:
         from qiskit import QuantumCircuit
