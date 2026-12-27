@@ -491,7 +491,7 @@ option listed under [Checks](#checks) works here. The plain functions
 - **`confidence`**, strongest first:
   - `proven`: decided in exact arithmetic, no floating point (the `exact` engine; `details.exact`
     lists the float angles that were read as multiples of pi/2^k), or by a proof engine (`tableau`,
-    `phasepoly`, `interval`, `symbolic`; `details.proof` names the evidence)
+    `phasepoly`, `interval`, `symbolic`, `zx`; `details.proof` names the evidence)
   - `formal`: from a decision procedure (QCEC)
   - `exact`: from exact simulation in floating point
   - `bounded`: from an approximate engine with a rigorous error bound (the `mps` engine; see
@@ -502,7 +502,7 @@ option listed under [Checks](#checks) works here. The plain functions
   `guarantee`, `operation`) and why it was selected (`selection`). Every check
   takes `engine="auto"` (default), an engine name (`statevector`,
   `stabilizer`, `qcec`, `branch`, `aer`, `mps`, `exact`, `tableau`, `phasepoly`,
-  `interval`, `symbolic`, or a plugin) or
+  `interval`, `symbolic`, `zx`, or a plugin) or
   `engine="cross-check"`; see [Engines](#engines).
 - **Numbers**: complex numbers are `[re, im]`, and floats are rounded to 10
   decimal places.
@@ -510,7 +510,7 @@ option listed under [Checks](#checks) works here. The plain functions
   certificate, see [Proof certificates](#proof-certificates).
   `details.certificate` then says `{"emitted": true, "sha256", "scope",
   "source_text"}` (and `path` when it was written to a file; `version` and
-  `evidence` for a 1.1 certificate; `source_not_linked`, circuit name to
+  `evidence` for a 1.1 or 1.2 certificate; `source_not_linked`, circuit name to
   reason, when a circuit has no program text), or `{"emitted": false,
   "reason"}`.
 
@@ -1043,6 +1043,7 @@ decide, it tries a proof engine before it answers `inconclusive`.
 | `phasepoly` | proof by phase polynomials: `equiv` of circuits of `x`, `cx`, `swap` and diagonal gates (`rz`, `p`, `t`, `cz`, `cp`, `ccz`, ...) with any angles, with or without the global phase | proven | 16384 qubits | - |
 | `interval` | proof by fixed-point simulation with a rigorous error bound: any gates and angles | proven | 16 qubits for `assert_state`, 8 for `equiv` | - |
 | `symbolic` | proof of an exact identity in the angles (`equiv`, pass only); with unbound parameters, the proof for all parameter values | proven | 7 qubits, 8 symbols | `exact` |
+| `zx` | proof by a derivation in the ZX calculus: `equiv` up to a global phase (pass only) of circuits with any gates and angles, for example a Clifford+T circuit against its optimised version | proven | 16384 qubits; a controlled gate on at most 6 qubits | - |
 
 ```bash
 qassert engines                       # what is installed, with operations, guarantees and limits
@@ -1055,6 +1056,7 @@ qassert.assert_state(qc, "ghz", engine="mps")       # this engine, or verdict "e
 qassert.equiv(a, b, engine="exact").confidence      # "proven": decided without floating point
 qassert.equiv(wide_a, wide_b).details["engine"]     # {"name": "tableau", "guarantee": "proven", ...}
 qassert.assert_state(qc16, target, engine="interval", certificate="proof.json")
+qassert.equiv(circuit, optimised, engine="zx", certificate="proof.json")   # a rewrite proof (qucert 1.2)
 qassert.engines.available(details=True)             # the same list as `qassert engines`
 ```
 
@@ -1087,10 +1089,19 @@ byte-for-byte the same). Above that:
 - A check that would end `inconclusive` gets a second chance from a proof
   engine: outcome probabilities of many qubits of a wide Clifford circuit, a
   circuit with a user-defined gate that is merely called `h` or `cx`.
+- `equiv` that would still end `inconclusive` (QCEC did not finish, or no
+  engine took the circuits) is given to `zx` for a few seconds at most: if it finds
+  a derivation, the result is a `proven` pass. `zx` is asked at no other
+  point, so a check that another engine decides is exactly as fast, and has
+  exactly the result, it had without it. (Of 56 pairs of equal circuits with
+  `h` and `t`, Toffoli gates or arbitrary rotations on 12 to 400 qubits,
+  qassert 0.4.0 left 11 `inconclusive` at QCEC's time limit; all 11 are
+  proven now, and `--engine zx` proves each of the 56 in a third of a second
+  on average. `scripts/bench_zx.py`, DESIGN.md.)
 
-**Proof engines.** `tableau`, `phasepoly`, `interval` and `symbolic` are the
-four proof methods of the certificate format (below), run as the decision of
-the check. They differ from the other engines in one way: they answer `pass`
+**Proof engines.** `tableau`, `phasepoly`, `interval`, `symbolic` and `zx`
+are the proof methods of the certificate format (below; the first four of
+version 1.1, `zx` of version 1.2), run as the decision of the check. They differ from the other engines in one way: they answer `pass`
 or `fail` only when the method proves it, and otherwise do not decide.
 `engine="tableau"` on a claim it cannot settle is `inconclusive` (QA908), on a
 circuit outside its gate set `error` (QA906). A decision has confidence
@@ -1115,6 +1126,22 @@ certificate is that evidence: nothing is searched for twice.
   phases on parities of hundreds of qubits needs millions of monomials.
   `auto` stops the engine at what fits in its second of work and lets QCEC
   decide; `engine="phasepoly"` runs the whole comparison.
+- `zx` proves an equivalence up to a global phase by rewriting: the ZX
+  diagram of "`a`, then the inverse of `b`" is simplified step by step (local
+  complementation, pivoting, fusion of phase gadgets) until it is bare wires,
+  and the steps are the proof. It takes what the other wide engines do not:
+  `h` and `t` together, Toffoli gates, rotations by any angle, on hundreds of
+  qubits. Three things to know. It proves a pass only: when the search finds
+  no derivation the result is `inconclusive` (QA908), never `fail`, and that
+  says nothing about the circuits. It is exact: `rz(0.1) rz(0.2)` against
+  `rz(0.3)` has no derivation (the doubles do not add up), and neither has
+  the output of an optimiser that re-synthesises rotations approximately
+  (Qiskit's level 3 does that to long single-qubit runs of Clifford+T
+  gates, to about `1e-12`); those are for `interval`, up to 8 qubits. And it
+  does not hold the global phase: `up_to_global_phase=False` and
+  `compare="measured"` are QA906. Asked for by name it searches up to the
+  work a checker accepts (`2^32`), which can take minutes on dense circuits;
+  `qassert.run_check(..., timeout=)` runs it in a worker.
 - In a cross-check a proof engine is the partner where there was a single
   engine before (`stabilizer` with `tableau` for a wide Clifford state,
   `qcec` with `tableau` or `phasepoly` for a wide equivalence). When `auto`
@@ -1274,11 +1301,28 @@ qassert state c.qasm -t ghz --certificate proof.json --no-certificate-source   #
   without an error: `details.certificate.source_not_linked` (and the
   certificate's `context.sources`) says, per circuit, why it has no text, and
   `details.certificate.source_text` lists the circuits that have one.
-- **Not covered by 1.1:** an inconclusive check (the proof procedures are not
-  engines: they certify a verdict, they do not produce one), exact
-  equivalence of wide Clifford+T circuits outside the two wide families (ZX
-  rewrite proofs are planned for 1.2), strict global-phase passes of Clifford
-  circuits beyond 8 qubits, vector targets, transpiled circuits with a layout.
+- **Version 1.2: rewrite proofs.** An `equiv` pass up to a global phase can
+  also be certified by a *derivation* (evidence `zx-rewrite`, part III of the
+  specification): the checker builds the ZX diagram of "`a`, then the inverse
+  of `b`" from the gate lists by a fixed translation and replays the rewrite
+  steps of the certificate, each of which it tests before applying it, until
+  the diagram is the identity. It covers what the 1.1 evidence does not:
+  exact equivalence of wide circuits with `h`, `t`, Toffoli gates and
+  rotations by any angle. `--engine zx` decides the check with such a proof;
+  after a check by another engine it is tried last, for a few seconds at most, and
+  only where there would be no certificate otherwise (a 1.0 or 1.1
+  certificate is never replaced by a 1.2 one;
+  `Request(version_1_2=False)` leaves it out). A 1.2 file needs a checker
+  for 1.2: a checker for 1.0 or 1.1 answers `unsupported` for it, never
+  `valid` or `invalid`. Until `qucert` reads version 1.2,
+  `qassert.core._zxcheck.check(certificate)` is a reference checker for
+  these files (it shares the diagram code with the prover, so it is not an
+  independent check).
+- **Not covered:** an equivalence that holds only within `atol` on more than
+  8 qubits (the proofs for wide circuits are exact), strict global-phase
+  passes of circuits outside the phase-polynomial gate set beyond 8 qubits,
+  a proof that two wide Clifford+T circuits *differ*, vector targets,
+  transpiled circuits with a layout.
 - **Scope.** `proven` is a statement about the circuit with every angle read as
   `pi*m/2^k`. `details.exact.float_circuit` says whether the same verdict is
   also proven for the circuit with the floats themselves as angles:
