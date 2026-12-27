@@ -223,6 +223,14 @@ def _evaluate(text: str) -> float:
 # --------------------------------------------------------------------------- lowering (section 22)
 
 _NAME = re.compile(r"[a-z][A-Za-z0-9_]*$")
+#: words that are not register names (section 22.1): the keywords and functions of OpenQASM 2.0, every statement
+#: name of the gate table and the other gate names of qelib1.inc
+RESERVED = frozenset(TABLE) | frozenset((
+    "OPENQASM", "include", "qreg", "creg", "gate", "opaque", "barrier", "measure", "reset", "if", "U", "CX", "pi",
+    "sin", "cos", "tan", "exp", "ln", "sqrt",
+    "id", "cu",
+    "u0", "rxx", "rccx", "rc3x", "c3sqrtx",
+))
 
 
 def lower(text: str, max_k: int, max_gates: int = MAX_GATES) -> tuple[int, list[dict[str, Any]]]:
@@ -280,6 +288,8 @@ def lower(text: str, max_k: int, max_gates: int = MAX_GATES) -> tuple[int, list[
                     or statement[2] != ("punct", "[") or statement[4] != ("punct", "]")):
                 raise OutOfProfile(f"cannot read a {head[1]} declaration")
             name, size = statement[1][1], integer(statement[3])
+            if name in RESERVED:
+                raise OutOfProfile(f"{name!r} is a reserved word and cannot name a register")
             if name in registers or size < 1:
                 raise OutOfProfile(f"cannot declare the register {name!r}")
             if head[1] == "qreg":
@@ -384,8 +394,20 @@ def export(num_qubits: int, gates: Sequence[dict[str, Any]]) -> str:
     if num_qubits < 1:
         raise OutOfProfile("a circuit without qubits has no program")
     lines = ["OPENQASM 2.0;", 'include "qelib1.inc";', f"qreg q[{num_qubits}];"]
-    for gate in gates:
+    skip = False
+    for position, gate in enumerate(gates):
+        if skip:  # the gphase of a `cu`, written with the gate before it
+            skip = False
+            continue
         controls = gate.get("c", ())
+        following = gates[position + 1] if position + 1 < len(gates) else None
+        if (gate["g"] == "u" and len(controls) == 1 and controls[0][1] == 1 and following is not None
+                and following["g"] == "gphase" and [list(c) for c in following.get("c", ())] == [list(controls[0])]):
+            # section 22.3: `cu` is u with one control, then gphase with the same control
+            parameters = ",".join(_literal(angle) for angle in list(gate["a"]) + list(following["a"]))
+            lines.append(f"cu({parameters}) q[{controls[0][0]}],q[{gate['q'][0]}];")
+            skip = True
+            continue
         name = _EXPORT.get((gate["g"], len(controls)))
         if name is None or any(value != 1 for _, value in controls):
             raise OutOfProfile(f"a '{gate['g']}' gate with these controls has no statement in the profile")

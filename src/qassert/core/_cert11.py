@@ -36,7 +36,7 @@ from qassert.core import _certprove as _prove
 from qassert.core import _certsource as _source
 
 __all__ = ["Declined", "QUCERT_VERSION", "equivalence", "estimated_work", "link_sources", "lower", "state",
-           "to_qiskit"]
+           "to_qiskit", "widen"]
 
 QUCERT_VERSION = "1.1"
 MAX_K = 10
@@ -795,10 +795,104 @@ def _state_evidence(gates: Any, n: int, compared: list[int], data: tuple[str, An
 # --------------------------------------------------------------------------- the source text of a 1.0 certificate
 
 
-def link_sources(certificate: dict[str, Any], sources: dict[str, Any] | None = None) -> dict[str, Any]:
+def _dropped_wires(certificate: dict[str, Any]) -> tuple[int, list[int]] | None:
+    """``(full width, original qubit of every wire)`` when the exact engine left idle qubits out of an
+    equivalence certificate (``context.lowering``), else None."""
+    lowering = (certificate.get("context") or {}).get("lowering") or {}
+    claim = certificate["claim"]
+    if claim.get("type") != "equivalence" or not lowering.get("idle_qubits_skipped"):
+        return None
+    full, wires = lowering.get("num_qubits_compared"), lowering.get("wire_to_original_qubit")
+    n = certificate["circuits"][claim["a"]]["num_qubits"]
+    if (not isinstance(full, int) or isinstance(full, bool) or not isinstance(wires, list) or len(wires) != n
+            or any(not isinstance(q, int) or isinstance(q, bool) for q in wires)
+            or any(x >= y for x, y in zip(wires, wires[1:])) or (wires and not 0 <= wires[0] <= wires[-1] < full)
+            or full <= n or full > 64):
+        return None
+    return full, [int(q) for q in wires]
+
+
+def widen(certificate: dict[str, Any]) -> dict[str, Any] | None:
+    """The version 1.0 equivalence ``certificate`` on the full register of the caller's circuits, when the exact
+    engine compared them on the wires they touch only (section 24, *idle wires*); None when no wires were
+    dropped or the wider certificate is beyond the limits of section 11.
+
+    ``U (x) 1`` on the idle wires is proportional to ``V (x) 1`` with the same factor, row by row with the same
+    factors, and a witness on the touched wires (idle wires in ``|0>``) has the same overlap, so the evidence
+    carries over: a ``phase`` power unchanged, ``row_phases`` by the row's bits on the touched wires, a witness
+    with its bits moved to the original qubits.
+    """
+    found = _dropped_wires(certificate)
+    if found is None:
+        return None
+    full, wires = found
+
+    def spread(index: int) -> int:
+        return sum(((index >> j) & 1) << q for j, q in enumerate(wires))
+
+    def gather(index: int) -> int:
+        return sum(((index >> q) & 1) << j for j, q in enumerate(wires))
+
+    circuits = {}
+    for name, circuit in certificate["circuits"].items():
+        gates = []
+        for gate in circuit["gates"]:
+            moved = dict(gate)
+            moved["q"] = [wires[q] for q in gate["q"]]
+            if "c" in gate:
+                moved["c"] = sorted([wires[q], value] for q, value in gate["c"])
+            gates.append(moved)
+        circuits[name] = {"num_qubits": full, "gates": gates,
+                          "sha256": _cert.sha256({"gates": gates, "num_qubits": full})}
+        if "source" in circuit:
+            circuits[name]["source"] = circuit["source"]
+    evidence = dict(certificate["evidence"])
+    if evidence["type"] == "row_phases":
+        if full > _cert.LIMIT_UNITARY_QUBITS:
+            return None
+        evidence["powers"] = [evidence["powers"][gather(row)] for row in range(2**full)]
+    elif evidence["type"] == "witness":
+        evidence["x"], evidence["y"] = spread(int(evidence["x"])), spread(int(evidence["y"]))
+    elif evidence["type"] != "phase":
+        return None
+    out = {key: value for key, value in certificate.items() if key != "sha256"}
+    out["circuits"] = circuits
+    out["evidence"] = evidence
+    context = dict(out.get("context") or {})
+    lowering = {key: value for key, value in (context.get("lowering") or {}).items()
+                if key not in ("idle_qubits_skipped", "wire_to_original_qubit")}
+    lowering["idle_qubits_kept"] = full - len(wires)
+    context["lowering"] = lowering
+    out["context"] = _cert._plain(context)
+    out["sha256"] = _cert.sha256(out)
+    try:
+        _cert.check_limits(out)
+    except _cert.NoCertificate:
+        return None
+    return out
+
+
+def link_sources(certificate: dict[str, Any], sources: dict[str, Any] | None = None,
+                 fallback: Any = None) -> dict[str, Any]:
     """``certificate`` (version 1.0, from the exact engine) with the program text of every circuit that has
-    one, as a version 1.1 certificate; unchanged when no circuit has a program in the profile."""
+    one, as a version 1.1 certificate; unchanged when no circuit has a program in the profile.
+
+    An equivalence certificate from which the exact engine left idle qubits out is first put back on the full
+    register (:func:`widen`), so that the caller's program can be its source. If that is beyond the limits,
+    ``fallback()`` (a version 1.1 certificate for the circuits as given, or ``Declined``) is used when it
+    succeeds; else the narrow certificate is kept and ``context.sources`` says so.
+    """
     sources = sources or {}
+    narrowed = _dropped_wires(certificate) is not None
+    if narrowed:
+        wider = widen(certificate)
+        if wider is not None:
+            certificate, narrowed = wider, False
+        elif fallback is not None:
+            try:
+                return fallback()
+            except Declined:
+                pass
     max_k = int(certificate["angle_rule"]["max_k"])
     circuits = {}
     linked = False
@@ -816,6 +910,13 @@ def link_sources(certificate: dict[str, Any], sources: dict[str, Any] | None = N
     out["circuits"] = circuits
     context = dict(out.get("context") or {})
     context["sources"] = _source_notes(circuits, sources)
+    if narrowed:
+        for name, circuit in circuits.items():
+            if "text" in circuit.get("source", {}):
+                context["sources"][name] = (
+                    "the program text was written by qassert from the circuit the exact engine compared: the qubits "
+                    "that are idle in both circuits were left out (context.lowering.wire_to_original_qubit), so it "
+                    "has fewer qubits than the circuit that was given; it is not the bytes of a file the user wrote")
     out["context"] = _cert._plain(context)
     ordered = {key: out[key] for key in ("qucert_version", "requires", "generator", "angle_rule", "ring_order",
                                          "circuits", "claim", "evidence", "context") if key in out}

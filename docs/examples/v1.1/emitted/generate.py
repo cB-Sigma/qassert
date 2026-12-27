@@ -37,6 +37,10 @@ def cases() -> list[tuple[str, str, tuple[str, ...], dict, str]]:
          "interval"),
         ("bell-linked-exact-state-pass", "state", ("bell",), {"target": "bell", "engine": "exact", "link": True},
          "recompute"),
+        # the exact engine compares the two wires the circuits touch; with the text, all five are kept
+        ("idle-linked-exact-equiv-pass", "equiv", ("idle_tt", "idle_s"), {"engine": "exact", "link": True}, "phase"),
+        # `cu` with a zero fourth parameter still lowers to u and gphase under the control (section 22.3)
+        ("cu-linked-exact-equiv-pass", "equiv", ("cu", "ch"), {"engine": "exact", "link": True}, "phase"),
     ]
 
 

@@ -20,7 +20,7 @@ certificates.
 
 **Versions.** Part I (sections 1 to 15) is version 1.0: Clifford+T circuits
 with angles `pi*m/2^k`, re-simulated exactly, up to 14 qubits. Part II
-(sections 16 to 27) is version 1.1, which only adds: angles of any value,
+(sections 16 to 28) is version 1.1, which only adds: angles of any value,
 Clifford circuits and CNOT+phase circuits of any width, and the text of the
 source program, from which a checker derives the gate list itself. A 1.0
 certificate is a valid 1.1 input and means what it meant; a 1.0 checker
@@ -36,7 +36,8 @@ hostile input · 12 versions and extensions · 13 emitting from qassert ·
 14 examples · 15 rationale. Part II: 16 the 1.1 file · 17 results ·
 18 `interval` · 19 `symbolic` · 20 `stabilizer-tableau` ·
 21 `phase-polynomial` · 22 the source text · 23 limits and work ·
-24 emitting 1.1 · 25 examples · 26 planned: rewrite proofs · 27 rationale.
+24 emitting 1.1 · 25 examples · 26 planned: rewrite proofs · 27 rationale ·
+28 clarifications within 1.1.
 
 # Part I: version 1.0
 
@@ -860,10 +861,13 @@ choice. Nothing here binds a checker.
   circuit's global phase -> a final `gphase`. Controls are sorted by qubit.
 - **Angles and zeros.** Every angle that was a parameter of the Qiskit circuit
   carries its `f`, also one whose float is exactly zero (`[0, 0,
-  "0000000000000000"]`; its shift is 0). A *global phase* (of the circuit, of a
-  definition, the `gamma` of a `CUGate`) whose float is exactly zero is not
-  written at all. One whose float is not zero but was read as 0 is written as
+  "0000000000000000"]`; its shift is 0). A *global phase* of the circuit or of
+  a definition whose float is exactly zero is not written at all. One whose
+  float is not zero but was read as 0 is written as
   `gphase [0, 0, f]`: no matrix is applied for it, but `delta` has to count it.
+  The `gamma` of a `CUGate` is a parameter and is always written, also when
+  it is zero: the controlled `gphase` is part of what the OpenQASM 2
+  statement `cu` lowers to (22.3, 28).
   The `gamma` of a `CUGate` and the angle of a `GlobalPhaseGate` instruction
   are written as `gphase` although qassert read them under the stricter
   tolerance of a gate angle (`8 ulp` of the angle itself, never read as 0); a
@@ -989,9 +993,11 @@ file together and to catch truncation.
 
 # Part II: version 1.1
 
-Sections 16 to 27 are version 1.1. They add to sections 1 to 15 and change
+Sections 16 to 28 are version 1.1. They add to sections 1 to 15 and change
 nothing in them: a file with `"qucert_version": "1.0"` is checked exactly as
-before, and a 1.1 checker returns for it what a 1.0 checker returns.
+before, by part I alone, and a 1.1 checker returns for it what a 1.0 checker
+returns (16.1). Section 28 lists the clarifications made to this part since
+it was first written.
 
 Version 1.0 had three weaknesses. A checker re-simulated every circuit in an
 exact ring, so nothing wider than 14 qubits (7 for an equivalence) had a
@@ -1011,7 +1017,8 @@ section 1). Version 1.1 adds:
 Contents of part II: 16 the 1.1 file · 17 results and three-valued tests ·
 18 `interval` · 19 `symbolic` · 20 `stabilizer-tableau` ·
 21 `phase-polynomial` · 22 the source text · 23 limits and work · 24 emitting
-from qassert · 25 examples · 26 planned: rewrite proofs · 27 rationale.
+from qassert · 25 examples · 26 planned: rewrite proofs · 27 rationale ·
+28 clarifications.
 
 ## 16. The 1.1 file
 
@@ -1036,14 +1043,45 @@ more top-level member:
 
 A generator SHOULD write version 1.0 whenever a file uses nothing of part II.
 
-**Order of checks.** A checker MUST look at `qucert_version`, at the names of
-the top-level members and at `requires` before it validates anything else, and
-return `unsupported` (`version`, `unknown_member`, `feature`) if it does not
-know one of them. That is what lets a minor version add syntax: a 1.0 checker
+**Which part applies.** The minor version decides, and nothing else:
+
+- A file with `"qucert_version": "1.0"` is checked by part I alone. What
+  part II adds is, to part I, what any unknown extension is: the member
+  `requires` is `unsupported` (`unknown_member`), a 1.1 evidence type is
+  `unsupported` (`evidence_type`); an angle object and a `num_qubits` above
+  64 are `malformed` (sections 4 and 11), as they always were. None of these
+  can be `valid`.
+- A file with minor version 1 or higher is checked by parts I and II.
+  `requires` is required in it (`malformed` without it), also when the list
+  is empty. A minor version above 1 is processed by the rules of 1.1
+  (section 12); what such a file has that 1.1 does not define is answered
+  member by member, as `unsupported`.
+
+**Order of checks.** A checker MUST decide the following, in this order,
+before it validates anything else:
+
+1. `qucert_version`: `malformed` if it is not a string of the form
+   `<major>.<minor>` (decimal digits, no leading zeros), `unsupported`
+   (`version`) if the major version is not 1;
+2. the names of the top-level members: one that this document does not
+   define is `unsupported` (`unknown_member`);
+3. in a file with minor version 1 or higher, if `requires` is a list: a
+   string in it that is not in the table above is `unsupported` (`feature`),
+   also when the list is malformed in some other way (unsorted, a repeat, an
+   element that is not a string);
+4. then the rest: a missing member and a `requires` that is not a sorted
+   list of distinct feature names are `malformed`, and so on as in section 10.
+
+That is what lets a minor version add syntax: a 1.0 checker
 meets the member `requires`, which section 2 does not define, and answers
 `unsupported` (`unknown_member`) before it reads an angle or a qubit number
 that it would call malformed. (Section 10 recommends this order already; from
 1.1 on it is required.)
+
+**Unknown members.** The rule of section 2 holds for every object of part II
+as well: a member this document does not define, in an angle object, in
+`evidence`, in a witness or in a `source`, is `unsupported`
+(`unknown_member`), not `malformed`.
 
 ### 16.2 Evidence types
 
@@ -1052,13 +1090,16 @@ that it would call malformed. (Section 10 recommends this order already; from
 | `recompute`, `phase`, `row_phases`, `witness` (1.0) | as in section 8 | `[m, k]`, `[m, k, f]` only | all | 64 (limits of section 11) |
 | `interval` | `state` (targets `circuit`, `probabilities`); `equivalence` with `compare: "unitary"` | all | all | 64 (limits of section 23) |
 | `symbolic` | `equivalence`, verdict `pass` | all | all | 64 (limits of section 23) |
-| `stabilizer-tableau` | `state` (targets `circuit`, `probabilities`); `equivalence` | `[m, k]`, `[m, k, f]` with `k <= 1` | Clifford form (20.2) | 16384 |
+| `stabilizer-tableau` | `state` (targets `circuit`, `probabilities`); `equivalence` | `[m, k]`, `[m, k, f]` with `k <= 1`; any angle for a `gphase` without controls | Clifford form (20.2) | 16384 |
 | `phase-polynomial` | `equivalence` | all | `x`, `cx`, `swap`, diagonal (21.1) | 16384 |
 
-A 1.0 evidence type in a file that has an angle in radians or a wide circuit
-is `malformed`; so is a 1.1 evidence type in a 1.0 file, and a combination of
-claim and evidence that this table does not have. A gate outside the gate set
-of the evidence type is `invalid` (`gate_set`).
+In a 1.1 file, a 1.0 evidence type together with an angle in radians or a
+wide circuit is `malformed`; so is a combination of claim and evidence that
+this table does not have (for example a `stabilizer-tableau` equivalence with
+`up_to_global_phase: false` and `compare: "unitary"`, 20.6). A 1.1 evidence
+type in a 1.0 file is `unsupported` (`evidence_type`): that file is checked
+by part I (16.1). A gate outside the gate set of the evidence type is
+`invalid` (`gate_set`).
 
 The claims are those of section 8, with the same members, the same distances
 and the same pass and fail tests. Only how a checker convinces itself is new.
@@ -1081,7 +1122,10 @@ Besides `[m, k]` and `[m, k, f]` (section 4), an angle may be
 | `rad` | A Rational `r` of section 3 with `|r| < 2^32` whose denominator is a power of two, at most `2^1100` (`malformed` otherwise): the exact angle is `r` radians (not a multiple of pi). |
 | `f` | Optional: the Float64 the angle was read from. Its value MUST equal `r` exactly (`malformed` otherwise). |
 
-No other member is allowed. A double is a rational number with a power of
+A member other than these two is `unsupported` (`unknown_member`, 16.1). The
+comparison of `f` with `r` is one of values: for `r = 0` both zeros
+(`0000000000000000` and `8000000000000000`) are accepted. A double is a
+rational number with a power of
 two of at most `2^1074` as denominator, so every angle a program can hold has
 this form, exactly, and so has half of it. (Other denominators are excluded
 because they buy nothing and would make the exact sums of section 21 as
@@ -1166,7 +1210,7 @@ the answer is further from the threshold than that."
 
 | member | meaning |
 |---|---|
-| `precision` | `p`, a small integer, `64 <= p <= 384`: numbers are integers in units of `2^-p`. |
+| `precision` | `p`, a small integer, `64 <= p <= 384`: numbers are integers in units of `2^-p`. Below 64 (or not an integer) it is `malformed`; above 384 it is a limit (`unsupported`, `resource_limit`, section 23). |
 | `phase` | Equivalence, verdict `pass`, `up_to_global_phase: true` only (required there, forbidden elsewhere): `[re, im]`, two Integers; the complex number `c~ = (re + i im) / 2^p`. |
 | `witness` | Equivalence, verdict `fail` only (required there): `x`, `y`, `s` as in section 8.2. |
 
@@ -1257,9 +1301,12 @@ conformant; the reference procedure is the one just described.
 ### 18.4 State claims
 
 Requirements (`malformed` otherwise): the target is `probabilities` or a
-`circuit` with exactly `k` wires; if `k < n` then `n = num_qubits` (no
+`circuit` with exactly `k` wires; if `k < n` then `n = num_qubits`, for
+either kind of target (no
 ancillas: the bounds of section 8.1 for a reduced state need a normalised
-state, and only a state without post-selection is known to be one).
+state, and only a state without post-selection is known to be one; the rule
+is applied to `probabilities` as well, so that one condition covers every
+claim about fewer qubits than the circuit has).
 
 Let `v` be the fixed-point state of the circuit from `|0...0>` (the integer
 `2^p` at index 0) and `t~` that of the target circuit; let `e_c`, `e_t` be
@@ -1308,7 +1355,8 @@ column `x` is the simulation from the integer `2^p` at index `x`.
 **Pass.** `c~` is `phase`, or 1 when the phase counts. Let
 `kappa = | |c~|^2 - 1 |` (exact), `Q = sum_{x,y} |U~_b[y,x] - c~ U~_a[y,x]|^2`
 (exact) and `e = 2^ceil(n/2) * (2 e_a + e_b)`. If `kappa > 1`: `invalid`
-(`not_proven`). Otherwise
+(`not_proven`). Otherwise (`phase` is used as given whatever its modulus,
+also `[0, 0]`: `kappa` accounts for it)
 
 - **proven**: `tau - e - kappa >= 0` and `Q <= (tau - e - kappa)^2`;
 - **refuted**: `tau + e - kappa < 0`, or `Q > (tau + e - kappa)^2`.
@@ -1359,7 +1407,7 @@ and gates outside section 21.
 
 | member | meaning |
 |---|---|
-| `symbols` | `w_1, ..., w_s`, Rationals, `1 <= s <= 8`: the values of the symbols `phi_1, ..., phi_s`, in radians. |
+| `symbols` | `w_1, ..., w_s`, Rationals, `1 <= s <= 8`: the values of the symbols `phi_1, ..., phi_s`, in radians. An empty list is `malformed`; more than 8 symbols is a limit (`unsupported`, `resource_limit`, section 23). A symbol is any Rational of section 3: the power-of-two rule of 16.3 is for `rad` only. |
 | `coefficients` | One list of `s` small integers (`|c| <= 2^20`) per angle of the form `{"rad": ...}`, in this order: the angles of circuit `a` (the claim's `a`) in gate order and, within a gate, in the order of `a`; then those of circuit `b`. |
 
 ### 19.1 The relation
@@ -1493,8 +1541,11 @@ A gate is in *Clifford form* if it is in the table below; the table gives
 primitives, in the order they are applied, whose product is the gate up to a
 global phase. `S^j` is `S` applied `j mod 4` times. For an angle `[m, k]` or
 `[m, k, f]` with `k <= 1`, `j(angle) = m * 2^(1-k) mod 4` (the angle is
-`j pi/2` modulo `2 pi`); an angle with `k >= 2` or of the form `{"rad": ...}`
-is not in Clifford form.
+`j pi/2` modulo `2 pi`). A gate of the table that needs a `j` and has an
+angle with `k >= 2` or of the form `{"rad": ...}` is not in Clifford form.
+The one gate of the table that needs no `j` is `gphase` without controls: it
+is in Clifford form with any angle of the format (`[m, k]` and `[m, k, f]`
+with any `k`, and `{"rad": ...}`), and contributes no primitive.
 
 | gate | primitives |
 |---|---|
@@ -1512,16 +1563,28 @@ is not in Clifford form.
 | `rzz(t)` | `CX(q0, q1) S^j(q1) CX(q0, q1)`, `j = j(t)` |
 | `r(t, f)` | `S^(-j(f))(q)`, then `rx(t)`, then `S^(j(f))(q)` |
 | `u(t, f, l)` | `S^(j(l))(q)`, then `ry(t)`, then `S^(j(f))(q)` |
-| `gphase(g)` without controls | nothing |
+| `gphase(g)` without controls, any angle `g` | nothing |
 | `x` with one control `c` | `CX(c, q)` |
 | `z` with one control `c` | `H(q) CX(c, q) H(q)` |
 | `y` with one control `c` | `S^3(q) CX(c, q) S(q)` |
 
 A control with value 0 puts `H(c) S^2(c) H(c)` (an `x` on the control)
 before and after. Every other gate (`t`, `tdg`, any other controlled gate,
-a controlled `gphase`) is outside the gate set, also when it happens to be a
-Clifford operation: `invalid` (`gate_set`). The table is deliberately
-syntactic; a generator rewrites what it wants covered.
+a controlled `gphase` with any angle) is outside the gate set, also when it
+happens to be a Clifford operation: `invalid` (`gate_set`). The table is
+deliberately syntactic; a generator rewrites what it wants covered.
+
+*Why any angle for a global phase.* A tableau determines a unitary only up to
+a phase, and every claim this evidence type can prove is blind to one: a
+state claim has `up_to_global_phase: true` (20.5), an equivalence is up to a
+global phase or `measured`, or a fail that holds for either value (20.6); a
+pass claim in which the phase counts is `malformed` with this evidence. So an uncontrolled
+`gphase` changes no test, whatever its angle, and a circuit that has one
+(a `QuantumCircuit` with a `global_phase`, say) keeps its certificate. With
+a control it is a relative phase, `diag(1, e^(ig))` on the control, which
+the table does not have: a generator writes `p`, `s` or `z` instead. Angles
+of an uncontrolled `gphase` still count for `delta` (section 9) and for the
+ring order (section 6) like any other angle.
 
 ### 20.3 Stabilizer states and post-selection
 
@@ -1556,7 +1619,9 @@ The inverse of a gate is the following gates, under the same controls:
 `z(q0)`, `z(q1)`; `p`, `rz`, `rx`, `ry`, `rzz`, `gphase`: the angle negated;
 `r(t, f)`: `r(-t, f)`; `u(t, f, l)`: `u(-t, -l, -f)`. The inverse of a
 circuit is the inverses of its gates in reverse order. (A negated angle is
-`[-m, k]`; it takes no part in `delta`.)
+`[-m, k]`, or `{"rad": -r}` for the only angle in radians that Clifford form
+allows, that of an uncontrolled `gphase`, whose inverse contributes nothing
+either; a negated angle takes no part in `delta`.)
 
 ### 20.5 State claims
 
@@ -1684,7 +1749,8 @@ least `sqrt(2)`; the measured distance too.
 With `Delta_p = theta_p(b) - theta_p(a) = (r_p, d_p)` for every mask `p`:
 
 1. every `r_p` MUST be 0;
-2. the *residue* is the set of `p` with `d_p` not an even integer, with
+2. the *residue* is the set of `p` with `d_p` not an even integer (it is
+   defined from the `d_p` alone, whether or not step 1 holds), with
    `d_p` reduced modulo 2 to `m_p / 2^(k_p)` in lowest terms. For every
    non-empty set `M` of input qubits, let
 
@@ -1725,11 +1791,13 @@ for `p = 64, 128, 256, 384` until one decides; if none does:
 the gates of both circuits, so their rational part can exceed the `2^32` of
 16.3; within the limits of section 23 it stays below `2^60` (a gate adds
 less than `3 * 2^32` in absolute value to `Phi(x)`), and `TRIG` holds as
-stated for `|r| < 2^64`.
+stated for `|r| < 2^64`. A checker is never asked for `TRIG` outside that
+range; one that finds itself there has an internal error (section 10), not a
+verdict.
 
 | claim | evidence | test |
 |---|---|---|
-| `measured`, pass | no witness | `tau >= 0` and equal linear parts |
+| `measured`, pass | no witness | `tau >= 0` and equal linear parts (21.3 is not applied) |
 | `unitary`, pass, `up_to_global_phase: true` | no witness | `tau >= 0`, equal linear parts, equal phases (21.3) |
 | `unitary`, pass, `up_to_global_phase: false` | no witness | the same, and `cos(g) >= 1 - tau^2/2` for `g = gamma_b - gamma_a` (that is `|e^(ig) - 1| <= tau`) |
 | `unitary`, fail | no witness | `tau < 0`, or: different linear parts and `tau^2 < 2` |
@@ -1764,7 +1832,7 @@ checker derives the gate list from that text by the rules of this section.
 
 | member | meaning |
 |---|---|
-| `text` | Optional (feature `source-text`). The complete program, a JSON string. With it, `format` MUST be `"qasm2-flat"`, and `sha256` and `size` are those of the UTF-8 bytes of `text`. |
+| `text` | Optional (feature `source-text`). The complete program, a JSON string. With it, `format` MUST be `"qasm2-flat"` (`malformed` otherwise), and `sha256` and `size` are those of the UTF-8 bytes of `text`. Without a `text`, `"format": "qasm2-flat"` is a name like any other and nothing is lowered. |
 
 A checker MUST, for every circuit with a `text`:
 
@@ -1808,12 +1876,30 @@ tokens would otherwise read as one, and is not allowed inside a token:
 | string | `"qelib1.inc"`, exactly these characters |
 | punctuation | `[` `]` `(` `)` `,` `;` `->` `+` `-` `*` `/` |
 
+A character at which none of these starts (`_`, `"` before anything else
+than `qelib1.inc"`, `{`, `=`, ...) puts the text outside the profile.
+Greedy means that the tokens are decided by the characters alone, before any
+grammar:
+
+- `OPENQASM2.0;` is the word `OPENQASM2` and the number `.0`, not the header:
+  outside the profile. The header needs white space (or a comment) between
+  `OPENQASM` and `2.0`. Likewise `qregq[1];` is the word `qregq`.
+- `rx(pi)q[0];`, `include"qelib1.inc";` and `measure q->c;` need no white
+  space: no token can absorb the next character.
+- a run of digits, `.` and exponent that forms a number is one token however
+  long it is; if it has more than 64 characters it is not a token of the
+  profile and the text is outside (it is not split into shorter numbers).
+- `1e` and `1e+` are the number `1` followed by the word `e` (and `+`):
+  the exponent part belongs to a number only when it is complete.
+
 An *integer* is a number token of the form `0` or `[1-9][0-9]{0,8}` (no sign,
-no leading zero, at most 9 digits). A *statement* is the (non-empty) run of
+no leading zero, at most 9 digits; `1.0`, `1e0` and `01` are not integers).
+A *statement* is the (non-empty) run of
 tokens before a `;`; the last token of the text is a `;`. In order:
 
-1. `OPENQASM 2.0` (required, first: the word `OPENQASM` and the number token
-   `2.0`);
+1. `OPENQASM 2.0` (required, first: exactly two tokens, the word `OPENQASM`
+   and the number token `2.0`; `2`, `2.00` and `2.0e0` are other tokens and
+   outside the profile);
 2. optionally `include "qelib1.inc"` (second; the file is not read: the
    gates are those of 22.3, with or without this statement);
 3. any number of the following, in any order except as noted.
@@ -1822,23 +1908,37 @@ tokens before a `;`; the last token of the text is a `;`. In order:
 |---|---|
 | `qreg NAME [ SIZE ]` | declares `SIZE >= 1` qubits; they are numbered consecutively in the order of the declarations, starting at 0. Every `qreg` comes before the first `barrier`, `measure` or gate statement (`id` included). At most 16384 qubits in all, at least 1. |
 | `creg NAME [ SIZE ]` | declares classical bits (`SIZE >= 1`); otherwise ignored. |
-| `barrier ARGS` | ignored (its operands must be qubit operands). |
-| `measure QARG -> CARG` | one qubit operand and one classical operand: both a single bit, or both whole registers of equal size. The qubits become *measured*; nothing else happens. |
-| `GATE ARGS` or `GATE ( EXPRS ) ARGS` | a gate of 22.3; `EXPRS` is one or more expressions of 22.2 separated by commas (`GATE ( )` is outside the profile) |
+| `barrier ARGS` | ignored. Its operands must be one or more qubit operands; nothing else is asked of them: they may repeat, overlap, be whole registers of different sizes and name measured qubits. |
+| `measure QARG -> CARG` | one qubit operand and one classical operand: both a single bit, or both whole registers of equal size. The qubits become *measured*; nothing else happens. A qubit may be measured more than once, and classical bits are not tracked (two measurements may write the same bit). |
+| `GATE ARGS` or `GATE ( EXPRS ) ARGS` | a gate of 22.3. A gate with parameters in the table of 22.3 has the second form, with exactly that many expressions of 22.2 separated by commas; a gate without parameters has the first form, without parentheses (`h() q[0]` and `h(1) q[0]` are outside the profile, and so is `GATE ( )` for every gate). |
 
 The first word of a statement decides which row applies; `SIZE` and `INDEX`
-are integers. `NAME` is a word that starts with a lower-case letter, declared
-once (`qreg` and `creg` share one name space). An operand is `NAME` (the
+are integers. `NAME` is a word that starts with a lower-case letter and is
+not reserved, declared once (`qreg` and `creg` share one name space). The
+*reserved words* are
+
+- the keywords and functions of OpenQASM 2.0: `OPENQASM`, `include`, `qreg`,
+  `creg`, `gate`, `opaque`, `barrier`, `measure`, `reset`, `if`, `U`, `CX`,
+  `pi`, `sin`, `cos`, `tan`, `exp`, `ln`, `sqrt`;
+- every statement name of the table in 22.3 (`id`, `x`, ..., `cu`);
+- the remaining gate names of `qelib1.inc`: `u0`, `rxx`, `rccx`, `rc3x`,
+  `c3sqrtx`.
+
+A declaration of a reserved word (`qreg pi[1];`, `creg x[2];`,
+`qreg gate[3];`) is outside the profile, so a word in an operand position is
+never also a keyword or a gate, and no reader has to choose. Names are case
+sensitive (`qreg cX[1];` is allowed). An operand is `NAME` (the
 whole register) or `NAME [ INDEX ]` with `INDEX < SIZE`; `ARGS` is one or
 more operands separated by commas; a qubit operand names a `qreg`, a
 classical operand a `creg`. A gate whose operands include whole registers is
 applied once for each index `i = 0, 1, ..., SIZE - 1`, in this order, with
 every whole register replaced by its `i`-th qubit; all whole registers in
 one statement have the same size. The operands of one application are
-distinct qubits. A gate (`id` included) on a measured qubit is outside the
+distinct qubits. (These two rules are for gates; a `barrier` is not
+applied.) A gate (`id` included) on a measured qubit is outside the
 profile (measurements are final). Everything else (an empty statement, `gate`
-and `opaque` definitions, `reset`, `if`, other includes) is outside the
-profile.
+and `opaque` definitions, `reset`, `if`, other includes, a second
+`OPENQASM` or `include` statement) is outside the profile.
 
 **Bounded work.** A program of a few bytes can stand for many gates
 (`cx a, b;` on two registers of 8192 qubits). A checker compares the result
@@ -1855,7 +1955,10 @@ Grammar, on the tokens of 22.1 (`pi` is the word `pi`):
     atom := ('-' | '+')* (NUMBER | 'pi' | '(' expr ')')
     NUMBER := (DIGITS ['.' [DIGITS]] | '.' DIGITS) [('e' | 'E') ['+' | '-'] DIGITS]
 
-Parentheses are nested at most 32 deep (outside the profile beyond).
+Parentheses are nested at most 32 deep (outside the profile beyond). The
+parentheses counted are those of `atom`; the pair around the parameter list
+of a gate is not one of them: `rx((((1)))) q[0]` has depth 3, and 32 pairs
+around the `1` are allowed where 33 are not.
 
 Evaluation is in IEEE 754 binary64 with round-to-nearest-even: a `NUMBER` is
 the double nearest to its decimal value (correctly rounded, as
@@ -1869,7 +1972,9 @@ are outside the profile, also when a later operation would give a finite
 value (`1/1e999`). Functions and `^` are outside the profile.
 
 The resulting double is read as an angle by 16.3 (with the `gphase`
-tolerance only for the fourth parameter of `cu`).
+tolerance only for the fourth parameter of `cu`). A double that 16.3 puts
+outside the format (rule 3 with `|X| >= 2^32`) puts the text outside the
+profile (`source_profile`).
 
 ### 22.3 Gates
 
@@ -1891,7 +1996,13 @@ have value 1 and are written to `c` sorted by qubit.
 | `u2` | f, l | t | `u([1, 1], f, l)`: the first angle is exactly `pi/2`, without `f` |
 | `cp`, `cu1`; `crz`; `crx`; `cry` | 1 | c, t | `p`; `rz`; `rx`; `ry` with one control |
 | `cu3` | th, f, l | c, t | `u(th, f, l)` with one control |
-| `cu` | th, f, l, g | c, t | `u(th, f, l)` with one control, then `gphase(g)` with the same control |
+| `cu` | th, f, l, g | c, t | `u(th, f, l)` with one control, then `gphase(g)` with the same control: always two gates, also when `g` is zero (then `gphase([0, 0, f])`) |
+
+A statement produces exactly the gates of its row, for every value of its
+parameters: nothing is merged, simplified or left out because an angle is
+zero (`rz(0) q[0]` is the gate `rz([0, 0, f])`; only `id` produces none). A
+generator that wants a program text to be the source of a gate list (S3a)
+has to write the gate list this table gives, gate for gate.
 
 The matrices are those of section 4, not those of any `qelib1.inc`: for
 example `rz(th)` here is `diag(e^(-i th/2), e^(i th/2))` and `u1(l)` is
@@ -1958,16 +2069,22 @@ and `n` its number of wires:
 - `terms(c)`: 1 for every `x` and `swap`; for a diagonal gate, the number of
   terms 21.1 adds: `2^m - 1` for each product of `m >= 1` functions, 1 for
   `m = 0` (so `rz` with `j` controls counts `(2^j - 1 or 1) + 2^(j+1) - 1`);
-- `monomials`: for a pass claim with equal linear parts, the number of pairs
-  `(p, M)` that 21.3 enumerates,
+- `monomials`: for a pass claim with `compare: "unitary"` and equal linear
+  parts, the number of pairs `(p, M)` that 21.3 enumerates,
   `sum over residue p of sum_{i=1..min(w_p, k_p+1)} binomial(w_p, i)` with
-  `w_p` the weight of `p`; 0 otherwise.
+  `w_p` the weight of `p`; 0 otherwise (a fail claim, a `measured` claim,
+  different linear parts). It does not depend on `tau` or on whether every
+  `r_p` is 0: the residue is defined from the `d_p` alone (21.3).
 
 As in section 11, a checker MUST NOT refuse a certificate for work when `W`
-is within its budget and MUST NOT return `valid` when it is not. `terms` and
+is within its budget and MUST NOT return `valid` when it is not. `W` is a
+function of the certificate, not of how far a checker gets: the `sel` of a
+`stabilizer-tableau` state claim counts every `SELECT` of 20.5, also those a
+checker skips after one has returned probability 0. `terms` and
 `monomials` are known only after the canonical forms are built; a checker
 charges them as they arise, and building the canonical forms costs
-`terms * L(n)` at most.
+`terms * L(n)` at most. Likewise `Pq` is known only as the entries of a
+`probabilities` target are read.
 
 ## 24. Emitting 1.1 certificates from qassert (informative)
 
@@ -2027,6 +2144,22 @@ charges them as they arise, and building the canonical forms costs
   the text only on request (`Request(link_source=True)`,
   `--certificate-source`), because it becomes a 1.1 file that a 1.0 checker
   does not accept.
+- **Gate lists follow 22.3.** So that a caller's text can be the source,
+  qassert writes the gate list that 22.3 gives for the gates it recognises:
+  in particular a `CUGate` is `u` with one control followed by the
+  controlled `gphase`, also when its fourth parameter is zero.
+- **Idle wires.** The exact engine compares two circuits on the wires that
+  at least one of them touches (section 13), so its certificate can have
+  fewer wires than the caller's program, and no program with the caller's
+  `qreg` lowers to it. When a source text is asked for, qassert therefore
+  puts the idle wires back: the gate lists are renumbered to the full
+  register, and the evidence is carried over (a `phase` power is unchanged;
+  `row_phases` are repeated for the rows that differ only in idle bits; a
+  witness keeps its bits on the original qubits, with 0 on the idle ones).
+  This is done when the wider certificate stays within the limits of
+  section 11; otherwise the 1.1 evidence types are tried on the circuits as
+  given, and if none proves the verdict the narrow certificate is kept and
+  `context.sources` says that its text is not the caller's and why.
 
 ## 25. Examples (1.1)
 
@@ -2140,3 +2273,54 @@ subset that needs no semantics beyond a table: no scoping, no parameter
 substitution, no classical control. Everything else can be exported to it,
 and the exported text is something a person can read and another tool can
 load.
+
+## 28. Clarifications within 1.1
+
+The points below were open to more than one reading when part II was first
+written; an independent checker (qucert) found them by implementing the
+text. Each is now settled in the section named, in favour of the reading
+that is sound and rejects rather than guesses. They are clarifications: the
+version stays 1.1, no certificate that a conformant generator issued under
+the earlier text changes its status, and the examples of section 25 are
+unchanged.
+
+| point | settled as | section |
+|---|---|---|
+| a 1.1 evidence type or `requires` in a 1.0 file | the file is checked by part I alone: `unsupported` (`evidence_type`, `unknown_member`), not `malformed` | 16.1, 16.2 |
+| minor version 1 or higher | `requires` is required, also when empty; a minor above 1 is processed by the rules of 1.1 | 16.1 |
+| order of the first checks | version, unknown top-level member, unknown feature (also in an otherwise malformed list), then the rest | 16.1 |
+| an unknown member of an angle object, of `evidence`, of a witness, of a `source` | `unsupported` (`unknown_member`) | 16.1, 16.3 |
+| `{"rad": 0, "f": negative zero}` | accepted: the values are equal | 16.3 |
+| `precision` out of range | below 64 `malformed`, above 384 `unsupported` (`resource_limit`) | 18 |
+| `interval`, state claim with `k < n` | no ancillas, for a `probabilities` target as for a circuit target | 18.4 |
+| `interval`, equivalence pass, modulus of `phase` | used as given; `kappa` accounts for it | 18.5 |
+| number and form of symbols | none `malformed`, more than 8 `unsupported` (`resource_limit`); any Rational | 19 |
+| `gphase` in `stabilizer-tableau` evidence | without controls: no primitive, with any angle (`k >= 2` and `{"rad": ...}` included); with controls: outside the gate set, with any angle | 16.2, 20.2, 20.4 |
+| `phase-polynomial`: when `monomials` counts | pass claims with `compare: "unitary"` and equal linear parts, whatever `tau` and the `r_p`; not `measured` claims | 21.3, 21.4, 23 |
+| `TRIG` for `|r| >= 2^64` | cannot arise within the limits; an internal error, not a verdict | 21.4 |
+| work `W` of a tableau state claim, and `Pq` | a function of the certificate: skipped `SELECT`s count; charged as the entries are read | 23 |
+| source `format` | a `text` needs `qasm2-flat` (`malformed` otherwise); the name without a text is only a name | 22 |
+| tokens | greedy, decided before the grammar: `OPENQASM2.0` is not the header; a number of more than 64 characters is outside the profile | 22.1 |
+| register names | not a reserved word: OpenQASM 2.0 keywords and functions, the statement names of 22.3, the other gate names of `qelib1.inc` | 22.1 |
+| `barrier` operands | one or more qubit operands; repeats, different register sizes and measured qubits are allowed | 22.1 |
+| repeated measurement | allowed; classical bits are not tracked | 22.1 |
+| parentheses of a gate without parameters | none: `h() q[0]` is outside the profile | 22.1 |
+| nesting depth of parentheses | counts the parentheses of `atom`, not the pair of the parameter list | 22.2 |
+| a parameter of magnitude `2^32` or more that is not read as `[m, k, f]` | the text is outside the profile (`source_profile`) | 22.2 |
+| `cu` with a zero fourth parameter, zero angles in general | every statement produces exactly the gates of its row; `cu` always its `gphase` | 22.3 |
+
+Readings of part I that conformant checkers share, recorded here because
+part I itself is not edited: the nesting depth of section 11 counts
+containers, the certificate object being depth 1; the 5000 characters of an
+Integer string include a minus sign; the `m` of an angle satisfies
+`|m| < 2^63`; `generator`, when present, has string members `name` and
+`version` and may have others; a `circuit` target's `logical_qubits` equals
+the number of compared qubits; when a target circuit leaves a target ancilla
+outside `|0>`, neither verdict is proven; evidence of a known type that is
+not the form the claim takes is `malformed`; and a source file passed for a
+circuit without a `source` member is `source_mismatch`.
+
+Two changes on the generator's side accompany these (section 24): qassert's
+gate list for a `CUGate` always has the controlled `gphase`, and a
+certificate of the exact engine that is given a source text keeps the idle
+wires of the caller's register.

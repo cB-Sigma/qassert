@@ -11,9 +11,10 @@ Certificates for [part II of the specification](../../certificates.md#part-ii-ve
   `emitted/sources/`; `python docs/examples/v1.1/emitted/generate.py`
   regenerates them byte for byte. Every circuit in them carries its program
   text: the bytes of the source file where a file was given, a program written
-  by qassert for a named target state. `bell-linked-exact-state-pass.json` is a
-  certificate of the exact engine (1.0 evidence `recompute`) with the program
-  text added on request, which makes it a 1.1 file.
+  by qassert for a named target state. `bell-linked-exact-state-pass.json`,
+  `idle-linked-exact-equiv-pass.json` and `cu-linked-exact-equiv-pass.json` are
+  certificates of the exact engine (1.0 evidence) with the program text added
+  on request, which makes them 1.1 files.
 
 A 1.0 checker answers `unsupported` (`unknown_member`: `requires`) for every
 file here. All files fit `schemas/qucert-v1.1.schema.json`.
@@ -30,3 +31,5 @@ file here. All files fit `schemas/qucert-v1.1.schema.json`.
 | `ghz70-stabilizer-subset-fail` | `stabilizer-tableau` | qubits 0 and 69 of it are not `|00>` |
 | `rx-interval-state-pass` | `interval` | outcome probabilities of `rx(0.3)|0>` within `1e-4` of `8009/8192`, `183/8192` |
 | `bell-linked-exact-state-pass` | `recompute` | a 1.0 proof with the program text |
+| `idle-linked-exact-equiv-pass` | `phase` | `t t = s` on qubit 3 of 5, then `cx`: the exact engine compares the two touched wires, the certificate with the text keeps all five |
+| `cu-linked-exact-equiv-pass` | `phase` | `cu(pi/2, 0, pi, 0)` is `ch`; the gate list has the controlled `gphase` of zero that the statement `cu` lowers to |

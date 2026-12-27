@@ -777,7 +777,7 @@ def test_emitted_examples_regenerate_byte_for_byte(tmp_path):
     spec.loader.exec_module(module)
     written = module.generate(tmp_path)
     committed = _examples("emitted")
-    assert sorted(p.name for p in written) == [p.name for p in committed] and len(committed) == 12
+    assert sorted(p.name for p in written) == [p.name for p in committed] and len(committed) == 14
     for path in committed:
         assert (tmp_path / path.name).read_bytes() == path.read_bytes(), (
             f"{path.name} differs from what qassert emits now; run python docs/examples/v1.1/emitted/generate.py"
@@ -790,8 +790,14 @@ def test_emitted_examples_regenerate_byte_for_byte(tmp_path):
             stem = circuit["source"].get("name")
             if stem:  # the bytes of the file that was given
                 assert (EXAMPLES / "emitted" / "sources" / stem).read_text(encoding="utf-8") == text
-        if certificate["evidence"]["type"] != "recompute":
+        if certificate["evidence"]["type"] == "phase":
+            assert decide_linked(certificate)
+        elif certificate["evidence"]["type"] != "recompute":
             assert decide(certificate) is True
+    idle = json.loads((EXAMPLES / "emitted" / "idle-linked-exact-equiv-pass.json").read_text(encoding="utf-8"))
+    assert idle["circuits"]["a"]["num_qubits"] == 5 and idle["context"]["lowering"]["idle_qubits_kept"] == 3
+    cu = json.loads((EXAMPLES / "emitted" / "cu-linked-exact-equiv-pass.json").read_text(encoding="utf-8"))
+    assert [g["g"] for g in cu["circuits"]["a"]["gates"]] == ["u", "gphase"]
 
 
 # --------------------------------------------------------------------------- the command line
@@ -945,3 +951,189 @@ def test_angles_in_radians_are_dyadic_and_long_targets_are_charged():
     certificate["claim"]["target"]["entries"] = [[0, [str((big - 1) // 2), str(big)]], [3, [str((big + 1) // 2), str(big)]]]
     words = big.bit_length() // 64 + 1
     assert _cert11.estimated_work(certificate) >= small + 4 * words
+
+
+# --------------------------------------------------------------------------- clarifications of section 28
+
+
+RESERVED_WORDS = ("OPENQASM include qreg creg gate opaque barrier measure reset if U CX pi sin cos tan exp ln sqrt "
+                  "id x y z h s sdg t tdg sx sxdg swap cx cy cz ch csx ccx c3x c4x cswap p u1 rz rx ry rzz u3 u u2 "
+                  "cp cu1 crz crx cry cu3 cu u0 rxx rccx rc3x c3sqrtx").split()
+
+
+def test_reserved_words_are_not_register_names():
+    assert _certsource.RESERVED == set(RESERVED_WORDS)
+    for word in RESERVED_WORDS:
+        if not word[0].islower():
+            continue  # never a name: names start with a lower-case letter
+        for text in (HEADER + f"qreg {word}[1];\n", HEADER + f"qreg q[1];\ncreg {word}[1];\n"):
+            with pytest.raises(_certsource.OutOfProfile):
+                _certsource.lower(text, 10)
+    for name in ("pI", "hh", "cX", "qreg1", "iF", "u4", "openqasm"):
+        assert _certsource.lower(HEADER + f"qreg {name}[2];\ncreg c_{name}[2];\nh {name}[1];\n", 10) == (
+            2, [{"g": "h", "q": [1]}])
+    # the header is two tokens; greedy tokens make `OPENQASM2.0` one word and a number
+    for head in ("OPENQASM2.0;", "OPENQASM 2;", "OPENQASM 2.0e0;", "OPENQASM 2 .0;"):
+        with pytest.raises(_certsource.OutOfProfile):
+            _certsource.lower(head + "\nqreg q[1];\n", 10)
+    # barrier operands may repeat, differ in size and be measured; a gate without parameters has no parentheses
+    assert _certsource.lower(HEADER + "qreg a[1];\nqreg b[2];\ncreg c[1];\nmeasure a -> c;\nmeasure a[0] -> c[0];\n"
+                             "barrier a, b, b[0], a[0];\n", 10) == (3, [])
+    for body in ("qreg q[1];\nh() q[0];\n", "qreg q[1];\nh(1) q[0];\n", "qreg q[1];\nrx() q[0];\n",
+                 "qreg q[1];\nrx(4294967296) q[0];\n", "qreg q[1];\nrx(" + "(" * 33 + "1" + ")" * 33 + ") q[0];\n"):
+        with pytest.raises(_certsource.OutOfProfile):
+            _certsource.lower(HEADER + body, 10)
+    assert _certsource.lower(HEADER + "qreg q[1];\nrx(" + "(" * 32 + "1" + ")" * 32 + ") q[0];\n", 10)[0] == 1
+
+
+def test_the_gate_list_of_cu_is_the_lowering_of_section_22_3():
+    from qiskit import qasm2
+    from qiskit.circuit.library import CUGate
+
+    zero = struct.pack(">d", 0.0).hex()
+    text = HEADER + "qreg q[2];\ncu(pi/2,0,0,0) q[0],q[1];\n"
+    n, gates = _certsource.lower(text, 10)
+    assert [g["g"] for g in gates] == ["u", "gphase"]
+    assert gates[1] == {"g": "gphase", "q": [], "c": [[0, 1]], "a": [[0, 0, zero]]}
+    circuit = qasm2.loads(text, custom_instructions=qasm2.LEGACY_CUSTOM_INSTRUCTIONS)
+    # the exact engine and the 1.1 lowering both write the two gates, so the caller's text is the source
+    assert _cert11.lower(circuit, "circuit") == (n, gates)
+    sources = {name: cert_module.source_info(text, "openqasm2") for name in ("a", "b")}
+    linked = qassert.equiv(circuit, circuit.copy(), engine="exact",
+                           certificate=Request(link_source=True, sources=sources)).certificate
+    assert linked["evidence"]["type"] == "phase"
+    for name in ("a", "b"):
+        assert linked["circuits"][name]["gates"] == gates
+        assert linked["circuits"][name]["source"]["text"] == text
+        assert "byte for byte" in linked["context"]["sources"][name]
+    assert decide_linked(linked)
+    # without a text of the caller, the exported program is a `cu` statement that lowers back
+    qc = QuantumCircuit(3)
+    qc.append(CUGate(math.pi / 2, 0.0, math.pi / 4, 0.0), [2, 0])
+    qc.append(CUGate(0.3, 0.0, 0.0, math.pi / 8), [0, 1])
+    n, gates = _cert11.lower(qc, "circuit")
+    exported = _certsource.export(n, gates)
+    assert exported.count("cu(") == 2 and "cu3" not in exported
+    assert _certsource.lower(exported, 10) == (n, gates)
+    back = qasm2.loads(exported, custom_instructions=qasm2.LEGACY_CUSTOM_INSTRUCTIONS)
+    assert np.allclose(Operator(back).data, Operator(qc).data)
+    # a controlled u that is not followed by its phase is still a cu3
+    assert "cu3(" in _certsource.export(2, gates[:1] and [dict(gates[0], q=[0], c=[[1, 1]])])
+
+
+def decide_linked(certificate):
+    """A linked certificate of the exact engine (1.0 evidence in a 1.1 file): hashes, `requires`, the source texts
+    and, with numpy, the evidence."""
+    jsonschema.Draft202012Validator(SCHEMA).validate(certificate)
+    body = {k: v for k, v in certificate.items() if k != "sha256"}
+    assert cert_module.sha256(body) == certificate["sha256"]
+    max_k = certificate["angle_rule"]["max_k"]
+    for circuit in certificate["circuits"].values():
+        assert cert_module.sha256({"gates": circuit["gates"], "num_qubits": circuit["num_qubits"]}) == circuit["sha256"]
+        text = circuit.get("source", {}).get("text")
+        if text is not None:
+            assert _certsource.lower(text, max_k) == (circuit["num_qubits"], circuit["gates"])
+    claim, evidence = certificate["claim"], certificate["evidence"]
+    a, b = (certificate["circuits"][claim[x]] for x in ("a", "b"))
+    n = a["num_qubits"]
+    assert n == b["num_qubits"]
+    ua, ub = (Operator(_cert11.to_qiskit(n, c["gates"])).data for c in (a, b))
+    zeta = np.exp(2j * np.pi / certificate["ring_order"])
+    if evidence["type"] == "phase":
+        assert claim["verdict"] == "pass" and np.allclose(ub, zeta ** evidence["power"] * ua, atol=1e-9)
+    elif evidence["type"] == "row_phases":
+        assert claim["verdict"] == "pass" and len(evidence["powers"]) == 2**n
+        for row, power in enumerate(evidence["powers"]):
+            assert np.allclose(ub[row], zeta**power * ua[row], atol=1e-9)
+    elif evidence["type"] == "witness":
+        assert claim["verdict"] == "fail"
+        x, y, s = evidence["x"], evidence["y"], evidence["s"]
+        w = np.zeros(2**n, dtype=complex)
+        w[x] = 1
+        if x != y:
+            w[y] = 1j**s
+            w /= math.sqrt(2)
+        v = np.vdot(ua @ w, ub @ w)
+        tau = float(_tau(claim, cert_module.shift_bound(a["gates"]) + cert_module.shift_bound(b["gates"])))
+        if claim["up_to_global_phase"]:
+            assert 1 - tau * tau / 2 > 0 and abs(v) < 1 - tau * tau / 2
+        else:
+            assert 2 - 2 * v.real > tau * tau
+    else:
+        raise AssertionError(evidence)
+    return True
+
+
+def _program(n, body):
+    return HEADER + f"qreg q[{n}];\n" + body
+
+
+def test_a_linked_exact_certificate_keeps_the_idle_wires():
+    from qiskit import qasm2
+
+    def run(text_a, text_b, **kw):
+        a, b = (qasm2.loads(t, custom_instructions=qasm2.LEGACY_CUSTOM_INSTRUCTIONS) for t in (text_a, text_b))
+        sources = {"a": cert_module.source_info(text_a, "openqasm2"), "b": cert_module.source_info(text_b, "openqasm2")}
+        plain = qassert.equiv(a, b, engine="exact", certificate=Request(sources=sources), **kw)
+        linked = qassert.equiv(a, b, engine="exact", certificate=Request(link_source=True, sources=sources), **kw)
+        assert plain.verdict == linked.verdict
+        return plain.certificate, linked.certificate
+
+    # pass, evidence `phase`: 5 qubits of which 1 and 3 are touched
+    ta = _program(5, "t q[3];\nt q[3];\ncx q[3],q[1];\n")
+    tb = _program(5, "s q[3];\ncx q[3],q[1];\n")
+    plain, linked = run(ta, tb)
+    assert plain["qucert_version"] == "1.0" and plain["circuits"]["a"]["num_qubits"] == 2
+    assert plain["context"]["lowering"]["wire_to_original_qubit"] == [1, 3]
+    assert linked["qucert_version"] == "1.1" and linked["evidence"] == plain["evidence"]
+    assert linked["circuits"]["a"]["num_qubits"] == linked["circuits"]["b"]["num_qubits"] == 5
+    assert linked["circuits"]["a"]["source"]["text"] == ta and linked["circuits"]["b"]["source"]["text"] == tb
+    assert all("byte for byte" in note for note in linked["context"]["sources"].values())
+    assert linked["context"]["lowering"]["idle_qubits_kept"] == 3
+    assert "wire_to_original_qubit" not in linked["context"]["lowering"]
+    assert decide_linked(linked)
+    cert_module.check_limits(linked)
+
+    # pass, compare="measured", evidence `row_phases`: one power per row of the wider unitary
+    ta = _program(3, "h q[2];\ns q[0];\n")
+    tb = _program(3, "h q[2];\nz q[2];\n")
+    plain, linked = run(ta, tb, compare="measured")
+    assert plain["evidence"]["type"] == "row_phases" and len(plain["evidence"]["powers"]) == 4
+    assert len(linked["evidence"]["powers"]) == 8 and linked["circuits"]["a"]["source"]["text"] == ta
+    assert decide_linked(linked)
+
+    # fail, evidence `witness`: the bits move to the original qubits
+    ta = _program(6, "h q[4];\ncx q[4],q[2];\n")
+    tb = _program(6, "h q[4];\ncz q[4],q[2];\n")
+    plain, linked = run(ta, tb)
+    assert plain["claim"]["verdict"] == "fail" and plain["evidence"]["type"] == "witness"
+    assert plain["circuits"]["a"]["num_qubits"] == 2 and linked["circuits"]["a"]["num_qubits"] == 6
+    for key in ("x", "y"):
+        small, big = plain["evidence"][key], linked["evidence"][key]
+        assert big == (((small >> 0) & 1) << 2) | (((small >> 1) & 1) << 4)
+    assert linked["circuits"]["b"]["source"]["text"] == tb
+    assert decide_linked(linked)
+
+    # too wide for the exact evidence (a unitary on more than 7 wires): a 1.1 evidence type on the circuits as given
+    ta = _program(12, "h q[10];\ncx q[10],q[3];\n")
+    tb = _program(12, "h q[10];\ncx q[10],q[3];\nz q[3];\nz q[3];\n")
+    plain, linked = run(ta, tb)
+    assert plain["qucert_version"] == "1.0" and plain["circuits"]["a"]["num_qubits"] == 2
+    assert linked["qucert_version"] == "1.1" and linked["evidence"]["type"] == "stabilizer-tableau"
+    assert linked["circuits"]["a"]["num_qubits"] == 12 and linked["circuits"]["a"]["source"]["text"] == ta
+    assert decide(linked) is True
+
+    # ... and when none proves the verdict, the narrow certificate stays, and says whose text it has
+    ta = _program(12, "h q[10];\nt q[10];\ncx q[10],q[3];\n")
+    tb = _program(12, "h q[10];\nt q[10];\ncx q[10],q[3];\nccx q[0],q[10],q[3];\nccx q[0],q[10],q[3];\n")
+    plain, linked = run(ta, tb)
+    assert linked["evidence"]["type"] == "phase" and linked["circuits"]["a"]["num_qubits"] == 3
+    assert linked["circuits"]["a"]["source"]["text"] != ta
+    assert all("idle in both circuits were left out" in note for note in linked["context"]["sources"].values())
+    assert decide_linked(linked)
+
+    # no idle wires: nothing changes
+    ta = _program(2, "h q[0];\ncx q[0],q[1];\n")
+    plain, linked = run(ta, ta)
+    assert _cert11.widen(plain) is None and linked["circuits"]["a"]["source"]["text"] == ta
+    assert "idle_qubits_kept" not in linked["context"]["lowering"]

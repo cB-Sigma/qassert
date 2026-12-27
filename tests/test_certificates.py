@@ -222,8 +222,13 @@ def test_lowering_of_cu_is_controlled_u_then_a_phase_under_the_same_controls():
         {"g": "gphase", "q": [], "c": [[1, 0]], "a": [[1, 3, _exactsim.float_bits(math.pi / 8)]]},
     ]
     qc = QuantumCircuit(2)
-    qc.append(CUGate(math.pi / 2, 0.0, 0.0, 0.0), [0, 1])  # gamma exactly 0: no phase gate
-    assert [g["g"] for g in lowered(qc)] == ["u"]
+    qc.append(CUGate(math.pi / 2, 0.0, 0.0, 0.0), [0, 1])  # gamma exactly 0: still written, as `cu` lowers (22.3)
+    gates = lowered(qc)
+    assert [g["g"] for g in gates] == ["u", "gphase"]
+    assert gates[1] == {"g": "gphase", "q": [], "c": [[0, 1]], "a": [[0, 0, "0000000000000000"]]}
+    qc = QuantumCircuit(2)
+    qc.append(CUGate(math.pi / 2, 0.0, 0.0, -0.0), [0, 1])  # the sign of the zero is kept in f
+    assert lowered(qc)[1]["a"] == [[0, 0, "8000000000000000"]]
 
 
 def test_global_phases_are_lowered_also_when_a_nonzero_float_reads_as_zero():

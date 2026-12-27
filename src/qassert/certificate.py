@@ -968,7 +968,11 @@ def finish(result: Any, collector: Collector | None, fallback: Any = None) -> An
         try:
             from qassert.core import _cert11
 
-            certificate = _cert11.link_sources(certificate, request.sources)
+            wide = None
+            if fallback is not None and request.version_1_1:
+                verdict = result.verdict
+                wide = lambda: fallback(verdict)  # noqa: E731 - the circuits as given, with a 1.1 evidence type
+            certificate = _cert11.link_sources(certificate, request.sources, wide)
         except Exception:  # noqa: BLE001 - the certificate stands without the text
             pass
     elif certificate is None and fallback is not None and request.version_1_1 and result.verdict in ("pass", "fail"):

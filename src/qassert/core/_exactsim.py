@@ -485,7 +485,10 @@ class _Compiler:
                     phase = _phase(gamma)
                     self.emit(inner, rest, [[phase * entry for entry in row] for row in _u(theta, phi, lam)])
                     self.lower("u", inner, rest, angles[:3])
-                    self.lower_phase(params[3], angles[3], inner)
+                    # always written, also for gamma = 0: the OpenQASM 2 statement `cu` lowers to exactly
+                    # these two gates (docs/certificates.md 22.3), and a program text can be the source
+                    # of a gate list only if the list is that lowering, gate for gate
+                    self.lower("gphase", inner, (), [angles[3]])
                 else:
                     self.add(base, rest, inner, index, here, depth + 1)
                 return
