@@ -351,6 +351,23 @@ def is_standard_gate(operation: Any) -> bool:
     return expected is not None and getattr(operation, "base_class", type(operation)) is expected
 
 
+def has_own_matrix(operation: Any) -> bool:
+    """True when ``operation`` carries a matrix of its own: ``__array__``, or a ``to_matrix`` that is not
+    the one every ``Gate`` inherits (which only reads ``__array__``).
+
+    ``Operator(operation)`` and the dense kernel (:func:`apply_operation`) take that matrix, not the
+    definition, so whoever reads the gate through its definition reads another object whenever the two
+    differ: ``PauliEvolutionGate`` (exact exponential against a product formula), a user class whose
+    ``to_matrix`` and ``_define`` disagree.
+    """
+    from qiskit.circuit import Gate
+
+    if hasattr(operation, "__array__"):
+        return True
+    method = getattr(operation, "to_matrix", None)
+    return method is not None and getattr(method, "__func__", method) is not Gate.to_matrix
+
+
 def impersonated_gate(prepared: Prepared) -> str | None:
     """Name of an operation that carries the name of a standard gate without being that gate, or None.
 

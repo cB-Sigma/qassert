@@ -19,7 +19,12 @@ Why a fresh interpreter (``subprocess``) rather than ``multiprocessing``:
 
 Small inputs (at most ``INLINE_MAX_QUBITS`` qubits and ``INLINE_MAX_OPS``
 instructions in total) run inline: they finish in well under a second, far
-less than the cost of starting a worker.
+less than the cost of starting a worker. The exception is a proof engine that
+is asked for by name: the run time of ``engine="interval"`` and
+``engine="symbolic"`` grows with ``4^n`` and with the grid of the proof, not
+with the size of the circuits, so with a ``timeout`` they always run in the
+worker, and so does any other proof engine whose own estimate is above
+``INLINE_MAX_PROOF_COST``.
 
 This module imports nothing heavy at import time.
 """
@@ -37,8 +42,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-__all__ = ["run_check", "CHECKS", "INLINE_MAX_QUBITS", "INLINE_MAX_OPS", "timeout_result", "inner_timeout",
-           "supports_kwarg"]
+__all__ = ["run_check", "CHECKS", "INLINE_MAX_QUBITS", "INLINE_MAX_OPS", "INLINE_MAX_PROOF_COST",
+           "WORKER_PROOF_ENGINES", "timeout_result", "inner_timeout", "supports_kwarg"]
 
 #: Check names accepted by run_check -> (module, function, tool name in results).
 CHECKS: dict[str, tuple[str, str, str]] = {
@@ -128,6 +133,47 @@ def _many_checks(tool: str, args: tuple, kwargs: dict) -> bool:
     try:
         return any(bool(getattr(value, "parameters", None)) for value in args)
     except Exception:
+        return False
+
+
+#: Proof engines whose run time the size of the circuits does not bound (a fixed-point simulation of every
+#: column, a grid of exact evaluations): when one is asked for by name with a timeout, the check runs in the
+#: worker whatever its size.
+WORKER_PROOF_ENGINES = ("interval", "symbolic")
+#: Any other engine asked for by name for a proof runs in the worker when its estimate is above this cost
+#: (in "complex amplitude updates", see ``Engine.estimate``; about a tenth of a second).
+INLINE_MAX_PROOF_COST = float(2**24)
+
+
+def _slow_proof(tool: str, args: tuple, kwargs: dict) -> bool:
+    """True when the call asks for a proof engine by name and its run may take long although the circuits
+    are small: the time limit is then enforced (the check runs in the worker)."""
+    name = kwargs.get("engine")
+    if not isinstance(name, str) or name in ("auto", "cross-check") or tool not in ("equiv", "assert_state"):
+        return False
+    try:
+        from qassert.engines import registry
+        from qassert.engines.base import EQUIVALENCE_PROOF, STATE_PROOF, EquivalenceClaim, StateClaim
+
+        engine = registry.get(name)
+        operation = EQUIVALENCE_PROOF if tool == "equiv" else STATE_PROOF
+        if not engine.supports(operation):
+            return False
+        if name in WORKER_PROOF_ENGINES:
+            return True
+        first = args[0] if args else kwargs.get("a" if tool == "equiv" else "circuit")
+        second = args[1] if len(args) > 1 else kwargs.get("b" if tool == "equiv" else "target")
+        claim: Any
+        if tool == "equiv":
+            claim = EquivalenceClaim(first, second, bool(kwargs.get("up_to_global_phase", True)),
+                                     kwargs.get("compare") == "measured")
+        else:
+            qubits = kwargs.get("qubits")
+            claim = StateClaim(first, second, None if qubits is None else tuple(qubits),
+                               bool(kwargs.get("up_to_global_phase", True)))
+        cost = engine.estimate(claim, operation)
+        return cost is not None and float(cost) > INLINE_MAX_PROOF_COST
+    except Exception:  # noqa: BLE001 - an unknown engine or a bad argument: the check itself reports it
         return False
 
 
@@ -441,7 +487,11 @@ def run_check(name: str, *args: Any, timeout: float | None = None, timeout_sourc
     verdict ``"inconclusive"`` result with finding QA903 is returned.
     ``timeout_source`` is how the message tells the user to raise the limit
     (e.g. ``"--timeout"``). Inputs no larger than ``inline_max_qubits`` qubits
-    and ``inline_max_ops`` instructions run inline regardless of ``timeout``.
+    and ``inline_max_ops`` instructions run inline regardless of ``timeout``,
+    unless a proof engine is asked for by name whose run may take long on small
+    circuits (``engine="interval"``, ``engine="symbolic"``, or any proof engine
+    whose estimate is above ``INLINE_MAX_PROOF_COST``): then the limit is
+    enforced in the worker.
 
     ``engine="..."`` (for ``assert_state``, ``equiv`` and ``trace``) is passed on
     like every other keyword and reaches the worker process; engines registered
@@ -451,6 +501,9 @@ def run_check(name: str, *args: Any, timeout: float | None = None, timeout_sourc
     For ``"equiv"`` with a ``timeout`` and no explicit ``qcec_timeout``, the
     core's own QCEC ``timeout`` is set to slightly less than the wall-clock
     limit (see ``inner_timeout``); pass ``qcec_timeout=`` to choose it yourself.
+    The core's ``equiv(timeout=)`` is the budget of the equivalence checker
+    (QCEC) only; the wall-clock limit of everything else, the proof engines
+    included, is this function's ``timeout``.
     """
     _module, _func, tool = _resolve(name)
     if tool == "equiv":
@@ -481,6 +534,7 @@ def run_check(name: str, *args: Any, timeout: float | None = None, timeout_sourc
     if timeout is None or not sys.executable or (
         is_small(args, kwargs, max_qubits=inline_max_qubits, max_ops=inline_max_ops)
         and not _many_checks(tool, args, kwargs)
+        and not _slow_proof(tool, args, kwargs)
     ):
         return _call_inline(name, args, kwargs)
 

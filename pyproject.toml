@@ -46,6 +46,11 @@ aer = ["qiskit-aer>=0.17"]
 cirq = ["cirq-core>=1.4"]
 pennylane = ["pennylane>=0.40"]
 dev = ["pytest>=8", "mcp>=2.0", "build>=1.2", "twine>=5", "jsonschema>=4.18"]
+# The independent checker of proof certificates (a separate package, standard library only). The tests
+# check every certificate they build with it when it is installed, and re-decide the file with the
+# procedures of the test suite when it is not; CI runs both ways (the job "engine adapters" installs it
+# and fails if it checked nothing). Pinned: a checker release is tested against before it is taken.
+qucert = ["qucert==0.1.0"]
 
 [project.urls]
 Homepage = "https://github.com/cB-Sigma/qassert"
@@ -68,7 +73,8 @@ qassert = "qassert.pytest_plugin"
 # without installed metadata) and a plugin can never replace them. `aer` and `mps` are qassert's
 # own adapters, loaded as plugins through this group: `aer` needs the `aer` extra (without it, it
 # is reported as a plugin that failed to load), `mps` and `exact` (exact arithmetic, guarantee
-# "proven") need nothing beyond numpy.
+# "proven") need nothing beyond numpy. `tableau`, `phasepoly`, `interval` and `symbolic` are the proof
+# engines (the proof methods of the certificate format, guarantee "proven"); pure Python.
 [project.entry-points."qassert.engines"]
 statevector = "qassert.engines.statevector:StatevectorEngine"
 stabilizer = "qassert.engines.stabilizer:StabilizerEngine"
@@ -77,6 +83,10 @@ branch = "qassert.engines.branch:BranchEngine"
 aer = "qassert.engines.aer:AerEngine"
 mps = "qassert.engines.mps:MpsEngine"
 exact = "qassert.engines.exact:ExactEngine"
+tableau = "qassert.engines.proof:TableauEngine"
+phasepoly = "qassert.engines.proof:PhasePolynomialEngine"
+interval = "qassert.engines.proof:IntervalEngine"
+symbolic = "qassert.engines.proof:SymbolicEngine"
 
 [tool.hatch.version]
 path = "src/qassert/_version.py"

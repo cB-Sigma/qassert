@@ -909,9 +909,20 @@ def _sample_bindings(names: Sequence[str]) -> list[dict[str, float]]:
     return out
 
 
-def _engine_record(reason: str, proven: bool) -> dict[str, Any]:
+def _engine_record(reason: str, proven: bool, forced: bool = False) -> dict[str, Any]:
+    """``details.engine`` of the all-values result. By default the record names the engine that evaluated the
+    grid (``exact``), as it did before the proof was also an engine; with ``engine="symbolic"`` (``forced``)
+    it names that engine."""
     from qassert._version import __version__
 
+    if forced:
+        return {
+            "name": "symbolic",
+            "version": __version__,
+            "guarantee": "proven" if proven else None,
+            "operation": "equivalence_proof",
+            "selection": {"mode": "forced", "requested": "symbolic", "reason": reason},
+        }
     return {
         "name": "exact" if proven else None,
         "version": __version__ if proven else None,
@@ -935,12 +946,13 @@ def _same_up_to_phase(x: Any, y: Any, strict: bool) -> bool:
 
 
 def symbolic_equiv(a: Any, b: Any, check: Callable[[Any, Any], CheckResult], *, up_to_global_phase: bool = True,
-                   instrument: bool = False) -> CheckResult:
+                   instrument: bool = False, forced: bool = False) -> CheckResult:
     """Equivalence of two parameterised circuits for all parameter values; see the module docstring.
 
     ``check(a_bound, b_bound)`` is the ordinary ``equiv`` with the caller's
     options. ``instrument`` says that the caller asked for an instrument
-    comparison (no proof is attempted then).
+    comparison (no proof is attempted then). ``forced``: the caller asked for
+    ``engine="symbolic"``; ``details.engine`` then names that engine.
     """
     tool = "equiv"
     names = sorted({p.name for c in (a, b) for p in _parameters(c)})
@@ -1039,9 +1051,18 @@ def symbolic_equiv(a: Any, b: Any, check: Callable[[Any, Any], CheckResult], *, 
                                        if k in ("bit_order", "num_qubits_compared", "up_to_global_phase",
                                                 "layout_applied", "padding", "measurements_stripped",
                                                 "measurement_map", "compare", "atol", "idle_qubits_skipped")})
+            # the proof method by its name, whatever engine the record below names (`exact`, which
+            # evaluated the grid, unless engine="symbolic" was asked for)
+            out.details["proof"] = {
+                "evidence": "symbolic",
+                "engine": "symbolic",
+                "scope": "all parameter values",
+                "grid_points": symbolic["grid_points"],
+                "evaluated_by": "exact",
+            }
             return finish(out, _engine_record(
                 "equivalence for all parameter values was proved by exact evaluation on a grid "
-                "(qassert.core._params)", True))
+                "(qassert.core._params)", True, forced))
         reason = payload  # "undecided": a reason string
 
     # ---- 3. not proved
@@ -1061,7 +1082,8 @@ def symbolic_equiv(a: Any, b: Any, check: Callable[[Any, Any], CheckResult], *, 
     )
     out = CheckResult(tool, "inconclusive", message, confidence="heuristic" if passed else "none",
                       findings=[finding], details={})
-    return finish(out, _engine_record("no proof for all parameter values; sampled bindings only (heuristic)", False))
+    return finish(out, _engine_record("no proof for all parameter values; sampled bindings only (heuristic)", False,
+                                      forced))
 
 
 def _prove(a: Any, b: Any, check: Callable[[Any, Any], CheckResult], bound: Callable[[dict[str, float]], tuple[Any, Any]],

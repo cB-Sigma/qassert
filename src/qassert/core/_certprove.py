@@ -29,7 +29,8 @@ from qassert import certificate as _cert
 __all__ = [
     "GateSet", "PhasePolynomial", "StabilizerState", "Tableau", "angle_parts", "clifford_ops", "elementary_count",
     "epsilon", "equivalence_interval", "equivalence_phase_polynomial", "equivalence_stabilizer", "inverse",
-    "is_rational_angle", "simulate", "state_interval", "state_stabilizer", "trig", "witness_interval",
+    "is_rational_angle", "remembered_simulations", "simulate", "stabilizer_relation", "stabilizer_state_values",
+    "state_interval", "state_stabilizer", "trig", "witness_interval",
 ]
 
 
@@ -200,8 +201,41 @@ def epsilon(gates: Sequence[dict[str, Any]], n: int, p: int) -> Fraction:
     return Fraction(elementary_count(gates) * (2 ** ((n + 2) // 2) + 12), 2**p)
 
 
+#: While a proof is being searched for (``with remembered_simulations():``), the simulations done so far:
+#: the pass and the fail test, and the two scopes, of one claim use the same fixed-point states. The key holds
+#: the gate list itself (kept alive by the entry), so identity is safe.
+_SIMULATIONS: list[dict[tuple[int, int, int, tuple[Any, ...]], tuple[Any, tuple[list[int], list[int]]]]] = []
+_SIMULATIONS_MAX_ENTRIES = 2**22
+
+
+class remembered_simulations:
+    """Context manager: inside it, :func:`simulate` returns a remembered result for the same gate list
+    (the same object), width, precision and start vector. Results must not be modified by the caller."""
+
+    def __enter__(self) -> "remembered_simulations":
+        _SIMULATIONS.append({})
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _SIMULATIONS.pop()
+
+
 def simulate(gates: Sequence[dict[str, Any]], n: int, p: int, start: dict[int, tuple[int, int]]) -> tuple[list[int], list[int]]:
     """The fixed-point state (real parts, imaginary parts, both at scale ``2^p``) after ``gates``."""
+    if not _SIMULATIONS:
+        return _simulate(gates, n, p, start)
+    memory = _SIMULATIONS[-1]
+    key = (id(gates), n, p, tuple(sorted((index, tuple(value)) for index, value in start.items())))
+    found = memory.get(key)
+    if found is not None and found[0] is gates:
+        return found[1]
+    result = _simulate(gates, n, p, start)
+    if sum(len(entry[1][0]) for entry in memory.values()) + 2**n <= _SIMULATIONS_MAX_ENTRIES:
+        memory[key] = (gates, result)
+    return result
+
+
+def _simulate(gates: Sequence[dict[str, Any]], n: int, p: int, start: dict[int, tuple[int, int]]) -> tuple[list[int], list[int]]:
     size = 2**n
     re, im = [0] * size, [0] * size
     for index, (a, b) in start.items():
@@ -550,11 +584,12 @@ class StabilizerState:
         return Fraction(1, 2)
 
 
-def state_stabilizer(
+def stabilizer_state_values(
     gates: Sequence[dict[str, Any]], wires: int, logical: int, qubits: Sequence[int], target: tuple[str, Any],
-    verdict: str, tau: Fraction,
-) -> bool:
-    """Section 20.5. Raises :class:`GateSet` for a circuit that is not in Clifford form."""
+) -> dict[str, Fraction]:
+    """The exact quantities of section 20.5 (steps 1 to 4): ``w`` and, for a target circuit, ``mass`` (``G``),
+    for probabilities ``total`` (``sum_y |p_y - q_y|``). Raises :class:`GateSet` for a circuit that is not in
+    Clifford form. The tests of :func:`state_stabilizer` read nothing else."""
     kind, data = target
     tableau = Tableau(wires).apply(gates)
     if kind == "circuit":
@@ -566,8 +601,6 @@ def state_stabilizer(
         w *= state.postselect(q, 0)
         if w == 0:
             break
-    leak2 = 1 - w
-    k = len(qubits)
     if kind == "probabilities":
         total, listed = Fraction(0), Fraction(0)
         for y, expected in data.items():
@@ -580,14 +613,31 @@ def state_stabilizer(
             listed += mass
             total += abs(mass - expected)
         total += w - listed
-        case_pass = total <= 2 * tau
+        return {"w": w, "total": total}
+    mass = w
+    for q in qubits:
+        if mass == 0:
+            break
+        mass *= state.postselect(q, 0)
+    return {"w": w, "mass": mass}
+
+
+def state_stabilizer(
+    gates: Sequence[dict[str, Any]], wires: int, logical: int, qubits: Sequence[int], target: tuple[str, Any],
+    verdict: str, tau: Fraction, values: dict[str, Fraction] | None = None,
+) -> bool:
+    """Section 20.5. Raises :class:`GateSet` for a circuit that is not in Clifford form. ``values``: the
+    result of :func:`stabilizer_state_values` for the same arguments, when the caller has it already."""
+    if values is None:
+        values = stabilizer_state_values(gates, wires, logical, qubits, target)
+    w = values["w"]
+    leak2 = 1 - w
+    k = len(qubits)
+    if "total" in values:
+        case_pass = values["total"] <= 2 * tau
         case_fail = not case_pass
     else:
-        mass = w
-        for q in qubits:
-            if mass == 0:
-                break
-            mass *= state.postselect(q, 0)
+        mass = values["mass"]
         if k < logical:
             case_pass = w == 1 and 1 - tau * tau <= mass
             case_fail = w == 1 and mass < 1 - tau
@@ -599,23 +649,32 @@ def state_stabilizer(
     return tau < 0 or leak2 > tau * tau or case_fail
 
 
-def equivalence_stabilizer(
-    a: Sequence[dict[str, Any]], b: Sequence[dict[str, Any]], n: int, measured: bool, verdict: str, tau: Fraction,
-) -> bool:
-    """Section 20.6. Raises :class:`GateSet` for a circuit that is not in Clifford form."""
+def stabilizer_relation(a: Sequence[dict[str, Any]], b: Sequence[dict[str, Any]], n: int, measured: bool) -> bool:
+    """Section 20.6, the exact part: are the two tableaux equal (``measured``: is every ``U Z_q U^dagger`` of
+    "inverse of ``a``, then ``b``" the Pauli ``Z_q``)? Raises :class:`GateSet` outside Clifford form."""
     if measured:
         tableau = Tableau(n)
         for gate in reversed(a):
             tableau.apply(inverse(gate))
         tableau.apply(b)
         stab = ((1 << n) - 1) << n
-        diagonal = (
+        return (
             all(x & stab == 0 for x in tableau.xs)
             and all(z & stab == 1 << (n + q) for q, z in enumerate(tableau.zs))
             and tableau.s0 & stab == 0 and tableau.s1 & stab == 0
         )
-        return verdict == "pass" and tau >= 0 and diagonal
-    same = Tableau(n).apply(a).key() == Tableau(n).apply(b).key()
+    return Tableau(n).apply(a).key() == Tableau(n).apply(b).key()
+
+
+def equivalence_stabilizer(
+    a: Sequence[dict[str, Any]], b: Sequence[dict[str, Any]], n: int, measured: bool, verdict: str, tau: Fraction,
+    relation: bool | None = None,
+) -> bool:
+    """Section 20.6. Raises :class:`GateSet` for a circuit that is not in Clifford form. ``relation``: the
+    result of :func:`stabilizer_relation` for the same circuits, when the caller has it already."""
+    same = stabilizer_relation(a, b, n, measured) if relation is None else relation
+    if measured:
+        return verdict == "pass" and tau >= 0 and same
     if verdict == "pass":
         return tau >= 0 and same
     return tau < 0 or (not same and tau * tau < 2 and (2 - tau * tau) ** 2 > 2)
@@ -746,20 +805,66 @@ def _residue(a: PhasePolynomial, b: PhasePolynomial) -> tuple[bool, dict[int, Fr
     return rational_equal, residue, monomials
 
 
-def _residue_trivial(residue: dict[int, Fraction]) -> bool:
-    """Is ``sum_p d_p p(x)`` an even integer for every ``x``? (the monomial form of section 21.3)"""
+def _residue_monomials(residue: dict[int, Fraction], size: int) -> dict[int, Fraction]:
+    """The coefficients, modulo 2, of the monomials of ``size`` variables in ``sum_p d_p p(x)`` (section 21.3)."""
     from itertools import combinations
 
     acc: dict[int, Fraction] = {}
     for mask, d in residue.items():
         k = d.denominator.bit_length() - 1
+        if size > k + 1 or size > mask.bit_count():
+            continue
         support = [1 << i for i in range(mask.bit_length()) if (mask >> i) & 1]
-        for size in range(1, min(len(support), k + 1) + 1):
-            weight = d * (-2) ** (size - 1)
-            for chosen in combinations(support, size):
-                key = sum(chosen)
-                acc[key] = (acc.get(key, Fraction(0)) + weight) % 2
-    return all(value == 0 for value in acc.values())
+        weight = d * (-2) ** (size - 1)
+        for chosen in combinations(support, size):
+            key = sum(chosen)
+            acc[key] = (acc.get(key, Fraction(0)) + weight) % 2
+    return acc
+
+
+def _residue_sizes(residue: dict[int, Fraction]) -> list[int]:
+    """``counts[s]``: the monomials of ``s`` variables that the test of section 21.3 expands (``counts[0]`` is 0)."""
+    counts = [0]
+    for mask, d in residue.items():
+        k = d.denominator.bit_length() - 1
+        w = mask.bit_count()
+        top = min(w, k + 1)
+        if top >= len(counts):
+            counts.extend([0] * (top + 1 - len(counts)))
+        for size in range(1, top + 1):
+            counts[size] += comb(w, size)
+    return counts
+
+
+class MonomialCap(GateSet):
+    """The residue test was stopped at the caller's cap on monomials before it reached an answer."""
+
+    def __init__(self, monomials: int, cap: int) -> None:
+        super().__init__(f"the comparison of the phase polynomials needs up to {monomials} monomials; it was "
+                         f"stopped at the cap of {cap}")
+        self.monomials = monomials
+        self.cap = cap
+
+
+def _residue_trivial(residue: dict[int, Fraction], cap: int | None = None) -> bool | None:
+    """Is ``sum_p d_p p(x)`` an even integer for every ``x``? (the monomial form of section 21.3)
+
+    The monomials are expanded by size, the smallest first, and the first coefficient that is not 0 ends
+    the test: two circuits that differ are told apart by their monomials of one or two variables in most
+    cases, without the expansion of the larger ones (which grows as ``w^size`` for a parity of ``w`` qubits).
+
+    ``cap``: the largest number of monomials to expand. A size is expanded only when it fits in what is left
+    of the cap; None is returned when the test stops there without an answer.
+    """
+    counts = _residue_sizes(residue)
+    spent = 0
+    for size in range(1, len(counts)):
+        if cap is not None and spent + counts[size] > cap:
+            return None
+        spent += counts[size]
+        if any(value != 0 for value in _residue_monomials(residue, size).values()):
+            return False
+    return True
 
 
 def cos_compare(r: Fraction, d: Fraction, bound: Fraction) -> int | None:
@@ -779,9 +884,16 @@ def cos_compare(r: Fraction, d: Fraction, bound: Fraction) -> int | None:
 def equivalence_phase_polynomial(
     a: Sequence[dict[str, Any]], b: Sequence[dict[str, Any]], n: int, measured: bool, strict: bool, verdict: str,
     tau: Fraction, witness: tuple[int, int] | None = None, info: dict[str, Any] | None = None,
+    forms: tuple[PhasePolynomial, PhasePolynomial] | None = None, monomial_cap: int | None = None,
+    memo: dict[str, Any] | None = None,
 ) -> bool | None:
-    """Section 21.4. Raises :class:`GateSet` for a circuit outside the gate set."""
-    pa, pb = PhasePolynomial(n).apply(a), PhasePolynomial(n).apply(b)
+    """Section 21.4. Raises :class:`GateSet` for a circuit outside the gate set. ``forms``: the canonical
+    forms of ``a`` and ``b`` when the caller has them already (they are not modified).
+
+    ``monomial_cap`` bounds the monomials the pass test expands (:func:`_residue_trivial`); when the test
+    stops there, :class:`MonomialCap` is raised. A checker passes none. ``memo``: a dict of the caller in
+    which the outcome of the residue test is kept for the next call with the same forms."""
+    pa, pb = forms if forms is not None else (PhasePolynomial(n).apply(a), PhasePolynomial(n).apply(b))
     linear = pa.mask == pb.mask and pa.const == pb.const
     if info is not None:
         info.update(linear=linear, terms=pa.terms + pb.terms, pa=pa, pb=pb)
@@ -799,7 +911,18 @@ def equivalence_phase_polynomial(
             info["monomials"] = monomials
         if monomials > MAX_MONOMIALS:
             raise GateSet("the phase polynomials differ by terms whose comparison needs too many monomials")
-        if not rational_equal or not _residue_trivial(residue):
+        if not rational_equal:
+            return False
+        key = ("residue-trivial", monomial_cap)
+        if memo is not None and key in memo:
+            trivial = memo[key]
+        else:
+            trivial = _residue_trivial(residue, monomial_cap)
+            if memo is not None:
+                memo[key] = trivial
+        if trivial is None:
+            raise MonomialCap(monomials, int(monomial_cap or 0))
+        if not trivial:
             return False
         if not strict:
             return True

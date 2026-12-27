@@ -968,7 +968,11 @@ def finish(result: Any, collector: Collector | None, fallback: Any = None) -> An
             reason = offered
         else:
             reason = "the proven result was not produced by an exact decision that certificates cover"
-    if certificate is not None and request.link_source:
+    if certificate is not None and certificate.get("qucert_version") != QUCERT_VERSION:
+        # the certificate of a proof engine: a version 1.1 file built from the evidence the engine decided
+        # with, on the circuits as given, with their program text where there is one
+        pass
+    elif certificate is not None and request.link_source:
         from qassert.core import _cert11
 
         try:

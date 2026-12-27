@@ -2136,7 +2136,17 @@ charges them as they arise, and building the canonical forms costs
   of the format. The other two are built up to the checker's budget of
   `2^32`, which a state claim about a Clifford circuit reaches at about 3000
   qubits (an equivalence of Clifford or CNOT+phase circuits does not reach it
-  below the width limit for circuits of ordinary length).
+  below the width limit for circuits of ordinary length). After a check by
+  another engine, the pass test of section 21.3 expands at most `2^18`
+  monomials (again qassert's own cap; `engine="phasepoly"` goes to the
+  `2^22` of the format). The proof engines (`engine="tableau"`,
+  `"phasepoly"`, `"interval"`, `"symbolic"`) take on a proof only if `W` is
+  within `2^32`, the `symbolic` grid included, so that every decision they
+  make has a certificate a checker accepts.
+- **File size.** A certificate that would be larger than 64 MiB with its
+  program text (section 11) is written with the text qassert writes in place
+  of a larger text of the caller, then without a text; `context.sources` says
+  which.
 - **Source text.** For every circuit: the caller's own program text if it is
   in the profile and lowers to the gate list (the CLI and the MCP server
   pass the text of an OpenQASM 2 input), else the program

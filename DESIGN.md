@@ -43,6 +43,7 @@ src/qassert/
     aer.py           bundled adapter (plugin): Qiskit Aer statevector / unitary, needs qassert[aer]
     mps.py           bundled adapter (plugin): matrix-product states, guarantee "bounded"
     exact.py         bundled engine (plugin): exact arithmetic, guarantee "proven"
+    proof.py         bundled engines (plugins): tableau, phasepoly, interval, symbolic; proofs, guarantee "proven"
   _deadline.py       run_check(): any core check under a wall-clock limit
   io.py              load_circuit(), load_target(), load_target_for()
   convert.py         from_cirq(), from_pennylane(), to_qiskit(): exact conversion to QuantumCircuit
@@ -994,6 +995,8 @@ class Engine(ABC):
     def query_state(self, prepared) -> QueryState
     def exact_state(self, prepared, initial=None) -> ExactArray
     def exact_unitary(self, prepared) -> ExactArray
+    def prove_state(self, claim, *, atol) -> ProofOutcome
+    def prove_equivalence(self, claim, *, atol) -> ProofOutcome
 
 @dataclass(frozen=True)
 class Capability:
@@ -1003,6 +1006,7 @@ class Capability:
     max_qubits: int | None = None
     notes: str = ""
     auto_min_qubits: int | None = None   # `auto` ignores the engine below this width
+    auto_max_cost: float | None = None   # `auto` and `cross-check` do not use it above this estimate
 ```
 
 - **Operations** (`OPERATIONS`): `statevector` (final state of a unitary
@@ -1015,7 +1019,9 @@ class Capability:
   `probabilities` of chosen outcomes and `project_zero`, for widths no dense
   simulation reaches; `qassert.engines.QueryState`), `exact_state` and
   `exact_unitary` (the final state / the unitary in exact arithmetic, as a
-  `qassert.engines.ExactArray`; see "Exact arithmetic").
+  `qassert.engines.ExactArray`; see "Exact arithmetic"), `state_proof` and
+  `equivalence_proof` (a decision of the check's criterion with a proof, as a
+  `qassert.engines.ProofOutcome`; see "Proof engines").
 - **`explain`** (optional) returns the reason `estimate` is None for an input
   in one sentence; it becomes the rejection reason in
   `details.engine.selection.rejected` and the QA906 message of a forced
@@ -1026,6 +1032,11 @@ class Capability:
   listed as rejected); forced engines and cross-check ignore it. It lets an
   engine that is only worth using where another one stops be installed without
   changing any result below that width.
+- **`auto_max_cost`** on a capability: `engine="auto"` and
+  `engine="cross-check"` do not use the engine for that operation when its
+  estimate is above that cost (it is listed as rejected, with the reason); a
+  forced engine ignores it. It bounds what `auto` spends on an engine whose run
+  time has no other bound (the proof engines: about a second).
 - **Inputs.** Static operations receive a `core._sim.Prepared`: the circuit
   with final measurements stripped, layout undone and idle qubits removed, as a
   flat list `ops` of `Op(index, operation, qubits)` on `num_qubits` wires plus
@@ -1033,7 +1044,9 @@ class Capability:
   `equivalence` receives two `QuantumCircuit`s built that way; `dynamic`
   receives the original `QuantumCircuit` and the options of
   `core._dynamic.simulate` (`qubit_map`, `num_wires`, `initial`, `skip`,
-  `mass_tol`, `observer`, ...).
+  `mass_tol`, `observer`, ...); the proof operations receive the claim
+  (`StateClaim`, `EquivalenceClaim`: the `QuantumCircuit`s as given and what
+  is asserted), which is also what `estimate` gets for them.
 - **`estimate(circuit, operation, *, num_qubits=None)`** returns a cost in
   "complex amplitude updates" (a gate on an n-qubit statevector is `2**n`), or
   None when the engine cannot run that operation on that circuit (wrong gate
@@ -1103,6 +1116,11 @@ built-ins: they lose exact ties to built-ins and can be switched off with
 | | | statevector | any | 24 qubits | bounded | never |
 | `exact` | `qassert-exact` | exact_state | clifford+t+pi/2^k | 14 qubits, less for large rings | proven | never (opt-in: `QASSERT_EXACT_AUTO=1`, then up to 12 qubits) |
 | | | exact_unitary | clifford+t+pi/2^k | 7 qubits, less for large rings | proven | never (opt-in, then up to 6 qubits) |
+| `tableau` | `qassert-certprove` | state_proof, equivalence_proof | clifford-form | 16384 qubits | proven | while the estimate is at most `2^28` |
+| `phasepoly` | `qassert-certprove` | equivalence_proof | cnot+diagonal | 16384 qubits | proven | likewise |
+| `interval` | `qassert-certprove` | state_proof | any | 16 qubits | proven | likewise |
+| | | equivalence_proof | any | 8 qubits | proven | likewise |
+| `symbolic` | `qassert-exact` | equivalence_proof | any | 7 qubits | proven | likewise |
 
 `aer` needs `qiskit-aer` (`qassert[aer]`); without it the registry lists it as
 a plugin that failed to load. `mps` is numpy only (`core._mps`); its error
@@ -1112,6 +1130,8 @@ weight, which bounds the 2-norm error of the final state (derivation in
 error exactly `sqrt(delta_t)`, and the triangle inequality accumulates them
 through unitary gates). A run whose bound exceeds 1 stops and is inconclusive.
 `exact` is pure Python and numpy; it is described under "Exact arithmetic".
+`tableau`, `phasepoly`, `interval` and `symbolic` are pure Python; they are
+described under "Proof engines".
 
 ### Guarantee scale and confidence
 
@@ -1119,7 +1139,7 @@ Ordered, strongest first:
 
 | guarantee | meaning | `confidence` of a pass / fail it backs |
 |---|---|---|
-| `proven` | exact arithmetic, no floating point (the `exact` engine) | `proven` |
+| `proven` | exact arithmetic, no floating point (the `exact` engine), or a proof of the verdict in exact arithmetic (the proof engines) | `proven` |
 | `formal` | a decision procedure (QCEC equivalent / not equivalent) | `formal` |
 | `exact` | an exact algorithm in floating point, within the stated tolerance | `exact` |
 | `bounded` | an approximation with a rigorous, reported error bound | `bounded` |
@@ -1131,7 +1151,8 @@ guarantee of the engine result the verdict rests on and `claim` is what the
 check itself states (default `exact`: checks compare in floating point, so a
 `proven` or `formal` object compared densely is `exact`; the QCEC path claims
 `formal`; the exact-arithmetic path claims `proven` only for a verdict that an
-exact decision procedure confirmed). For inconclusive and error results the confidence is the check's
+exact decision procedure confirmed; the proof path claims `proven` for the
+verdict a `ProofOutcome` states). For inconclusive and error results the confidence is the check's
 own (`none`, or `heuristic` / `formal` where the check knows something), capped
 at the guarantee. `Confidence` gained `"proven"` and `"bounded"`; `exact`,
 `formal`, `heuristic` and `none` keep their meaning.
@@ -1225,7 +1246,13 @@ through its `definition`, the definition's global phase included (under
 controls it becomes a controlled phase). So a user-defined gate *called* `h`
 whose definition is an X is an X. A gate defined by a float matrix that is not
 a standard gate (`UnitaryGate`, a custom class with `__array__`, a standard
-gate that was renamed) is declined: its entries are floats.
+gate that was renamed) is declined: its entries are floats. "A matrix of its
+own" is `_sim.has_own_matrix`: `__array__`, or a `to_matrix` that is not the
+one every `Gate` inherits. That matrix, not the definition, is what `Operator`
+and the dense kernel take, and the two can differ: `PauliEvolutionGate`
+(`to_matrix` is the exact exponential, the definition a product formula), a
+user class whose `to_matrix` and `_define` disagree. Reading such a gate
+through its definition would prove something about another circuit.
 
 **The one interpretation step: angles.** Qiskit stores angles as floats, and
 no non-zero float is a rational multiple of pi. `_cyclo.recognise_angle` reads
@@ -1377,10 +1404,13 @@ table, so the gate list is derived, not trusted). Code:
   fractions only (`trig`, `simulate`, `Tableau`, `StabilizerState`,
   `PhasePolynomial` and the tests of sections 18 to 21).
 - `core/_certsource.py`: the profile (`lower`, `export`, `read_angle`).
-- `core/_cert11.py`: Qiskit circuit to gate list, choice of evidence, work
-  estimates, assembly. Entered from `certificate.finish(result, collector,
-  fallback)` after a check that ended with pass or fail and no 1.0
-  certificate; the result's verdict and confidence are never changed.
+- `core/_cert11.py`: Qiskit circuit to gate list, the search for evidence
+  (`prove_state`, `prove_equivalence` -> `Proof`), work estimates, assembly
+  (`Proof.certificate`). Entered from `certificate.finish(result, collector,
+  fallback)` after a check that ended with pass or fail and no certificate
+  (the result's verdict and confidence are then never changed), and from the
+  proof engines, which decide a check with the same search (see "Proof
+  engines").
 - Source text by default (0.3.0): `finish` also passes every 1.0 certificate
   of the exact engine to `_cert11.link_sources` unless `Request.link_source`
   is False (CLI `--no-certificate-source`, MCP `certificate_source: false`).
@@ -1433,6 +1463,400 @@ table, so the gate list is derived, not trusted). Code:
   select the engine `exact` when none is named; the Python API does not, since
   it cannot tell a default `engine="auto"` from an explicit one.
 
+### Proof engines (`tableau`, `phasepoly`, `interval`, `symbolic`; guarantee `proven`)
+
+`engines/proof.py`. The four proof methods of the certificate format, version
+1.1 ([docs/certificates.md](docs/certificates.md) part II, sections 16 to 28),
+are engines: what was run only to *certify* a verdict that another engine had
+reached is run to *reach* it. A check that no other engine decides is decided
+by a proof where one of the methods applies, with confidence `proven` and a
+certificate that is the evidence of the decision.
+
+**Two operations.** `state_proof` and `equivalence_proof`
+(`base.PROOF_OPERATIONS`). They differ from the other operations in what they
+take and return:
+
+- *Input: the claim.* `StateClaim(circuit, target, qubits, up_to_global_phase)`
+  and `EquivalenceClaim(a, b, up_to_global_phase, measured)` hold the
+  `QuantumCircuit` objects as given, not a `Prepared`: the gate list of a
+  certificate is the lowering of the circuit as given (`_cert11.lower`), so a
+  certificate can carry the caller's program text. `estimate` / `explain`
+  receive the same object, so a cost is the cost of the whole claim.
+- *Output: a decision.* `ProofOutcome(verdict, evidence, scope, reason,
+  certificate, details)`. `verdict` is `pass` or `fail` only when the method
+  *proves* that the check's criterion holds / is violated at the `atol` given;
+  otherwise `None` ("not decided", with the reason). The engine does not
+  return an object for the check to compare, because the object of a proof (a
+  tableau, a canonical form, an interval) is not one the check's float
+  comparison could use without losing the proof. `equivalence` (QCEC) is the
+  precedent: it also returns a decision. The check still owns everything
+  else: which claim is made (`measured`, padding, the measurement maps), the
+  result, the diagnoses.
+
+`ProofOutcome` cannot express anything but pass, fail and not decided, and a
+decided outcome must state its scope. A third-party engine that returns
+something else is an engine fault (QA906).
+
+**The engines.**
+
+| engine | evidence (section) | operations and claims | circuits | limits |
+|---|---|---|---|---|
+| `tableau` | `stabilizer-tableau` (20) | `state_proof`: target a named state, a target circuit or exact probabilities; all qubits or a subset; up to a global phase. `equivalence_proof`: up to a global phase (pass, fail); phase counting (fail only); measured (pass only) | Clifford form (20.2): `h s sdg x y z sx sxdg swap iswap`, `cx cy cz` (also with an open control), `p rz rx ry rzz r u` with angles that are multiples of `pi/2`, `gphase` | 16384 qubits; work `<= 2^32` |
+| `phasepoly` | `phase-polynomial` (21) | `equivalence_proof`: up to a global phase and with it (pass, fail), measured (pass only) | `x`, `cx` (also open), `swap`, and `z s sdg t tdg p rz rzz gphase` under any controls, at most 6 qubits per diagonal gate; any angles | 16384 qubits |
+| `interval` | `interval` (18), precision 128 bits | `state_proof`: the targets above, with and without the global phase. `equivalence_proof`: with and without the global phase (not measured) | the whole vocabulary of section 4 (every gate that has gates as its definition), any angles | 16 qubits (state), 8 (equivalence); `eps <= 1/4` (18.3); work `<= 2^32` |
+| `symbolic` | `symbolic` (19) | `equivalence_proof`, pass only: up to a global phase, with it, measured | as `interval`, with at least one angle that is not a multiple of `pi/2^k` | 7 qubits, 8 symbols, 256 grid points, the ring limits of section 23 |
+
+All four declare `proven` and are loaded as plugins through qassert's own
+entry points, like `exact` (they can be switched off with
+`QASSERT_DISABLE_ENGINES`; the test suite pins the built-in behaviour with
+them off). Parameterised all-values equivalence is `symbolic`'s too:
+`equiv(a, b, engine="symbolic")` with unbound parameters is the proof of
+`_params.symbolic_equiv` (the theorem is that of section 19; samples and
+counterexamples are then ordinary checks with `auto`), and `details.engine`
+names `symbolic`. Without `engine=` that proof runs as before and its record
+keeps naming `exact` (the engine that evaluates the grid), so that no existing
+output changes. Which proof it was is said by `details.proof` in both cases:
+`{"evidence": "symbolic", "engine": "symbolic", "scope": "all parameter
+values", "grid_points": ..., "evaluated_by": "exact"}`, the same member a
+result of a proof engine has, so a reader of `details.proof.evidence` finds
+the method without knowing which name the engine record carries.
+
+Not claims of any proof engine: a statevector (array) target, circuits with a
+transpiler layout, `equiv` with qubit maps, dynamic circuits, `trace`,
+`assert_function`. `method="qcec"` and `method="operator"` of `equiv` name
+their strategy and leave the proofs out (a forced proof engine is then QA906).
+
+**How `atol` and the verdict map.** The claim is the check's own criterion,
+the one the dense path computes and section 8 of the certificate format
+states: for a state `leak <= atol` and `D <= atol` (`D` the trace distance to
+the target, the 2-norm distance when the phase counts, the total variation
+for probabilities, the trace distance of the reduced state on a subset); for
+an equivalence the operator-norm distance up to a phase, with the phase, or
+up to a diagonal (measured). `atol` is a float and is taken as the binary
+rational it is. With `delta` the bound of section 9 on what reading float
+angles as `pi*m/2^k` moved (0 when no angle was read that way: an angle that
+is not within 8 ulp of the grid is the exact rational the double is, 16.3),
+each method is asked, in this order,
+
+1. pass for the float circuits: the pass test at `tau = atol - delta`;
+2. pass for the circuits as read: the pass test at `tau = atol` (only when
+   `delta > 0`);
+3. fail for the float circuits: the fail test at `tau = atol + delta`;
+4. fail for the circuits as read: the fail test at `tau = atol`.
+
+The first that is *proven* is the verdict, with `details.proof.scope` `float`
+(1, 3) or `interpreted` (2, 4): as for the `exact` engine, "proven" for a
+circuit whose angles had to be read means proven for the circuit as read, and
+the result says which it is. None proven: not decided. A pass test and a fail
+test cannot both be proven (each is sound for the same distance and the
+thresholds are ordered: `atol - delta <= atol <= atol + delta`).
+
+For `interval` the mapping to the tolerance is the three-valued rule of
+section 17: with `e` the rigorous bound on the distance between the
+fixed-point quantities and the true ones (18.3: `eps = G_e (2^ceil((n+1)/2) +
+12) / 2^128` per circuit, about `1e-36` per gate at 16 qubits), a pass needs
+the measured distance to be at most `tau - e`, a fail more than `tau + e`;
+in between nothing is reported. This is the rule the verdict rule applies to
+a `bounded` engine (`distance + bound <= atol`, `distance - bound > atol`),
+and the reason the result is nevertheless `proven` and not `bounded` is what
+is being bounded: `mps` bounds the error of a floating-point computation it
+does not control further (the distance itself is computed in floats, and the
+verdict rule adds the two), whereas here every number is an exact integer or
+fraction and the inequality that is decided is a theorem about the true
+state (section 18.4, *Soundness*). No float takes part, so there is nothing
+left for a weaker confidence to express. The guarantee scale has no level
+between `proven` and `formal` for "exact arithmetic on enclosures", and the
+certificate format does not distinguish either: an `interval` certificate is
+`valid` or not.
+
+**Soundness, per engine.** In each case the engine reports pass (fail) only
+when the pass (fail) test of the cited section holds in exact arithmetic for
+the gate lists `_cert11.lower` produced, at the `tau` above; the argument
+that the test implies the criterion is the cited one. What is *not* proven is
+the lowering itself (the reading of a `QuantumCircuit` as a gate list, by the
+gate's class and Qiskit's definitions): the same trust as for the `exact`
+engine, discharged for flat OpenQASM 2 sources by the source text of a
+certificate (section 22), which a checker lowers itself. The lowering reads
+by class throughout (`Barrier` and `Measure` too, so that an engine called
+directly does not drop a gate that is merely named like them) and declines a
+gate with a matrix of its own, as the `exact` engine does (above, *How an
+operation is read*).
+
+- `tableau`, equivalence (20.6). *Pass, up to a phase:* the tableaux (the
+  images of every `X_q`, `Z_q` under conjugation, with signs) are equal, so
+  `U_a^dagger U_b` commutes with all Paulis and is a scalar: distance exactly
+  0. *Pass, measured:* every `Z_q` is fixed by `U_b U_a^dagger`, which is
+  therefore diagonal: distance 0. *Fail:* the tableaux differ, so some unit
+  vector `w` has `|<w|U_a^dagger U_b|w>|^2 <= 1/2` (the three cases of 20.6),
+  and by the witness bound of 8.2 both unitary distances are at least
+  `sqrt(2 - sqrt(2))`; the test requires `tau^2 < 2 - sqrt(2)` (as `(2 -
+  tau^2)^2 > 2`, no square root). A fail is therefore also sound when the
+  phase counts (the strict distance is at least the phase-free one). *Never
+  reported:* a pass when the phase counts (a tableau does not hold it: equal
+  tableaux prove neither a pass nor a fail there), a measured fail, a fail at
+  `atol >= 0.765`. A global phase of the circuits takes no part (20.2, *Why
+  any angle for a global phase*).
+- `tableau`, states (20.5). The tableau of "circuit, then the inverse of the
+  target circuit on the compared qubits" and post-selected `Z` measurements
+  (20.3, Aaronson-Gottesman) give `W`, `G = |<t|a>|^2` or `<t|rho|t>`, and
+  the outcome probabilities as exact rationals (0, 1 or `1/2^j`), and the
+  tests are those of 8.1 on these numbers: complete for all qubits and for
+  probabilities; for a subset `1 - tau^2 <= G` proves a pass (`D <=
+  sqrt(1 - F)`, pure target) and `G < 1 - tau` a fail (`D >= 1 - F`), and
+  between the two nothing is reported. The circuit has no ancillas here (no
+  layout), so `W = 1`. Only claims up to a phase (the engine does not decide
+  `up_to_global_phase=False` on all qubits).
+- `phasepoly` (21). Both circuits are brought to `U|x> = e^(i Phi(x)) |Ax +
+  b>` exactly (21.1; angles as pairs `r + pi d` of rationals, no rounding).
+  *Different linear parts:* some basis state is mapped to two different basis
+  states, the overlap is 0, all three distances are at least `sqrt(2)`: fail
+  when `tau^2 < 2` (21.2); for measured circuits nothing is reported.
+  *Equal linear parts, pass:* `Phi_b - Phi_a` is constant modulo `2 pi` iff
+  the rational parts of all parity coefficients agree and every monomial
+  coefficient of the dyadic residue is an even integer (21.3: pi is
+  irrational, parities are linearly independent, Moebius inversion); then
+  `U_b = e^(ig) U_a`, distance 0 up to a phase, and `|e^(ig) - 1| <= tau`
+  when the phase counts, decided by exact enclosures of the cosine (21.4; not
+  decided if `2^-380` does not separate them). *Equal linear parts, measured
+  pass:* `U_b U_a^dagger` is diagonal. *Fail:* a witness: an input `x` with
+  `|e^(i D(x)) - 1| > tau` when the phase counts, a pair `(0, x)` with
+  `cos(D(x) - D(0)) < 2 (1 - tau^2/2)^2 - 1` otherwise (the overlap bound of
+  8.2 for `(|0> + |x>)/sqrt(2)`), `D` evaluated exactly. The witness is
+  *searched for* (`_cert11._pp_witness_inputs`: the lowest bit of differing
+  parities, the support of a smallest monomial with an odd coefficient, a
+  fixed pseudo-random sample) and then put to the exact test, so the search
+  can only cost completeness: no witness found means not decided, never a
+  pass. The smallest-monomial input makes the search find a witness whenever
+  the dyadic parts of the phases differ by more than the tolerance on it.
+- `interval` (18). States and unitaries are simulated with integers in units
+  of `2^-128`; cosines and sines are within one unit (18.2), every rounding
+  is counted, and the distance between the result and the true vector is at
+  most `eps(circuit)` (18.3, with proof). *States* (18.4): `leak`, `D`, the
+  subspace distance and the total variation are 1-Lipschitz (resp.
+  `(1 + e/2)`-Lipschitz) in the state and in the normalised target, so with
+  `e = 2 e_c + 4 e_t` the pass test at `tau - e` and the fail test at
+  `tau + e` hold for the true state; for a subset a pass needs
+  `D <= sqrt(1 - F)` and a fail `D >= 1 - F`. *Equivalence, pass* (18.5): for
+  a candidate phase `c~` (from the trace; any value is sound, `kappa = ||c~|^2
+  - 1|` accounts for its modulus) the Frobenius distance of all `2^n` columns
+  plus `kappa` is at most `tau - e`; the operator norm is at most the
+  Frobenius norm. So a pass is sound, and incomplete: an operator distance
+  within `atol` whose Frobenius distance is not stays undecided.
+  *Equivalence, fail:* a witness state `(|x> + i^s |y>)/sqrt(2)` found in
+  floating point and then tested with the fixed-point overlap and its bound
+  `e = 2 (e_a + e_b)` against the inequality of 8.2. Floats only choose the
+  witness.
+- `symbolic` (19). Every angle given in radians is an integer combination of
+  symbols (19.1, checked exactly); the entries of both unitaries are Laurent
+  polynomials in `z_j = e^(i phi_j)` with exponents in computed ranges
+  (19.2); the circuits are evaluated *exactly* (the `exact` kernel) on a grid
+  with more points per symbol than the range is long (19.3), and equal /
+  proportional / row-proportional there means identically so (19.4), in
+  particular at the actual angles: distance exactly 0, a pass at every `tau
+  >= 0`. It never reports a fail: a difference at a grid point says nothing
+  about the actual angles. The grid points are decided by `equiv(...,
+  engine="exact", atol=1e-300)` being a `proven` pass, which for that engine
+  is exact proportionality (and equality when the phase counts: `|zeta^j - 1|
+  <= 1e-300` forces `j = 0`).
+
+**Tripwire.** For an equivalence up to 24 qubits the probe inputs of the QCEC
+method are simulated as well (the built-in dense kernel). They give the
+diagnosis (`global_phase_radians`, QA204, the counterexample of QA201) and a
+lower bound on the distance (QA206 on a measured pass comes from the engine
+itself: it is asked for the claim about the unitaries, and a proven fail
+there is the diagonal): a proven pass with a bound above `atol + 1e-9`
+is an `EngineFailure` (verdict "error", QA906). They never decide.
+
+A state proof has the same tripwire (`states._proof_tripwire`): up to 24
+qubits the circuit is simulated with the built-in dense kernel and the
+check's own distance is measured (`_compare`, the function of the dense
+path). A proven pass with a distance above `atol + 1e-9 + 4 delta`, or a
+proven fail with one below `atol - 1e-9 - 4 delta` (`delta` the angle-shift
+bound of the proof), is an `EngineFailure`. `details.dense_check` records
+`{"simulated": true, "distance": ...}` or why the simulation was left out. It
+is left out when it would cost more than `2^26` amplitude updates (a fraction
+of a second) *and* more than the estimate of the proof: a tableau proof of a
+24-qubit state takes milliseconds and its dense simulation a minute, while an
+`interval` proof always costs more than the simulation next to it. Above 24
+qubits, and for those cases, `engine="cross-check"` is the independent second
+opinion.
+
+**Selection.**
+
+- *`auto`, `equiv`* (`method="auto"`): the strategies are `exact_unitary`,
+  `unitary` (up to 10 qubits), `equivalence_proof`, `equivalence`. So up to
+  10 qubits nothing changes (dense operators, with all diagnoses). Above,
+  a proof engine whose estimate is within `Capability.auto_max_cost` (`2^28`
+  amplitude updates, about a second; in practice `tableau` and `phasepoly`
+  at any width, `interval` and `symbolic` never, their limits being below 10
+  qubits) is run *before* QCEC: it is a proof where QCEC's answer is `formal`
+  at best and, for wide circuits, often a timeout. If it does not decide, the
+  check calls `Session.retry`, which records the attempt
+  (`details.engine.selection.undecided`) and selects again without that
+  engine: the next proof engine, then QCEC exactly as before.
+- *`auto`, `assert_state`*: `state_proof` is the last strategy, and it is
+  tried a second time when the engine `auto` chose ends "inconclusive"
+  (`_assert_state`: the first selection is put back if no proof engine
+  decides, so an inconclusive result is what it was, plus `undecided`). So a
+  result that was a pass or a fail is untouched (the test suite compares the
+  JSON with and without the proof engines), and one that was inconclusive is
+  decided where a cheap proof exists: marginal probabilities of more than 16
+  qubits of a wide Clifford circuit, a circuit with a user-defined gate named
+  like a standard one, a reduced state on a subset too large for the dense
+  comparison.
+- *Never slower by more than the reading of what a proof can use.* Where
+  `auto` reaches the proof strategy, `tableau` and `phasepoly` read the
+  circuits through `_cert11.scouted`: the lowering runs with a watch
+  (`Profile`) that tests every gate against the Clifford form and the
+  phase-polynomial gate set and *stops at the first gate that is outside
+  both* (for a state claim: outside the Clifford form). Nothing a wide proof
+  could use lies beyond that gate, so a generic circuit costs a few gates and
+  not a pass over all of them: the 30-qubit pair of 20,000 gates of `h cx rx
+  rz ry t` takes 1.2 s with QCEC as in 0.3.0, where lowering both circuits
+  for two estimates that were None made it 1.9 to 2.1 s. A circuit that one
+  of the two engines takes is read to the end once (10 to 25 microseconds per
+  gate), the profile holds the counts both estimates need, and the gate list
+  is remembered between estimate and run while the check runs and at no other
+  time: `session.run` empties the memory when a check starts and when it
+  ends, and an engine that is called directly reads the circuit every time.
+  `interval` and `symbolic` need the whole gate list, and are asked only
+  where their width limits allow (they are rejected on the number of qubits
+  before anything is read). Whoever needs the gate list after a reading that
+  stopped (the certificate after a check by another engine) reads the circuit
+  to the end then.
+- *The monomials of `phasepoly`.* A pass between equal linear parts needs
+  the monomials of the dyadic residue (section 21.3): none when the parity
+  coefficients agree, but up to `C(w, k+1)` for a parity of `w` qubits whose
+  coefficients differ by a multiple of `pi/2^k`. They are expanded by size,
+  smallest first, and the first odd coefficient ends the test, so two
+  circuits that *differ* on a wide parity cost the monomials of one
+  variable. A true identity between wide parities at the level of `t` costs
+  all of them (2.4 million for `t` on the 15 parities of four blocks of 40
+  qubits, which is the identity: 6 s). Two things keep `auto` from paying
+  that. The claim says whether the engine was asked for by name
+  (`EquivalenceClaim.within_auto_cost`, True for `auto` and `cross-check`);
+  if not, `phasepoly` expands a size only while the monomials so far fit in
+  what is left of `auto_max_cost` after the canonical forms (`_COST_MONOMIAL`
+  each: about 10^5 monomials), and stops *without a decision* at the first
+  size that does not (`_certprove.MonomialCap`; the reason in
+  `selection.undecided` gives the number and says that `engine="phasepoly"`
+  runs it). QCEC then decides as in 0.3.0. A circuit that differs is still
+  told apart, by the small monomials or by a witness. And the estimate of a
+  *forced* `phasepoly` builds the canonical forms (kept for the run) and
+  counts the monomials the pass test will expand, so its cost and its work
+  (section 23) are those of the run; for `auto` the estimate stays what
+  reading the circuits gives, since the run is capped.
+- *Forced* (`engine="tableau"` ...): the engine or QA906, as for every engine;
+  `auto_max_cost` does not apply, the work limit of a certificate checker
+  does (`2^32`, section 23: `estimate` is None above it), so that every
+  decision has a certificate that can be checked. All four engines hold the
+  `W` of section 23 against that limit, with the functions the certificate
+  is assembled with (`_cert11.equivalence_tableau_work`, `state_tableau_work`,
+  `phase_polynomial_work`, `_interval_work` and `probabilities_work`,
+  `symbolic_work`): for `symbolic` the grid of 256 points was the only limit,
+  and a proof of 253 exact evaluations in the ring of order 256 on 5 qubits
+  (`W = 1.7e10`) was a proven pass without a certificate. As a second line,
+  the engine asks `Proof.beyond_limits()` of what it found and reports "not
+  decided" when the certificate would be beyond the work limit or the file
+  limit of section 11 (64 MiB), also when it is called without its estimate.
+  The file limit is reached only by gate lists of several hundred thousand
+  gates; the program text goes first (`Proof.certificate` writes the file
+  with qassert's text in place of the caller's, then without a text, and
+  `context.sources` says so), and a proof whose gate lists alone do not fit
+  is not a decision. The test is a serialisation of the gate lists, and the
+  whole certificate is only assembled for it when four times that size is
+  near the limit. An undecided claim is "inconclusive" with QA908 and
+  `details.engine.name` the engine.
+- *Time limits.* A proof engine has no time budget of its own. The core
+  `equiv(timeout=)` is the budget of the equivalence checker (QCEC) and of
+  nothing else; `auto` and `cross-check` bound a proof by `auto_max_cost`, a
+  forced engine by the work limit, which for `interval` at 8 qubits is
+  minutes. The wall-clock limit is `run_check(timeout=)`, the path of the
+  command line, the MCP server and the pytest helpers: it runs a check in a
+  worker process that is killed at the limit (QA903). It used to run small
+  inputs (at most 14 qubits and 2000 instructions) in-process, where nothing
+  can stop them; with `engine="interval"` or `engine="symbolic"` the size of
+  the circuits says little about the run time, so those always go to the
+  worker when a timeout is set (`_deadline.WORKER_PROOF_ENGINES`), and so
+  does any other engine forced for a proof operation whose own estimate is
+  above `INLINE_MAX_PROOF_COST` (`2^24`, about a tenth of a second;
+  `_deadline._slow_proof` asks the engine). The price is the start of a
+  worker (about a second) for a forced `interval` or `symbolic` check that
+  has a timeout.
+- *Cross-check*: proof engines are in the pool, after the engines that
+  compute the compared object (`select.pool_key`), and only while their
+  estimate is within `auto_max_cost`. So a pair that existed is unchanged,
+  and where there was a single engine (`stabilizer` for a wide Clifford
+  state, `qcec` for a wide equivalence) the partner is a proof engine. A
+  proof engine that does not decide is not a member: the next candidate
+  takes its place (`cross_check.undecided`). One exception to the order: when
+  the engine `auto` chose is a proof engine *and it decided*, it is the first
+  member and the strongest candidate independent of it the second
+  (`select.choose_pair(lead=)`). At 11 and 12 qubits the pool also holds the
+  dense operator, the pair by the order was `qcec` + `statevector`, and the
+  proof that `auto` had just found was run and then left out of the result;
+  now the pair is `tableau` (or `phasepoly`) + `qcec`, as at every larger
+  width. Where no proof engine decides, the pairs are what they are without
+  the proof engines (tested with them switched off). Pass against fail is
+  QA907 as for any pair. `tableau`, `phasepoly` and `interval` share the lowering and
+  `core/_certprove.py` and declare one `implementation`
+  (`qassert-certprove`): they are never paired with each other. `symbolic`
+  declares `qassert-exact`.
+
+Considered and rejected: (1) a proof engine before the dense engines below 25
+qubits (it would trade the diagnoses of the dense path for a stronger
+confidence, and `interval` is pure Python: two seconds at 16 qubits and 60
+gates against milliseconds); (2) ordering the cross-check pool by guarantee
+alone (proof engines would replace the existing partner on every small
+circuit and change those results); (3) calling an `interval` decision
+`bounded` (see above); (4) one engine `proof` that tries all four methods
+(the user could not force a method, and `auto` could not order them by cost).
+
+**Costs** (`estimate`), in dense amplitude updates, fitted to measured run
+times (about 4 ns per unit): reading a gate 2000 and an angle 4000; `tableau`
+150 + 1.2 per 64-bit word per primitive, 5 per bit of the tableau and 20 per
+row and post-selection for states; `phasepoly` 1000 + 2 per word per parity
+term and 2500 per monomial of the residue test; `interval` the work of section 23 (72 units per fixed-point amplitude
+and gate), times 1.5 and `2^n` columns for an equivalence; `symbolic` the
+exact evaluations. Measured: a 16384-qubit Clifford equivalence with 20000
+gates 0.6 s, a 16384-qubit CNOT+rz equivalence 1.7 s, a 16-qubit state with
+60 gates 2 s, an 8-qubit equivalence with 40 gates 2 s.
+
+**Measured** (`scripts/bench_proof_engines.py`, seed 20261227, the same cases
+with qassert 0.3.0 and with the proof engines; QCEC timeout 30 s; 4 cores;
+every certificate checked by `qucert`, all `valid`; no verdict differs from
+the one known by construction):
+
+| cases | decided before | decided after | proven before / after | time before | time after |
+|---|---|---|---|---|---|
+| 40 Clifford equivalences, 50 to 1000 qubits, dense random circuits of `h s sdg x y z sx cx cz cy swap` (identity inserted, one `z` appended, another circuit, measured with `s` appended) | 13 (all 8 at 50 qubits, 5 of 8 at 100, none above) | 40 | 0 / 40 | 886 s | 1.5 s |
+| 40 CNOT + `rz`/`p`/`cp` equivalences with arbitrary angles, 65 to 1000 qubits (`rz` and its inverse, a global phase, `rz(1e-3)` appended, `cp(0.25)` appended) | 4 (at 65 qubits) | 40 | 0 / 40 | 1169 s | 3.3 s |
+| 6 marginal probabilities of 30 qubits of a Clifford circuit, 60 to 1000 qubits | 0 | 6 | 0 / 6 | 0.2 s | 0.4 s |
+| 12 checks with arbitrary angles and a certificate asked for: 16-qubit states, 8-qubit equivalences (after: `engine="interval"`) | 12 (`statevector`, no certificate: declined) | 12, each with a certificate | 0 / 12 | 1.4 s | 20.9 s |
+
+The last row is the price of the proof where a dense simulation decides in
+milliseconds: about two seconds per check, which is why `auto` does not pay
+it unasked.
+
+**Certificates.** `_cert11.prove_state` / `prove_equivalence` return a `Proof`
+(verdict, scope, evidence, the gate lists); `Proof.certificate(sources)`
+assembles the file. The engine's `ProofOutcome.certificate` is that method,
+and the check offers its result to the collector when a certificate was
+asked for: `certificate.finish` takes a version 1.1 certificate as it is (no
+linking step: it already holds the program text where there is one). So the
+evidence is found once. `_cert11.equivalence` / `state`, the path after a
+check by another engine, are the same two steps for the one verdict that
+engine reported, with the smaller budgets of `EMIT_BUDGET` (for `interval` a
+work of `2^28`, for the residue test of a phase-polynomial pass `2^18`
+monomials: building a certificate stays a matter of seconds); a declined
+`interval` or phase-polynomial proof there says that the engine of that name
+takes the claim. The
+certificate of a proof engine's decision and the one built after a check by
+another engine are the same file when the same evidence type is found
+(tested). Fixed-point simulations are remembered while one claim is searched
+(`_certprove.remembered_simulations`): the pass test, the fail test and the
+two scopes use one simulation per circuit and start vector.
+
 ### Selection (`qassert.engines.select`, `Session.select`)
 
 A check describes what it could use as an ordered list of *strategies*, most
@@ -1440,9 +1864,9 @@ informative first; a strategy is one operation on one or more circuits:
 
 | check | strategies, in order |
 |---|---|
-| `assert_state`, unitary circuit | `exact_state` (`auto`: only for engines that opt in, up to 12 qubits); `statevector`; `stabilizer_state`; `query_state` |
+| `assert_state`, unitary circuit | `exact_state` (`auto`: only for engines that opt in, up to 12 qubits); `statevector`; `stabilizer_state`; `query_state`; `state_proof` (target a named state, a circuit or a probability dict, no layout; `auto` returns to it when the engine it chose did not decide) |
 | `assert_state`, dynamic circuit or `clbits=` | `dynamic` |
-| `equiv`, unitary circuits | `exact_unitary` (`auto`: only for engines that opt in, up to 6 qubits; `method="qcec"` omits it); `unitary` (`auto`: only up to 10 qubits; `method="qcec"` omits it); `equivalence` (`method="operator"` omits it) |
+| `equiv`, unitary circuits | `exact_unitary` (`auto`: only for engines that opt in, up to 6 qubits; `method="qcec"` omits it); `unitary` (`auto`: only up to 10 qubits; `method="qcec"` omits it); `equivalence_proof` (`method="auto"` only); `equivalence` (`method="operator"` omits it) |
 | `equiv`, instruments | `dynamic` |
 | `trace` | `trajectory`, or `dynamic` for a dynamic circuit |
 | `assert_function`, circuit that is not monomial (or an engine was asked for) | `exact_state` (`auto`: only for engines that opt in, up to 12 qubits); `statevector`. One selection, then one simulation per basis input |
@@ -1453,7 +1877,19 @@ Every registered engine that declares a strategy's operation is asked for
 (`select.AUTO_BUDGET`, default None: no limit beyond the engines' own) is a
 *rejection* with a reason. The budget is `select.AUTO_BUDGET` or, when that is
 None, the environment variable `QASSERT_AUTO_BUDGET` (a positive number;
-anything else is ignored).
+anything else is ignored). A cost above the capability's own `auto_max_cost`
+is a rejection for `auto` and `cross-check`, not for a forced engine.
+
+An engine of a proof operation may not decide. The check then calls
+`Session.retry(strategies, reason)`: the attempt is recorded
+(`details.engine.selection.undecided = [{name, operation, reason}]`) and, for
+`auto`, the selection is repeated without the engines recorded so far; a
+forced engine has no successor and the check reports "inconclusive" (QA908,
+`session.undecided_result`). `Session.select(strategies, only=operation)`
+restricts `auto` to the strategies of one operation (used when
+`assert_state` returns to `state_proof` after an inconclusive result;
+`Session.snapshot` / `restore` put the first selection back when no proof
+engine decides either).
 
 - **`engine="auto"`**: the first strategy that has a candidate; within it the
   strongest guarantee; ties by lowest cost; then a built-in engine before any
@@ -1485,6 +1921,10 @@ anything else is ignored).
                "rejected": [{"name": "...", "operation": "...", "reason": "..."}]}}
 ```
 
+`selection.undecided` lists the proof engines that ran and did not decide.
+`details.proof` (`evidence`, `scope`, `format`, `specification`,
+`angle_shift_bound`, and `precision`, `witness`, `symbols`, `grid_points`
+where the evidence has them) is present when a proof engine decided.
 `name` / `version` / `operation` are null when no engine ran (input error,
 nothing supports the input, `cost`, a timeout); `selection.mode` is then
 `auto`, `forced`, `cross-check` or `none`. `guarantee` is the guarantee the
@@ -1496,9 +1936,14 @@ declared one; `error_bound` when a bounded engine reported one;
 
 `engine="cross-check"` first runs the check as `auto` would, but evaluates all
 strategies. The candidates are pooled (one per engine) and ordered by
-guarantee, then strategy, cost, built-in first and name. The pair is the first of the pool
+guarantee, then strategy, cost, built-in first and name, with the candidates
+of the proof operations after all others (and only those within their
+`auto_max_cost`). The pair is the first of the pool
 and the next one that is *independent* of it: a different `implementation`.
 Both are run (the `auto` run is reused when its engine is one of the two).
+A proof engine that does not decide is not a member of the pair: it is
+recorded in `cross_check.undecided` and the pair is chosen again without it
+(so a cross-check is never less decided than without the proof engines).
 
 | the two verdicts | result |
 |---|---|
@@ -1537,7 +1982,12 @@ selected, so in an `equiv` cross-check the QCEC side is independent for its
 other equivalence engine; its results carry `details.equivalence_outcome`
 (and `equivalence_outcome_measured`, `equivalence_outcome_loose_tolerance`)
 and summaries that name it ("(engine 'x')"), while the QCEC engine keeps
-`details.qcec_*` and "(QCEC)".
+`details.qcec_*` and "(QCEC)". With the proof engines the pairs above are
+unchanged, and two cases that had a single engine have a pair: `stabilizer` +
+`tableau` for `assert_state` on a Clifford circuit above 24 qubits (when
+`mps` is not there to be the partner), and `tableau` or `phasepoly` + `qcec`
+for `equiv` above 12 qubits (`auto`'s engine there is the proof engine, so
+its result is the one reported).
 
 ### Registry and plugins (`qassert.engines.registry`)
 
@@ -1555,8 +2005,9 @@ and summaries that name it ("(engine 'x')"), while the QCEC engine keeps
   It never affects a check. `QASSERT_ENGINE_PLUGINS=0` disables discovery;
   `QASSERT_DISABLE_ENGINES=a,b` skips the named plugins (not loaded, not
   reported; built-ins cannot be disabled). The test suite runs with
-  `aer,mps,exact` disabled except in the adapters' own tests, so it pins the
-  behaviour of the built-in engines.
+  `aer,mps,exact,tableau,phasepoly,interval,symbolic` disabled except in the
+  adapters' and the proof engines' own tests, so it pins the behaviour of the
+  built-in engines.
 - Built-in names and `auto` / `cross-check` cannot be registered or replaced.
 - Third-party engines run behind a proxy: an exception in an operation (other
   than `EngineUnsupported`), or a result that cannot be right, becomes verdict
@@ -1585,7 +2036,10 @@ A third-party engine must:
    `Bounded(value, error_bound)` with a rigorous bound; `formal` only for a
    decision procedure; `proven` only for exact arithmetic, returned as an
    `ExactArray` from `exact_state` / `exact_unitary`, with every float that
-   had to be read as an exact number listed in `interpretations`;
+   had to be read as an exact number listed in `interpretations`, or for a
+   `ProofOutcome` of `state_proof` / `equivalence_proof` that says pass or
+   fail only for what the engine proved in exact arithmetic about the
+   check's criterion at the given `atol` (and `None` otherwise);
    `heuristic` otherwise;
 3. follow Qiskit conventions: little-endian statevectors, gate matrix bit `j`
    on `qubits[j]`, global phase included in `statevector` / `unitary`;
@@ -1816,6 +2270,6 @@ to 10 decimal places.
 | QA905 | A while_loop was still running with non-negligible probability at the iteration bound |
 | QA906 | Engine cannot handle this input: a forced engine does not support it (data lists the engines that can), or a third-party engine raised / returned nonsense |
 | QA907 | Engines disagree: a cross-check got "pass" from one engine and "fail" from the other (both results in data), or the exact-arithmetic decision and the floating-point comparison of the same exact result disagree away from `atol`; a bug in qassert or an engine |
-| QA908 | Engine result cannot decide the check: the verdict rule turned a pass/fail into "inconclusive" (heuristic result, insufficient error bound), or a cross-check could not be completed |
+| QA908 | Engine result cannot decide the check: the verdict rule turned a pass/fail into "inconclusive" (heuristic result, insufficient error bound), a forced proof engine did not decide the claim, or a cross-check could not be completed |
 
 The lint rules have their own codes, `QL001` ... (`docs/lint-rules.md`, `qassert lint --list-rules`).

@@ -102,6 +102,13 @@ EngineSpec = Annotated[str | None, Field(description=(
     "they disagree; or an engine name from qassert_info's `engines` (e.g. 'statevector', 'stabilizer', 'qcec', "
     "'branch', and when installed on the server 'aer', 'mps', 'exact'; 'exact' simulates Clifford+T circuits with "
     "angles that are multiples of pi/2^k in exact arithmetic and gives confidence 'proven', see details.exact). "
+    "The proof engines decide a check with a proof or not at all (confidence 'proven', details.proof; 'auto' "
+    "uses them where no other engine decides, and before QCEC when the proof is cheap): 'tableau' (Clifford "
+    "circuits up to 16384 qubits: states and equivalence up to a global phase), 'phasepoly' (circuits of x, cx, "
+    "swap and diagonal gates with any angles up to 16384 qubits: equivalence), 'interval' (any gates and angles: "
+    "states up to 16 qubits, equivalence up to 8), 'symbolic' (exact identities in the angles: equivalence up to "
+    "7 qubits, pass only; with unbound parameters the proof for all parameter values). A proof engine that does "
+    "not decide gives 'inconclusive' with QA908. "
     "An engine that cannot handle the input gives "
     "verdict 'error' with QA906, an unknown name QA904."))]
 
@@ -534,7 +541,9 @@ def qassert_info() -> dict[str, Any]:
         },
         "confidence": {
             "proven": "exact arithmetic, no floating point (engine 'exact'; details.exact lists the float angles "
-                      "that were read as multiples of pi/2^k)",
+                      "that were read as multiples of pi/2^k), or a proof by one of the proof engines 'tableau', "
+                      "'phasepoly', 'interval', 'symbolic' (details.proof names the evidence; the certificate is "
+                      "that evidence)",
             "formal": "a decision procedure (MQT QCEC equivalent / not equivalent)",
             "exact": "an exact algorithm in floating point (dense or stabilizer simulation, Qiskit Aer)",
             "bounded": "an approximation with a rigorous error bound (matrix-product states): a pass needs "
@@ -544,7 +553,8 @@ def qassert_info() -> dict[str, Any]:
         },
         "engines": _engines(),
         "engine_modes": {
-            "auto": "default: the first strategy some engine supports, strongest guarantee first",
+            "auto": "default: the first strategy some engine supports, strongest guarantee first; a proof "
+                    "engine where no other engine decides, and before QCEC when the proof is cheap",
             "cross-check": "two independent engines; disagreement is verdict 'error' with QA907",
         },
         "finding_codes": dict(CODES),
@@ -554,7 +564,8 @@ def qassert_info() -> dict[str, Any]:
                         "certificate (qucert format, version 1.0 or 1.1) as the extra member `certificate`: "
                         "from the engine 'exact' when the verdict has confidence 'proven' (version 1.1 with the "
                         "program text by default, version 1.0 with `certificate_source: false` or when no "
-                        "program text exists), else version 1.1 where a proof of the verdict exists; "
+                        "program text exists), from a proof engine the evidence it decided with (version 1.1), "
+                        "else version 1.1 where a proof of the verdict exists; "
                         "details.certificate says whether one was emitted and why not, and which circuits "
                         "carry their program text (source_text, source_not_linked). An independent checker (package `qucert`) verifies it without qassert. "
                         "assert_function takes it too: a certificate exists for a proven bit-flip or phase oracle "

@@ -4,7 +4,8 @@ Quick reference::
 
     import qassert.engines as engines
 
-    engines.available()               # ['statevector', 'stabilizer', 'qcec', 'branch', 'exact', 'mps', ...]
+    engines.available()               # ['statevector', 'stabilizer', 'qcec', 'branch', 'exact', 'mps',
+                                      #  'tableau', 'phasepoly', 'interval', 'symbolic', ...]
     engines.available(details=True)   # capabilities, sources, and plugins that failed to load
     engines.get("statevector")        # the engine object
     engines.register(MyEngine())      # add an engine for this process
@@ -29,12 +30,15 @@ from qassert.engines.base import (
     EQUIVALENCE,
     EXACT_STATE,
     EXACT_UNITARY,
+    EQUIVALENCE_PROOF,
     GUARANTEES,
     OPERATIONS,
     PROBABILITIES,
+    PROOF_OPERATIONS,
     QUERY_STATE,
     REDUCED_DENSITY,
     STABILIZER_STATE,
+    STATE_PROOF,
     STATEVECTOR,
     TRAJECTORY,
     UNITARY,
@@ -42,9 +46,12 @@ from qassert.engines.base import (
     Capability,
     Engine,
     EngineUnsupported,
+    EquivalenceClaim,
     EquivalenceOutcome,
     ExactArray,
+    ProofOutcome,
     QueryState,
+    StateClaim,
     guarantee_rank,
     unwrap,
     validate,
@@ -60,6 +67,9 @@ __all__ = [
     "EquivalenceOutcome",
     "QueryState",
     "ExactArray",
+    "ProofOutcome",
+    "StateClaim",
+    "EquivalenceClaim",
     "EngineUnsupported",
     "EngineNotFound",
     "GUARANTEES",
@@ -75,6 +85,9 @@ __all__ = [
     "QUERY_STATE",
     "EXACT_STATE",
     "EXACT_UNITARY",
+    "STATE_PROOF",
+    "EQUIVALENCE_PROOF",
+    "PROOF_OPERATIONS",
     "ENTRY_POINT_GROUP",
     "guarantee_rank",
     "unwrap",

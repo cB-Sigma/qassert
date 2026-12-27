@@ -727,18 +727,24 @@ def assert_state(
     without ``qubits`` means all classical bits.
 
     ``engine`` chooses what does the simulation: ``"auto"`` (default; the
-    strongest guarantee that supports the input), an engine name such as
+    strongest guarantee that supports the input, and a proof engine where the
+    engine it took does not decide), an engine name such as
     ``"statevector"`` or ``"stabilizer"`` (verdict "error" with QA906 when it
-    cannot handle the input), or ``"cross-check"`` (two independent engines
-    must agree). ``details.engine`` records what ran. See
+    cannot handle the input), a proof engine (``"tableau"`` for Clifford
+    circuits of any width, ``"interval"`` for any gates up to 16 qubits: a
+    proven pass or fail, or "inconclusive"), or ``"cross-check"`` (two
+    independent engines must agree). ``details.engine`` records what ran. See
     :mod:`qassert.engines`.
 
     ``certificate`` asks for a proof certificate of the verdict
     (:mod:`qassert.certificate`, format in ``docs/certificates.md``): ``True``
     returns it as ``result.certificate``, a path also writes it to that file.
     A result of confidence ``proven`` (``engine="exact"``) has a version 1.0
-    certificate; for another pass or fail a version 1.1 certificate is built
-    where a proof of the verdict exists (:mod:`qassert.core._cert11`);
+    certificate; a result that a proof engine decided (``tableau``,
+    ``phasepoly``, ``interval``, ``symbolic``: :mod:`qassert.engines.proof`)
+    has a version 1.1 certificate made of the evidence it decided with; for
+    another pass or fail a version 1.1 certificate is built where a proof of
+    the verdict exists (:mod:`qassert.core._cert11`);
     ``details.certificate`` says whether it was emitted and, if not, why.
     """
     from qassert import certificate as _certificate
@@ -833,6 +839,7 @@ def _assert_state(
     decided again in exact arithmetic (:mod:`qassert.core._exactcheck`).
     """
     exact: dict[str, Any] = {}
+    context: dict[str, Any] = {"certificate": certificate}
     result = _assert_state_dense(
         circuit,
         target,
@@ -844,8 +851,18 @@ def _assert_state(
         clbits=clbits,
         session=session,
         exact=exact,
+        context=context,
     )
     if not exact:
+        if (result.verdict == "inconclusive" and context.get("claim") is not None and not session.forced
+                and not context.get("proof_tried")):
+            # no engine decided: a proof of the claim, when a proof engine can give one cheaply
+            saved = session.snapshot()
+            proved = _prove_state(context, session.select(context["strategies"], only=_engines.STATE_PROOF),
+                                  session, rescue=True)
+            if proved is not None:
+                return proved
+            session.restore(saved)
         return result
     from qassert.core import _exactcheck
 
@@ -930,8 +947,11 @@ def _assert_state_dense(
     clbits: Sequence[int] | None,
     session: _session.Session,
     exact: dict[str, Any],
+    context: dict[str, Any] | None = None,
 ) -> CheckResult:
-    """The dense comparison. When the selected engine is an exact one, ``exact`` receives its state."""
+    """The dense comparison. When the selected engine is an exact one, ``exact`` receives its state.
+    ``context`` receives what a proof engine needs to decide the same claim (:func:`_prove_state`)."""
+    context = {} if context is None else context
     if isinstance(atol, bool) or not isinstance(atol, numbers.Real) or not math.isfinite(atol) or atol <= 0:
         return input_error(TOOL, f"atol must be a positive finite number, got {atol!r}")
     atol = float(atol)
@@ -1032,6 +1052,21 @@ def _assert_state_dense(
         Strategy(_engines.STABILIZER_STATE, (prepared,)),
         Strategy(_engines.QUERY_STATE, (prepared,)),
     ]
+    if layout_info is None and isinstance(target, (str, dict, QuantumCircuit)):
+        # a proof of the claim about the circuit as given (the qucert 1.1 proof methods). It is the last
+        # strategy: `auto` comes to it when no engine above supports the input, and again when the engine
+        # it chose did not decide (see _assert_state)
+        claim = _engines.StateClaim(circuit, target, None if qubits is None else tuple(sel), bool(up_to_global_phase),
+                                    within_auto_cost=session.mode != "forced")
+        strategies.append(Strategy(_engines.STATE_PROOF, (claim,)))
+        context.update(claim=claim, strategies=strategies, n=n, sel=sel, atol=atol, details=details, info=info,
+                       apply_layout=apply_layout, subset=qubits is not None, prepared=prepared)
+        if session.forced and _offers_state_proof(session.requested):
+            # a forced proof engine: a bad target is an input error, as with any engine, not a refusal
+            try:
+                _validate_proof_target(target, k, atol, apply_layout)
+            except _TargetError as exc:
+                return input_error(TOOL, exc.message, exc.hint)
     choice = session.select(strategies)
     # A wide Clifford circuit that `auto` would hand to an external dense engine (Aer, above the built-in
     # width): the exact stabilizer comparison first, which needs no floating-point state. Only its pass
@@ -1052,6 +1087,12 @@ def _assert_state_dense(
                 session.reason += f" (a Clifford circuit above {MAX_STATEVECTOR_QUBITS} qubits: tried before '{dense}')"
                 return early
         choice = session.select(strategies)
+    if choice is not None and choice.operation == _engines.STATE_PROOF:
+        context["proof_tried"] = True
+        proved = _prove_state(context, choice, session)
+        if proved is not None:
+            return proved
+        choice = None  # no proof engine decided: reported as "no engine supports this circuit" below
     if choice is not None and choice.operation == _engines.QUERY_STATE:
         return _query_state_check(
             prepared, n, target, sel, qubits is not None, atol, up_to_global_phase, details, info, apply_layout,
@@ -1240,6 +1281,154 @@ def _assert_state_dense(
     summary = f"The circuit's {what}{scope} {verb_bad} the target (fidelity {fmt(cmp.fidelity)})"
     summary += f"; likely cause: {findings[1].message}" if extra else "."
     return CheckResult(TOOL, "fail", summary, metrics=metrics, findings=findings + info, details=details)
+
+
+def _offers_state_proof(name: str) -> bool:
+    from qassert.engines import registry
+
+    try:
+        return registry.get(name).supports(_engines.STATE_PROOF)
+    except registry.EngineNotFound:
+        return False
+
+
+def _validate_proof_target(target: Any, k: int, atol: float, apply_layout: bool,
+                           notes: list[Finding] | None = None) -> tuple[str, str]:
+    """Validate the target of a claim for a proof engine the way the other paths validate it (raises
+    ``_TargetError``); returns ``(what is compared, description of the target)``."""
+    if isinstance(target, dict):
+        _parse_probabilities(target, k, atol, notes)
+        return "probabilities", "probability distribution"
+    if isinstance(target, str):
+        _named_circuit(target.strip().lower(), k)
+        return "state", f"named state '{target.strip().lower()}' on {k} qubit(s)"
+    _target_prepared(target, k, apply_layout)
+    return "state", "output state of the target circuit"
+
+
+#: A proved verdict is contradicted by the dense simulation when the distance it measures lies on the other
+#: side of atol by more than this (plus the bound on the shift of the angles the proof was made with).
+PROOF_TRIPWIRE = 1e-9
+#: The dense simulation next to a proof is run when it costs at most this (in amplitude updates: a fraction
+#: of a second), or at most the estimate of the proof itself.
+PROOF_TRIPWIRE_COST = float(2**26)
+
+
+def _proof_tripwire(context: dict[str, Any], choice: Any, outcome: Any) -> dict[str, Any]:
+    """The dense simulation of a claim that a proof engine has decided, as a tripwire (it never decides).
+
+    Up to ``_sim.MAX_STATEVECTOR_QUBITS`` qubits the circuit is simulated with the built-in dense kernel and
+    the check's own distance is measured; a proved verdict that this distance contradicts by more than float
+    rounding explains is an engine fault (:class:`EngineFailure`: verdict "error", QA906), as for a proved
+    equivalence (``equiv._proof_check``). Returns what is recorded as ``details.dense_check``. The simulation
+    is left out when it would cost more than ``PROOF_TRIPWIRE_COST`` and more than the proof.
+    """
+    prepared, n, sel, atol = context["prepared"], context["n"], context["sel"], context["atol"]
+    claim = context["claim"]
+    k = len(sel)
+    is_subset = k < n
+
+    def skipped(reason: str) -> dict[str, Any]:
+        return {"simulated": False, "reason": reason}
+
+    if prepared.num_qubits != n or n > _sim.MAX_STATEVECTOR_QUBITS:
+        return skipped(f"more than {_sim.MAX_STATEVECTOR_QUBITS} qubits")
+    if is_subset and k > MAX_SUBSET_QUBITS:
+        return skipped(f"a reduced state on more than {MAX_SUBSET_QUBITS} qubits")
+    cost = (len(prepared.ops) + 1) * 2.0**n
+    if cost > max(PROOF_TRIPWIRE_COST, float(getattr(choice.candidate, "cost", 0.0) or 0.0)):
+        return skipped("the dense simulation would cost more than the proof")
+    try:
+        tgt = _resolve_target(claim.target, k, n, atol, context["apply_layout"])
+    except _TargetError:
+        return skipped("the target has no dense form")
+    if tgt.renormalised is not None:
+        return skipped("the dense comparison would renormalise the target")
+    state = _sim.simulate(prepared)
+    if isinstance(state, Unsupported):
+        return skipped("the built-in dense kernel does not simulate the circuit")
+    actual = _sim.reduced_density(state, sel, n) if is_subset else _sim.select_qubits(state, sel, n)[:, 0]
+    distance = _compare(actual, tgt, atol, claim.up_to_global_phase).distance
+    shift = float((outcome.details or {}).get("angle_shift_bound", 0.0) or 0.0)
+    margin = PROOF_TRIPWIRE + 4 * shift
+    if (outcome.verdict == "pass" and distance > atol + margin) or (
+            outcome.verdict == "fail" and distance < atol - margin):
+        raise _session.EngineFailure(choice.name, "prove_state", RuntimeError(
+            f"its proof of a {outcome.verdict} is contradicted by the dense simulation of the circuit (distance "
+            f"{distance!r} from the target, atol {atol!r})"))
+    return {"simulated": True, "distance": distance, "kernel": "qassert-dense"}
+
+
+def _prove_state(context: dict[str, Any], choice: Any, session: _session.Session, rescue: bool = False
+                 ) -> CheckResult | None:
+    """The claim decided by a proof engine (operation ``state_proof``): the result, or None when no proof
+    engine decided it. Engines that do not decide are followed by the next one (``Session.retry``); a forced
+    engine that does not decide gives "inconclusive". ``rescue``: another engine has run already and did
+    not decide; then nothing but a decision is reported."""
+    claim, strategies = context["claim"], context["strategies"]
+    n, sel, atol = context["n"], context["sel"], context["atol"]
+    k = len(sel)
+    target = claim.target
+    info = list(context["info"])
+    # the target, validated the way the other paths validate it
+    try:
+        compared, description = _validate_proof_target(target, k, atol, context["apply_layout"], info)
+    except _TargetError as exc:
+        return None if rescue else input_error(TOOL, exc.message, exc.hint)
+    metrics: dict[str, Any] = {"num_qubits": n, "num_qubits_compared": k}
+    while choice is not None and choice.operation == _engines.STATE_PROOF:
+        name = choice.name
+        try:
+            outcome = choice.engine.prove_state(claim, atol=atol)
+            if not isinstance(outcome, _engines.ProofOutcome):
+                raise _session.EngineFailure(name, "prove_state", TypeError(f"returned {outcome!r}, not a ProofOutcome"))
+            reason = outcome.reason or "its method does not settle this claim"
+        except _engines.EngineUnsupported as exc:
+            outcome, reason = None, f"it cannot take this claim ({exc})"
+        if outcome is not None and outcome.verdict is not None:
+            details = dict(context["details"])
+            details["dense_check"] = _proof_tripwire(context, choice, outcome)
+            details["method"] = name
+            details["compared"] = compared
+            details["target"] = description
+            details["proof"] = dict(outcome.details or {"evidence": outcome.evidence, "scope": outcome.scope})
+            what = "probabilities" if compared == "probabilities" else "state"
+            scope = f" on qubits {sel}" if context["subset"] else ""
+            label = f"proof by {outcome.evidence}, engine '{name}'"
+            if outcome.verdict == "pass":
+                verb = "match" if what == "probabilities" else "matches"
+                result = CheckResult(
+                    TOOL, "pass", f"The circuit's {what}{scope} {verb} the target ({label}).", confidence="proven",
+                    metrics=metrics, findings=info, details=details,
+                )
+            else:
+                verb = "do not match" if what == "probabilities" else "does not match"
+                message = f"The circuit's {what}{scope} {verb} the target ({label})."
+                finding = Finding(
+                    "QA101",
+                    ("Probabilities differ from the target" if what == "probabilities"
+                     else "State does not match the target") + f" by more than atol = {atol:g} ({label}).",
+                    hint="The proof decides the verdict; for the amplitudes or stabilizers that differ, check a "
+                    "smaller instance with engine='auto'.",
+                    data={"compared": compared, "proof": details["proof"]},
+                )
+                result = CheckResult(
+                    TOOL, "fail", message, confidence="proven", metrics=metrics, findings=[finding] + info,
+                    details=details,
+                )
+            collector = context.get("certificate")
+            if collector is not None:
+                from qassert.core.equiv import _offer_proof_certificate
+
+                _offer_proof_certificate(collector, result, outcome)
+            return result
+        following = session.retry(strategies, reason, only=_engines.STATE_PROOF)
+        if following is None and session.forced:
+            details = dict(context["details"])
+            details["method"] = name
+            return _session.undecided_result(TOOL, name, reason, metrics, details, info)
+        choice = following
+    return None
 
 
 def _ancilla_failure(

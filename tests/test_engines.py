@@ -232,6 +232,8 @@ def test_builtin_conforms_to_the_interface(name):
                     method(prepared, [0])
                 elif operation == TRAJECTORY:
                     list(method(prepared))
+                elif operation in engines.PROOF_OPERATIONS:
+                    method(None, atol=1e-8)
                 else:
                     method(prepared)
         else:
@@ -1098,6 +1100,10 @@ def test_pyproject_declares_the_entry_point_group(plugins):
         "aer": "qassert.engines.aer:AerEngine",
         "mps": "qassert.engines.mps:MpsEngine",
         "exact": "qassert.engines.exact:ExactEngine",
+        "tableau": "qassert.engines.proof:TableauEngine",
+        "phasepoly": "qassert.engines.proof:PhasePolynomialEngine",
+        "interval": "qassert.engines.proof:IntervalEngine",
+        "symbolic": "qassert.engines.proof:SymbolicEngine",
     }
     builtin_entries = {name: value for name, value in declared.items() if name in BUILTINS}
     # qassert's own entries are recognised (not loaded twice, not reported as clashes)

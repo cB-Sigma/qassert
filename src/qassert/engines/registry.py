@@ -15,9 +15,11 @@
   cannot be disabled).
 
 qassert's own adapters for optional back ends (``aer`` for Qiskit Aer, ``mps``
-for matrix-product states) and its exact-arithmetic engine (``exact``,
-guarantee ``proven``) are declared in qassert's own entry-point group and
-are plugins in every respect: they take part in ``auto`` (each from the width
+for matrix-product states), its exact-arithmetic engine (``exact``,
+guarantee ``proven``) and its proof engines (``tableau``, ``phasepoly``,
+``interval``, ``symbolic``: the proof methods of the certificate format,
+guarantee ``proven``, see :mod:`qassert.engines.proof`) are declared in
+qassert's own entry-point group and are plugins in every respect: they take part in ``auto`` (each from the width
 its capabilities state; ``exact`` only on request) and lose an exact tie
 to a built-in engine. ``aer`` is only usable when ``qiskit-aer`` is installed
 (``pip install qassert[aer]``); without it, it is listed as a plugin that
