@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "hand-written example",
     "version": "1"
@@ -48,5 +48,5 @@
   "context": {
     "description": "Outcome probabilities of the Bell circuit are exactly {00: 1/2, 11: 1/2}; total variation 0."
   },
-  "sha256": "7e73949c0f3f67a4f6ed6a29550194a801f0a31f096e694f92dbac7826aa059d"
+  "sha256": "9cb9deea7563cf1e8820a803aac53a3d5cea0a7dcc76a27a69dd77992021f886"
 }

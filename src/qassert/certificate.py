@@ -1,9 +1,9 @@
-"""Proof certificates (``qcert`` format, version 1.0) for verdicts of confidence ``proven``.
+"""Proof certificates (``qucert`` format, version 1.0) for verdicts of confidence ``proven``.
 
 The format and the procedure of an independent checker are specified in
 ``docs/certificates.md``; this module writes certificates and nothing else. It
 does **not** check them: the point of a certificate is that a separate,
-small program (the ``qcert`` checker: integers, JSON and SHA-256 only)
+small program (the ``qucert`` checker: integers, JSON and SHA-256 only)
 re-derives the verdict without trusting qassert.
 
 What a certificate is made from
@@ -49,7 +49,7 @@ from typing import Any, Sequence
 from qassert._version import __version__
 
 __all__ = [
-    "QCERT_VERSION",
+    "QUCERT_VERSION",
     "ANGLE_RULE_NAME",
     "NoCertificate",
     "Request",
@@ -65,7 +65,7 @@ __all__ = [
     "write",
 ]
 
-QCERT_VERSION = "1.0"
+QUCERT_VERSION = "1.0"
 ANGLE_RULE_NAME = "ulp8-grid20"
 
 #: Per gate with angles: how each angle enters ("f" full, "h" half), in the order of section 4.
@@ -78,7 +78,7 @@ PLAIN_GATES: dict[str, int] = {
 }
 _TARGETS = {**PLAIN_GATES, "p": 1, "rz": 1, "rx": 1, "ry": 1, "rzz": 2, "r": 1, "u": 1, "gphase": 0}
 
-_TOP_LEVEL = ("qcert_version", "generator", "angle_rule", "ring_order", "circuits", "claim", "evidence", "context",
+_TOP_LEVEL = ("qucert_version", "generator", "angle_rule", "ring_order", "circuits", "claim", "evidence", "context",
               "sha256")
 _MAX_QUBITS = 64
 _MAX_SAFE = 2**53
@@ -462,7 +462,7 @@ def _circuit(n: int, gates: list[dict[str, Any]], source: dict[str, Any] | None)
 def _assemble(max_k: int, circuits: dict[str, Any], claim: dict[str, Any], evidence: dict[str, Any],
               context: dict[str, Any]) -> dict[str, Any]:
     certificate: dict[str, Any] = {
-        "qcert_version": QCERT_VERSION,
+        "qucert_version": QUCERT_VERSION,
         "generator": {"name": "qassert", "version": __version__},
         "angle_rule": {"name": ANGLE_RULE_NAME, "max_k": int(max_k)},
         "ring_order": ring_order(*[c["gates"] for c in circuits.values()]),

@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
     "version": "0.2.0"
@@ -78,5 +78,5 @@
     "summary": "The circuits are equivalent up to a global phase (0.392699 rad).",
     "finding_codes": ["QA204"]
   },
-  "sha256": "b7e7600e5bcb24778260cd0287b5c05425cd6481d3a3a602df780dc26febd520"
+  "sha256": "932f1d680654559dfbdc33c30cb82812c6f98fffcdbc6ce66d826e1d9e58e8ae"
 }

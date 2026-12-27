@@ -33,7 +33,7 @@ jsonschema = pytest.importorskip("jsonschema")
 pytestmark = pytest.mark.bundled_engines
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = json.loads((ROOT / "schemas" / "qcert-v1.schema.json").read_text(encoding="utf-8"))
+SCHEMA = json.loads((ROOT / "schemas" / "qucert-v1.schema.json").read_text(encoding="utf-8"))
 EXAMPLES = ROOT / "docs" / "examples"
 BELL_QASM = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[2];\nh q[0];\ncx q[0],q[1];\n'
 PI4 = "3fe921fb54442d18"  # math.pi / 4
@@ -852,7 +852,7 @@ def test_every_example_fits_the_schema(path):
 def test_emitted_examples_regenerate_byte_for_byte(tmp_path):
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("qcert_examples", EXAMPLES / "emitted" / "generate.py")
+    spec = importlib.util.spec_from_file_location("qucert_examples", EXAMPLES / "emitted" / "generate.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     written = module.generate(tmp_path)
@@ -873,7 +873,7 @@ def test_emitted_examples_state_the_claims_of_the_hand_written_ones(name):
     everything normative, except where the specification leaves a choice (see docs/examples/emitted/README.md)."""
     hand = json.loads((EXAMPLES / f"{name}.json").read_text(encoding="utf-8"))
     ours = json.loads((EXAMPLES / "emitted" / f"{name}.json").read_text(encoding="utf-8"))
-    for key in ("qcert_version", "angle_rule", "ring_order", "evidence"):
+    for key in ("qucert_version", "angle_rule", "ring_order", "evidence"):
         assert hand[key] == ours[key], key
 
     def bare(circuit):
@@ -963,7 +963,7 @@ def test_limits_are_the_engines_and_the_specifications():
 
 
 def test_estimated_work_is_the_checkers():
-    """W by the formula of section 11; the numbers are what the qcert checker charges for these certificates."""
+    """W by the formula of section 11; the numbers are what the qucert checker charges for these certificates."""
     hh = QuantumCircuit(2)
     hh.h([0, 1])
     w = QuantumCircuit(3)

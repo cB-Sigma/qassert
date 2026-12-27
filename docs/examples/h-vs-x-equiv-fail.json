@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "hand-written example",
     "version": "1"
@@ -44,5 +44,5 @@
   "context": {
     "description": "Witness |0>: <0|H^dagger X|0> = 1/sqrt(2), so the phase-free operator distance is at least sqrt(2 - sqrt(2)) = 0.765 > atol."
   },
-  "sha256": "2be816acb67717b428ff10e3b330cd86bfa1a62fca5f8d4ecfb15c2af7af366a"
+  "sha256": "163b407fc0d1a6e39d43a8f0a7bd64ddc6514b49663f87db258a03f0d1b17f73"
 }

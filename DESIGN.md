@@ -732,7 +732,7 @@ observation* passes the full criterion above, so it is verified:
 - QA507: `g = f XOR mask` (inverted output bits), `g = f + c` per result
   register (mod its size), or `g(x) = f(x +- 1)` for a single input register.
 
-**Certificates.** qcert 1.0 has two claims: a state, and the equivalence of
+**Certificates.** qucert 1.0 has two claims: a state, and the equivalence of
 two circuits. The oracle claim is about a subspace (ancillas in |0>), which
 neither expresses, except when the subspace is the whole space: kinds `xor`
 and `phase`, every gate-touched qubit an input, output or borrowed qubit, no
@@ -1348,7 +1348,7 @@ angles were moved by reading them, at most 8 ulps each), so for a yes/no
 answer `auto` loses nothing.
 
 **Certificates.** A `proven` verdict can be re-verified without qassert:
-[docs/certificates.md](docs/certificates.md) specifies the `qcert` certificate
+[docs/certificates.md](docs/certificates.md) specifies the `qucert` certificate
 format (version 1.0) and the procedure of an independent checker (pure Python,
 standard library only). A certificate holds the circuits as the engine read
 them (a closed gate vocabulary, every angle `pi*m/2^k` next to the float it was
@@ -1360,7 +1360,7 @@ angle reading with integer arithmetic, bounds the operator-norm distance
 can so confirm the verdict for the float circuit too (decided at `atol -
 delta` for a pass, `atol + delta` for a fail; "scope `float`"). The lowering
 from the user's circuit to the gate list is bound by hash, not proven.
-Examples: `docs/examples/`, schema: `schemas/qcert-v1.schema.json`.
+Examples: `docs/examples/`, schema: `schemas/qucert-v1.schema.json`.
 
 *Emission* (`qassert.certificate`; the checker is a separate package).
 

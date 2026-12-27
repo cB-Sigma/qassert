@@ -1,4 +1,4 @@
-# Proof certificates (`qcert` format, version 1.0)
+# Proof certificates (`qucert` format, version 1.0)
 
 A *certificate* is a JSON file that lets a small program re-verify a verdict
 that qassert reported with confidence `proven`, without running or trusting
@@ -9,11 +9,11 @@ certificates.
 
 - qassert writes certificates (`--certificate PATH`, `certificate=`; section
   13 says what it emits).
-- `qcert`, a separate package, checks them: pure Python, standard library
+- `qucert`, a separate package, checks them: pure Python, standard library
   only. Everything it needs is integer arithmetic, JSON and SHA-256.
 - Small hand-checked examples are in [`docs/examples/`](examples/), a JSON
   Schema for the structure in
-  [`schemas/qcert-v1.schema.json`](../schemas/qcert-v1.schema.json). Where the
+  [`schemas/qucert-v1.schema.json`](../schemas/qucert-v1.schema.json). Where the
   schema and this text differ, this text is right.
 
 The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
@@ -60,7 +60,7 @@ A certificate is one JSON object (RFC 8259), UTF-8, no byte-order mark.
 
 ```json
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {"name": "qassert", "version": "0.2.0"},
   "angle_rule": {"name": "ulp8-grid20", "max_k": 10},
   "ring_order": 8,
@@ -74,7 +74,7 @@ A certificate is one JSON object (RFC 8259), UTF-8, no byte-order mark.
 
 | member | required | meaning |
 |---|---|---|
-| `qcert_version` | yes | `"1.<minor>"`. This document is `1.0`. |
+| `qucert_version` | yes | `"1.<minor>"`. This document is `1.0`. |
 | `generator` | no | `{"name", "version"}`, strings. Information only. |
 | `angle_rule` | yes | `{"name": "ulp8-grid20", "max_k": K}`, `0 <= K <= 24`: the rule under which floats were read (section 5). |
 | `ring_order` | yes | The ring order `N` (section 6). It MUST equal the value the checker derives from the circuits. |
@@ -183,7 +183,7 @@ integer, `0 <= k <= 24`, in lowest terms (`m` odd, or `k = 0`). The optional
 `f` is the Float64 the angle was read from (section 5). Angles are **not**
 reduced modulo `2 pi`: `rz(2 pi) = -1`.
 
-**Vocabulary** (`qcert-gates-1`). `i` is the imaginary unit; `c = cos(theta/2)`,
+**Vocabulary** (`qucert-gates-1`). `i` is the imaginary unit; `c = cos(theta/2)`,
 `s = sin(theta/2)`; rows are written top to bottom, `diag` is a diagonal
 matrix.
 
@@ -777,7 +777,7 @@ Further points:
 
 ## 12. Versions and extensions
 
-- `qcert_version` is `"<major>.<minor>"`. A checker for major 1 processes any
+- `qucert_version` is `"<major>.<minor>"`. A checker for major 1 processes any
   `1.x` file. A different major is `unsupported` (`version`).
 - Minor versions only *add*: gate names, claim types, evidence types, target
   kinds, angle rules, optional members. They never change the meaning of

@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "hand-written example",
     "version": "1"
@@ -47,5 +47,5 @@
   "context": {
     "description": "h(0); cx(0,1) prepares (|00> + |11>)/sqrt(2), given as an exact vector: sqrt(2)/2 = (zeta_8 - zeta_8^3)/2. atol = 1e-6 (the double)."
   },
-  "sha256": "d75ab94a02ec7e6f91472388b72f9d99528b4dd075a40fd8e9c42492f305294d"
+  "sha256": "4e785d5993a85d3bfa788d4761386c5c128819bd0ee0657fd795c0b9d93797b0"
 }

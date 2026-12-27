@@ -107,8 +107,8 @@ EngineSpec = Annotated[str | None, Field(description=(
 
 CertificateFlag = Annotated[bool | None, Field(description=(
     "true: also return a proof certificate of the verdict, inline as the member `certificate` of the result "
-    "(JSON, qcert format 1.0): the circuits as exact gate lists, the claim with atol as an exact rational, and "
-    "the evidence an independent checker (the `qcert` package: integer arithmetic, JSON and SHA-256 only) needs "
+    "(JSON, qucert format 1.0): the circuits as exact gate lists, the claim with atol as an exact rational, and "
+    "the evidence an independent checker (the `qucert` package: integer arithmetic, JSON and SHA-256 only) needs "
     "to re-verify the verdict without qassert. Only a verdict of confidence 'proven' has one, so with "
     "`certificate` true and no `engine` the engine 'exact' is used. `details.certificate` says "
     "{emitted: true, sha256, scope} or {emitted: false, reason}; scope 'float' means the verdict is proven for "
@@ -531,9 +531,9 @@ def qassert_info() -> dict[str, Any]:
         "result_shape": ["tool", "qassert_version", "verdict", "confidence", "summary", "metrics",
                          "findings", "details"],
         "certificates": "assert_state and check_equivalence take `certificate: true` and then return a proof "
-                        "certificate (qcert format 1.0) as the extra member `certificate` when the verdict has "
+                        "certificate (qucert format 1.0) as the extra member `certificate` when the verdict has "
                         "confidence 'proven' (engine 'exact'); details.certificate says whether one was emitted "
-                        "and why not. An independent checker (package `qcert`) verifies it without qassert. "
+                        "and why not. An independent checker (package `qucert`) verifies it without qassert. "
                         "assert_function takes it too: a certificate exists for a proven bit-flip or phase oracle "
                         "without ancillas (equivalence to the reference circuit of the truth table).",
         "complex_numbers": "Serialised as [re, im]. Floats rounded to 10 decimal places.",

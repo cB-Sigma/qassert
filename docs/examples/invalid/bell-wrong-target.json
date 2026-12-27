@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "hand-written example",
     "version": "1"
@@ -47,5 +47,5 @@
   "context": {
     "description": "INVALID on purpose: the target is (|00> - |11>)/sqrt(2), which the circuit does not prepare (distance 1). Expected: invalid, not_proven."
   },
-  "sha256": "6bc215f84d764088fdb182f54a9f5b3b941ecc162fd27807d3479a2d26a33355"
+  "sha256": "32d2f510cce3e3cf55e8c55502b6f82da0ad8d5e83ed28e92b015e1193ac57bb"
 }

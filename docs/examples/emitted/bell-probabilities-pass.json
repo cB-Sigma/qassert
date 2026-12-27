@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
     "version": "0.2.0"
@@ -66,5 +66,5 @@
     "summary": "The circuit's probabilities match the target (fidelity 1).",
     "finding_codes": []
   },
-  "sha256": "e72a59b24ebe08fd0109870d91fdae286905bfbc3ffa74c42906c0db242abade"
+  "sha256": "9939cfbacaa6cc33f472e1341c56e2b7bcc31cf6f8c3054c4b8523909ba6e682"
 }

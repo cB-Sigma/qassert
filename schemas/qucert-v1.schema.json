@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:qcert:schema:1.0",
-  "title": "qcert proof certificate, version 1.0",
-  "description": "Structure of a certificate as specified in docs/certificates.md. The schema checks shape only: hashes, canonical number forms, the angle rule, the ring order and the claim itself are checked by a qcert checker. Where this schema and docs/certificates.md differ, the document is right.",
+  "$id": "urn:qucert:schema:1.0",
+  "title": "qucert proof certificate, version 1.0",
+  "description": "Structure of a certificate as specified in docs/certificates.md. The schema checks shape only: hashes, canonical number forms, the angle rule, the ring order and the claim itself are checked by a qucert checker. Where this schema and docs/certificates.md differ, the document is right.",
   "type": "object",
-  "required": ["qcert_version", "angle_rule", "ring_order", "circuits", "claim", "evidence", "sha256"],
+  "required": ["qucert_version", "angle_rule", "ring_order", "circuits", "claim", "evidence", "sha256"],
   "additionalProperties": false,
   "properties": {
-    "qcert_version": {"type": "string", "pattern": "^1\\.(0|[1-9][0-9]*)$"},
+    "qucert_version": {"type": "string", "pattern": "^1\\.(0|[1-9][0-9]*)$"},
     "generator": {
       "type": "object",
       "properties": {"name": {"type": "string"}, "version": {"type": "string"}}

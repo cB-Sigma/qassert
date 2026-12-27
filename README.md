@@ -1096,8 +1096,9 @@ from), the claim with `atol` as an exact fraction, and what a checker needs to
 re-derive the verdict: nothing for a state check, the phase between the two
 unitaries for an equivalence, a witness state for a non-equivalence. The format
 and the checker's procedure are in [docs/certificates.md](docs/certificates.md);
-the checker (`qcert`) is a separate program that uses integers, JSON and
-SHA-256 only.
+the checker ([`qucert`](https://github.com/cB-Sigma/qucert): `pip install
+qucert`, then `qucert check proof.json`) is a separate program that uses
+integers, JSON and SHA-256 only.
 
 ```python
 r = qassert.equiv(a, b, engine="exact", certificate="proof.json")  # written to the file

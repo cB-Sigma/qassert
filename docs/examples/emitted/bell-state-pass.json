@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
     "version": "0.2.0"
@@ -75,5 +75,5 @@
     "summary": "The circuit's state matches the target (fidelity 1).",
     "finding_codes": []
   },
-  "sha256": "fa64b5fb463541c08724f15df234b4012be8603ceeb524ca258fa020b30a1750"
+  "sha256": "48cc5263057813ecbaab5aff05a10a47e0028b1b8d6483ea4a3a7410c076e588"
 }

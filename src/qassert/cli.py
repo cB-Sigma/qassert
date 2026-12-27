@@ -25,7 +25,7 @@ EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2, "error": 3}
 #: ``--certificate PATH`` was given, the verdict is pass or fail, and no certificate was written.
 EXIT_NO_CERTIFICATE = 4
 
-CERTIFICATE_HELP = ("write a proof certificate of the verdict to PATH (qcert format, docs/certificates.md), which "
+CERTIFICATE_HELP = ("write a proof certificate of the verdict to PATH (qucert format, docs/certificates.md), which "
                     "an independent checker can verify without qassert. Only a verdict of confidence 'proven' has "
                     "one: without --engine this option selects the engine 'exact'. If the check reaches pass or "
                     "fail but no certificate can be written, nothing is written to PATH, the reason goes to "

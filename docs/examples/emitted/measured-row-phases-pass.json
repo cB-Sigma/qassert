@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
     "version": "0.2.0"
@@ -97,5 +97,5 @@
     "summary": "The circuits are equivalent as measured circuits (they differ only by phases before measurement).",
     "finding_codes": ["QA206", "QA103"]
   },
-  "sha256": "1b0d15a5c3b74510e013c806203cf0571204485d7e2c663acf8600659b98aca4"
+  "sha256": "5b96d730b20802e7175b2fa8535b171543a907b06d8a0371a3d2d4d51258ecef"
 }

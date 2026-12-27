@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "hand-written example",
     "version": "1"
@@ -47,5 +47,5 @@
   "context": {
     "description": "T^8 = I exactly, global phase included (U_b = zeta_8^0 U_a). No angle was read from a float, so scope 'float' holds with shift bound 0."
   },
-  "sha256": "ffd88d33bd90f1f4a0085d7ce18b4a1b24a2d212a8a27137ec9b708c8a60ce4c"
+  "sha256": "62937288dbb7bb21b8ee3348a2a3d68f6a8e6e957455afac8bd9116d1442c5a4"
 }

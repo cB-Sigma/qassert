@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "hand-written example",
     "version": "1"
@@ -42,5 +42,5 @@
   "context": {
     "description": "rz(0.7853981633974483) read as rz(pi/4); T = zeta_16 * rz(pi/4). The float is 3.1e-17 rad from pi/4, far below atol, so the claim also holds for the circuit with the float angle."
   },
-  "sha256": "59bf1b158fea0420ec4da6dbbe13ae2bca0e53f717ed6565b259549b48fd4241"
+  "sha256": "fb69f0a6cf383e385b4f5100b1e7e0206babbe9312065b2668d67f23d0e1f887"
 }

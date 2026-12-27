@@ -1,5 +1,5 @@
 {
-  "qcert_version": "1.0",
+  "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
     "version": "0.2.0"
@@ -83,5 +83,5 @@
     "summary": "The circuits are equivalent.",
     "finding_codes": []
   },
-  "sha256": "106c64c128d35f0e4c7a2cd433d8efcb3382f14798f32360bdbf8cd745a1e5c2"
+  "sha256": "182b3533bf85e3f7e87db86321211bcbb9f6c1efe97b93c0d10daf8a64c36a6d"
 }
