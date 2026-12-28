@@ -1,6 +1,8 @@
 # qassert
 
 [![CI](https://github.com/cB-Sigma/qassert/actions/workflows/ci.yml/badge.svg)](https://github.com/cB-Sigma/qassert/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/qassert)](https://pypi.org/project/qassert/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25701956.svg)](https://doi.org/10.5281/zenodo.25701956)
 
 Deterministic checks for quantum circuits, built for AI coding agents and CI.
 
