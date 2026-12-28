@@ -1,6 +1,6 @@
-"""A second implementation of docs/certificates.md part III, written from the text of the specification.
+"""A second implementation of docs/certificates.md parts III and IV, written from the text of the specification.
 
-It follows sections 30 to 34 line by line, with the data structures the text suggests (a dictionary of
+It follows sections 30 to 34 and 39 to 42 line by line, with the data structures the text suggests (a dictionary of
 edges, the phases as pairs of fractions) and none of qassert's diagram code. The tests compare it with
 ``qassert.core._zx`` on every diagram, step and work count they meet: where the two differ, either the
 code or the text is wrong. It is slow and it is not a checker (it does not read a certificate file); it
@@ -9,11 +9,14 @@ is a way to keep the text and the code from drifting apart before the independen
 
 from __future__ import annotations
 
+import math
 from fractions import Fraction
+from itertools import combinations
 
 PLAIN, HADAMARD = 0, 1
 MAX_SPIDERS = 2**22  # 34: spiders of a diagram at any time
 MAX_EDGES = 2**22  # 34: edges of a diagram, after a primitive and after a step
+MAX_TERMS = 2**22  # 42: terms of one `pp` step
 
 
 class Invalid(Exception):
@@ -361,15 +364,27 @@ def translate(n, ga, gb, budget: int = 2**32) -> Diagram:
 
 # --------------------------------------------------------------------------- section 32
 
-ARGUMENTS = {"id": 1, "lc": 1, "pivot": 2, "unfuse": 3, "gf": 2, "neg": 1, "copy": 1}
+ARGUMENTS_1_2 = {"id": 1, "lc": 1, "pivot": 2, "unfuse": 3, "gf": 2, "neg": 1, "copy": 1}  # 33
+ARGUMENTS = dict(ARGUMENTS_1_2, pp=1)  # 41: in a file of minor version 3 or higher
 
 
 def is_vertex_number(v) -> bool:
     return type(v) is int and 0 <= v < 2**53
 
 
-def check_form(steps) -> None:
-    """33, point 2."""
+def is_entry(entry) -> bool:
+    """40.1: ``[g, m, k]``, the new phase ``pi * m / 2^k`` in lowest terms and below ``2 pi``."""
+    if not isinstance(entry, list) or len(entry) != 3 or not is_vertex_number(entry[0]):
+        return False
+    m, k = entry[1], entry[2]
+    if type(m) is not int or type(k) is not int or not 0 <= k <= 29 or not 0 <= m < 2 ** (k + 1):
+        return False
+    return k == 0 or m % 2 == 1
+
+
+def check_form(steps, minor: int = 3) -> None:
+    """33, point 2; 41 for the rules a file of minor version ``minor`` has."""
+    rules = ARGUMENTS if minor >= 3 else ARGUMENTS_1_2
     if not isinstance(steps, list):
         raise Invalid("malformed")
     if len(steps) > 2**22:
@@ -378,12 +393,16 @@ def check_form(steps) -> None:
         if not isinstance(step, list) or not step or not isinstance(step[0], str):
             raise Invalid("malformed")
     for step in steps:
-        if step[0] not in ARGUMENTS:
+        if step[0] not in rules:
             raise Unsupported("rewrite_rule")
     for step in steps:
-        if len(step) != 1 + ARGUMENTS[step[0]]:
+        if len(step) != 1 + rules[step[0]]:
             raise Invalid("malformed")
-        if step[0] == "unfuse":
+        if step[0] == "pp":
+            entries = step[1]
+            ok = (isinstance(entries, list) and all(is_entry(entry) for entry in entries)
+                  and all(x[0] < y[0] for x, y in zip(entries, entries[1:])))
+        elif step[0] == "unfuse":
             _, v, moved, f = step
             ok = (is_vertex_number(v) and isinstance(moved, list) and all(is_vertex_number(s) for s in moved)
                   and all(x < y for x, y in zip(moved, moved[1:])) and type(f) is int and f in (0, 1))
@@ -529,15 +548,52 @@ def apply(d: Diagram, step) -> None:
             d.phase[w] = add(d.phase[w], d.phase[g])
         d.remove_spider(g)
         d.remove_spider(h)
+    elif name == "pp":
+        entries = step[1]
+        # 40.2, the first part of the condition
+        hubs = []
+        for g, _, _ in entries:
+            h = d.leaf_hub(g)
+            if h is None or not d.interior(h) or not zero(d.phase[h]):
+                raise bad()
+            hubs.append(h)
+        if len(set(hubs)) != len(hubs) or any(d.joined(a, b) for a in hubs for b in hubs if a != b):
+            raise bad()
+        # 40.2, the differences and the terms
+        parts = []
+        terms = 0
+        for (g, m, k), h in zip(entries, hubs):
+            delta = (d.phase[g][1] - Fraction(m, 2**k)) % 2
+            around = sorted(d.neighbours(h) - {g})
+            largest = 0
+            if delta != 0:
+                e = delta.denominator.bit_length() - 1
+                largest = min(len(around), e + 1)
+                terms += sum(math.comb(len(around), count) for count in range(1, largest + 1))
+            parts.append((delta, around, largest))
+        if terms > MAX_TERMS:  # 42: tested before the work is charged
+            raise Unsupported("resource_limit")
+        d.charge(1 + sum(d.deg(h) for h in hubs) + terms)
+        # 40.2, the second part of the condition
+        c: dict[tuple, Fraction] = {}
+        for delta, around, largest in parts:
+            for count in range(1, largest + 1):
+                for M in combinations(around, count):
+                    c[M] = c.get(M, Fraction(0)) + delta * (-2) ** (count - 1)
+        if any(value % 2 != 0 for value in c.values()):
+            raise bad()
+        for g, m, k in entries:
+            d.phase[g] = (d.phase[g][0], Fraction(m, 2**k))
     else:
         raise AssertionError(name)
 
 
-def check(n, ga, gb, steps, tau=Fraction(1), budget: int = 2**32) -> tuple[str, str | None, int]:
-    """Section 33, points 2 to 7, for a claim that passed point 1: ``(status, code, W)``."""
+def check(n, ga, gb, steps, tau=Fraction(1), budget: int = 2**32, minor: int = 3) -> tuple[str, str | None, int]:
+    """Section 33, points 2 to 7, for a claim that passed point 1: ``(status, code, W)``. ``minor``: the
+    minor version of the file, which decides whether the rule `pp` is known (41)."""
     work = 0
     try:
-        check_form(steps)
+        check_form(steps, minor)
         if tau < 0:
             raise Invalid("not_proven")
         d = translate(n, ga, gb, budget)

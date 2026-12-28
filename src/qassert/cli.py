@@ -33,7 +33,7 @@ CERTIFICATE_HELP = ("write a proof certificate of the verdict to PATH (qucert fo
                     "version 1.1 certificate is built for its verdict where one exists (any angles up to 8 qubits, "
                     "Clifford and CNOT+phase circuits of any width; failing those, for an equivalence up to a "
                     "global phase, a version 1.2 certificate with a rewrite proof, which needs a checker for "
-                    "1.2); when a proof engine (tableau, phasepoly, interval, symbolic, zx) decided the check, "
+                    "1.2, or for 1.3 when the proof uses the rule pp); when a proof engine (tableau, phasepoly, interval, symbolic, zx) decided the check, "
                     "the certificate is the evidence it decided with. "
                     "--engine interval takes the 16-qubit states and 8-qubit equivalences that are too much "
                     "work for a certificate after the check. If the check reaches pass or fail but no "

@@ -1,0 +1,50 @@
+{
+  "qucert_version": "1.3",
+  "generator": {
+    "name": "hand-written example",
+    "version": "1"
+  },
+  "angle_rule": {
+    "name": "ulp8-grid20",
+    "max_k": 10
+  },
+  "ring_order": 8,
+  "circuits": {
+    "a": {
+      "num_qubits": 1,
+      "gates": [
+        {"g": "t", "q": [0]}
+      ],
+      "sha256": "47383c3e62978e599b53978a14882f924c7bbc0c489cae783be9d0af4302ab24"
+    },
+    "b": {
+      "num_qubits": 1,
+      "gates": [],
+      "sha256": "4b0f7f0dfc04e1ecf47aae140312a28e8d5812c09f3c59f21cbc6b98e478cad5"
+    }
+  },
+  "claim": {
+    "type": "equivalence",
+    "verdict": "pass",
+    "scope": "float",
+    "atol": [3022314549036573, "302231454903657293676544"],
+    "a": "a",
+    "b": "b",
+    "compare": "unitary",
+    "up_to_global_phase": true
+  },
+  "evidence": {
+    "type": "zx-rewrite",
+    "steps": [
+      ["unfuse", 2, [], 1],
+      ["pp", [[4, 0, 0]]],
+      ["copy", 4],
+      ["id", 2]
+    ]
+  },
+  "context": {
+    "description": "t against the empty circuit, which differ. The phase pi/4 of the wire's spider is moved to a gadget on that spider, and the pp step sets it to 0: the coefficient of spider 2 is 1/4: invalid rewrite_step"
+  },
+  "sha256": "d1dde395c1970143651ccac412cdad082245da463378972cb846302c452cb148",
+  "requires": ["zx-pp", "zx-rewrite"]
+}

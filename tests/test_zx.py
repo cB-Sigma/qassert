@@ -1,4 +1,5 @@
 """ZX rewrite proofs: qucert 1.2, evidence ``zx-rewrite`` (docs/certificates.md part III), engine ``zx``.
+(The rule ``pp`` of qucert 1.3, part IV, is in ``tests/test_zx13.py``.)
 
 * the translation of section 31 against ``Operator``, for every gate of the vocabulary and for circuits;
 * every rule of section 32 against numpy on random small diagrams: the map before a step is the stated
@@ -57,6 +58,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "docs" / "examples" / "v1.2"
 DATA = ROOT / "tests" / "data" / "zx"
 SCHEMA = json.loads((ROOT / "schemas" / "qucert-v1.2.schema.json").read_text(encoding="utf-8"))
+SCHEMA_13 = json.loads((ROOT / "schemas" / "qucert-v1.3.schema.json").read_text(encoding="utf-8"))
 
 if os.environ.get("QUCERT_SRC"):
     sys.path.insert(0, os.environ["QUCERT_SRC"])
@@ -86,13 +88,25 @@ def spec_result(certificate):
     atol = F(fmt.integer_value(claim["atol"][0]), fmt.integer_value(claim["atol"][1]))
     delta = fmt.shift_bound(a["gates"]) + fmt.shift_bound(b["gates"])
     tau = atol if claim["scope"] == "interpreted" else atol - delta
-    return zxspec.check(a["num_qubits"], a["gates"], b["gates"], certificate["evidence"]["steps"], tau)
+    minor = int(certificate["qucert_version"].split(".")[1])  # (41: the rule `pp` is of minor version 3)
+    return zxspec.check(a["num_qubits"], a["gates"], b["gates"], certificate["evidence"]["steps"], tau, minor=minor)
+
+
+def uses_pp(certificate) -> bool:
+    return any(step[0] == "pp" for step in certificate["evidence"]["steps"])
 
 
 def assert_valid(certificate):
     """The certificate is one a checker accepts: the reference checker, the second implementation, the
-    schema, and ``qucert`` when it reads version 1.2."""
-    jsonschema.Draft202012Validator(SCHEMA).validate(certificate)
+    schema, and ``qucert`` when it reads the version of the file."""
+    jsonschema.Draft202012Validator(SCHEMA_13).validate(certificate)
+    if uses_pp(certificate):  # a 1.3 file: the schema of 1.2 does not have the rule
+        assert certificate["qucert_version"] == "1.3" and "zx-pp" in certificate["requires"]
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.Draft202012Validator(SCHEMA).validate(certificate)
+    else:
+        assert "zx-pp" not in certificate["requires"]
+        jsonschema.Draft202012Validator(SCHEMA).validate(certificate)
     result = _zxcheck.check_bytes(fmt.dumps(certificate).encode("utf-8"))
     assert result.status == "valid", (result.status, result.reason, result.message)
     CHECKED["reference"] += 1
@@ -102,9 +116,11 @@ def assert_valid(certificate):
     if qucert is not None:
         report = qucert.check(certificate)
         if report.status == "unsupported" and getattr(report, "reason", None) == "feature":
-            return result  # a checker for 1.1: the file is not for it (29.1)
+            return result  # a checker for an older version: the file is not for it (29.1, 39.1)
         assert report.status == "valid", (report.status, getattr(report, "reason", None))
         CHECKED["qucert"] += 1
+        if uses_pp(certificate):  # a 1.3 file that the independent checker decided
+            CHECKED["qucert-pp"] = CHECKED.get("qucert-pp", 0) + 1
     return result
 
 
@@ -114,9 +130,11 @@ def proven(a, b, **kw):
     assert result.verdict == "pass" and result.confidence == "proven", result.summary
     assert result.details["engine"]["name"] == "zx" and result.details["proof"]["evidence"] == "zx-rewrite"
     info = result.details["certificate"]
-    assert info["emitted"] and info["version"] == "1.2" and info["evidence"] == "zx-rewrite", info
     certificate = result.certificate
-    assert certificate["qucert_version"] == "1.2" and "zx-rewrite" in certificate["requires"]
+    version = "1.3" if uses_pp(certificate) else "1.2"  # (43: 1.3 only for a derivation with the rule `pp`)
+    assert info["emitted"] and info["version"] == version and info["evidence"] == "zx-rewrite", info
+    assert certificate["qucert_version"] == version and "zx-rewrite" in certificate["requires"]
+    assert result.details["proof"]["format"] == f"qucert {version}"
     checked = assert_valid(certificate)
     assert checked.report["work"] == result.details["proof"]["work"]
     assert checked.report["steps"] == result.details["proof"]["steps"] == len(certificate["evidence"]["steps"])
@@ -455,7 +473,7 @@ def spec_copy(d):
 
 def test_every_rule_keeps_the_map_up_to_its_stated_factor():
     rng = random.Random(32)
-    applied = dict.fromkeys(_zx.RULES, 0)
+    applied = dict.fromkeys(_zx.RULES_1_2, 0)  # (the rule `pp` of format 1.3: tests/test_zx13.py)
     zero_maps = 0
     for trial in range(700):
         d = random_diagram(rng, gadgets=rng.choice([0, 0, 1, 2]))
@@ -859,7 +877,7 @@ def test_examples_regenerate_byte_for_byte(tmp_path):
     assert len(committed) == 4 + 12 + 2 + 4
     used = {step[0] for path in _examples("emitted")
             for step in json.loads(path.read_text(encoding="utf-8"))["evidence"]["steps"]}
-    assert used == set(_zx.RULES)  # the emitted examples show every rule
+    assert used == set(_zx.RULES_1_2)  # the emitted examples show every rule of 1.2
     for path in committed:
         assert (tmp_path / path.relative_to(EXAMPLES)).read_bytes() == path.read_bytes(), (
             f"{path.name} differs from what the generator writes now; run python docs/examples/v1.2/generate.py")
@@ -1398,6 +1416,8 @@ def test_run_check_runs_the_engine_in_a_worker_under_a_time_limit():
 def handmade(n, ga, gb, steps, version="1.2", requires=None, claim=None):
     """A certificate with evidence ``zx-rewrite`` for gate lists in the certificate vocabulary."""
     used = {"zx-rewrite"} | ({"wide"} if n > 64 else set())
+    if int(version.split(".")[1]) >= 3 and any(isinstance(s, list) and s and s[0] == "pp" for s in steps):
+        used.add("zx-pp")
     certificate = {
         "qucert_version": version, "requires": sorted(used) if requires is None else requires,
         "angle_rule": {"name": "ulp8-grid20", "max_k": 10}, "ring_order": fmt.ring_order(ga, gb),
@@ -1682,15 +1702,18 @@ def test_reports_of_a_replay_that_stops(toffoli, monkeypatch):
 
 
 def test_a_self_inverse_gate_with_a_product_of_four_wires_has_no_derivation():
-    """37: what is left of ``g`` against ``g`` is a spider-nest identity; the seven rules do not remove it."""
+    """37: what is left of ``g`` against ``g`` is a spider-nest identity; the seven rules do not remove it.
+    (The rule ``pp`` of format 1.3 does: tests/test_zx13.py.)"""
     for name, targets, controls, proves in (("x", 1, 2, True), ("x", 1, 3, False), ("z", 1, 3, False),
                                             ("swap", 2, 1, True), ("swap", 2, 2, False), ("rz", 1, 4, True)):
         gate = {"g": name, "q": list(range(targets)), "c": [[w, 1] for w in range(targets, targets + controls)]}
         if name == "rz":
             gate["a"] = [[1, 3]]
         n = targets + controls
-        steps, info = _zxprove.prove(n, [gate], [gate])
+        steps, info = _zxprove.prove(n, [gate], [gate], pp=False)
         assert (steps is not None) == proves, (name, controls, info)
+        with_pp, _ = _zxprove.prove(n, [gate], [gate])
+        assert with_pp is not None and (with_pp == steps or not proves)  # a 1.2 derivation stays what it is
         if proves:
             continue
         # every phase that is left is on a spider of its own set of wires and is not a multiple of pi/2

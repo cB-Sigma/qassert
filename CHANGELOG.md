@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Version 1.3 of the certificate format (`docs/certificates.md` part IV): one
+  more rewrite rule for evidence `zx-rewrite`, `pp` (*phase-polynomial
+  rewriting*). A step gives the leaves of any number of phase gadgets new
+  phases `pi*m/2^k`, when the phase polynomial of those gadgets is the same
+  function of the bits of their spiders modulo `2 pi` with the new phases.
+  The checker decides that exactly, with the monomial coefficients of section
+  21.3 (every coefficient an even integer); the map of the diagram is kept
+  with the factor 1. The seven rules of 1.2 add two phases only when they are
+  on the same set of spiders, and have no derivation for a "spider nest": a
+  gate with a phase product of four or more wires against itself.
+- The engine `zx` and the certificates after another engine use the rule
+  where the seven rules stop. `equiv(c3x, c3x, engine="zx")`, a `z` with
+  three controls against the same with another target, the diffusion step of
+  Grover's search with its `c4x` on another qubit: `proven` now,
+  `inconclusive` before. Every gate of the vocabulary with every number of
+  controls the engine takes (up to five) is proven against itself: 271 of
+  271 cases, 235 before; the other 36 were `x`, `y`, `z` and `h` with three
+  or more controls and `swap` and `iswap` with two or more.
+- A derivation with a `pp` step is a version 1.3 file with the feature
+  `zx-pp` in `requires`; a checker for 1.2 (`qucert` 0.2.0) answers
+  `unsupported` for it, never `valid` or `invalid`.
+  `details.proof.format` says `qucert 1.3` for such a proof.
+  `qassert.core._zxcheck` checks 1.2 and 1.3 files, and
+  `schemas/qucert-v1.3.schema.json` describes their structure.
+- Examples: `docs/examples/v1.3/` (one certificate replayed on paper in
+  section 44 of the specification, three emitted ones, thirteen files that
+  must be rejected).
+
+### Changed
+
+- Nothing for a claim that had a rewrite proof: the search with the seven
+  rules runs first and unchanged, its derivation is the same, and its
+  certificate is the same 1.2 file, byte for byte. `auto` asks `zx` where it
+  did before, with the same work limit of `2^23`.
+- Limits of format 1.3: a `pp` step sums over at most `2^22` sets, counted
+  before any is formed, and its work (`1 +` the degrees of its hubs `+` the
+  number of sets) counts toward the budget of `2^32`.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

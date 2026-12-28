@@ -1,4 +1,4 @@
-"""Before/after benchmark of the engine ``zx`` (rewrite proofs, qucert 1.2).
+"""Before/after benchmark of the engine ``zx`` (rewrite proofs, qucert 1.2 and 1.3).
 
 Runs the same seeded pairs of circuits with whatever qassert is importable and writes one JSON line per
 case and mode, so the script can be run once with qassert 0.4.0 ("before": no engine ``zx``) and once with a
@@ -24,6 +24,12 @@ re-synthesises some single-qubit runs approximately):
                rzz = cx rz cx and rx = h rz h, the commuting rzz in another order.
 
 None of them is a Clifford circuit or a CNOT+phase circuit: ``tableau`` and ``phasepoly`` decline all.
+
+``--vocabulary`` runs another set instead: every gate of the certificate vocabulary with 0 to 5 controls
+(as far as the gate set of a rewrite proof goes), with closed and with open controls, with an angle
+``pi/8`` and with one in radians, against itself: 271 claims that are all true. It prints, per gate, the
+claims that the search proves with the seven rules of format 1.2 and with the rule ``pp`` of format 1.3
+(``docs/certificates.md`` section 43), and the time of both.
 
 Modes: ``auto``; ``zx``: ``equiv(engine="zx", certificate=True)``, the certificate then checked by the
 reference checker; ``prove``: the engine's ``prove_equivalence`` alone (up to 24 qubits ``equiv`` also
@@ -253,9 +259,54 @@ def compare(before_path, after_path) -> None:
         print(f"time of the {len(decided_before)} cases 0.4.0 decided: {b:.1f} s before, {a:.1f} s now")
 
 
+def vocabulary() -> None:
+    """Every gate against itself: proven with the rules of 1.2, and with the rule `pp` of 1.3."""
+    from qassert.core import _zx, _zxprove
+
+    names = {"x": (1, 0), "y": (1, 0), "z": (1, 0), "h": (1, 0), "s": (1, 0), "t": (1, 0), "sx": (1, 0),
+             "p": (1, 1), "rz": (1, 1), "rx": (1, 1), "ry": (1, 1), "u": (1, 3), "r": (1, 2), "swap": (2, 0),
+             "iswap": (2, 0), "rzz": (2, 1), "gphase": (0, 1)}
+    with_pp = "pp" in _zx.RULES
+    total = [0, 0, 0]
+    seconds = [0.0, 0.0]
+    print("| gate | claims | proven with the seven rules | proven with `pp` | largest work |")
+    print("|---|---|---|---|---|")
+    for name, (targets, angles) in names.items():
+        for radians in ((False, True) if angles else (False,)):
+            row = [0, 0, 0, 0]
+            for controls in range(6):
+                if controls + {"gphase": 0, "swap": 2, "iswap": 2}.get(name, 1) > _zx.MAX_FACTORS:
+                    continue
+                for opened in ((False, True) if controls else (False,)):
+                    gate = {"g": name, "q": list(range(targets))}
+                    if controls:
+                        gate["c"] = [[w, 0 if opened and i % 2 == 0 else 1]
+                                     for i, w in enumerate(range(targets, targets + controls))]
+                    if angles:
+                        gate["a"] = [{"rad": [3, 8]} if radians else [1, 3]] * angles
+                    n = max(targets + controls, 1)
+                    row[0] += 1
+                    for index, kwargs in enumerate(({"pp": False}, {}) if with_pp else ({},)):
+                        started = time.perf_counter()
+                        steps, info = _zxprove.prove(n, [gate], [gate], **kwargs)
+                        seconds[index] += time.perf_counter() - started
+                        if steps is not None:
+                            row[1 + index] += 1
+                            row[3] = max(row[3], info["work"])
+            if not with_pp:
+                row[2] = row[1]
+            for index in range(3):
+                total[index] += row[index]
+            print(f"| `{name}`{' (radians)' if radians else ''} | {row[0]} | {row[1]} | {row[2]} | {row[3]} |")
+    print(f"| all | {total[0]} | {total[1]} | {total[2]} | |")
+    print(f"\nsearch time: {seconds[0]:.2f} s with the seven rules"
+          + (f", {seconds[1]:.2f} s with `pp`" if with_pp else ""))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out")
+    parser.add_argument("--vocabulary", action="store_true", help="every gate against itself (see above)")
     parser.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"))
     parser.add_argument("--seed", type=int, default=20261227)
     parser.add_argument("--sizes", type=int, nargs="+", default=[12, 20, 50, 100, 200, 400])
@@ -264,12 +315,14 @@ def main() -> None:
     parser.add_argument("--modes", nargs="+", choices=["auto", "zx", "prove"], help="only these modes")
     parser.add_argument("--timeout", type=float, default=20.0, help="QCEC's time limit in the mode auto")
     args = parser.parse_args()
-    if args.compare:
+    if args.vocabulary:
+        vocabulary()
+    elif args.compare:
         compare(*args.compare)
     elif args.out:
         run(args)
     else:
-        parser.error("give --out or --compare")
+        parser.error("give --out, --compare or --vocabulary")
 
 
 if __name__ == "__main__":

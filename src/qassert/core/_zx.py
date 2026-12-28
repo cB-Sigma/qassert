@@ -1,15 +1,15 @@
 """ZX rewrite proofs: the diagrams, the translation, the rules and their replay.
 
-``docs/certificates.md`` part III (qucert 1.2, evidence ``zx-rewrite``) is the
-specification; this module is qassert's implementation of it, with integers
-and fractions only:
+``docs/certificates.md`` part III (qucert 1.2, evidence ``zx-rewrite``) and
+part IV (qucert 1.3, the rule ``pp``) are the specification; this module is
+qassert's implementation of them, with integers and fractions only:
 
 * :class:`Diagram`: a graph-like ZX diagram (Z spiders with exact phases,
   Hadamard edges between spiders, plain or Hadamard edges at the boundaries);
 * :func:`translate`: the fixed translation of a gate list in the certificate
   vocabulary (section 31);
 * :meth:`Diagram.apply`: one rewrite step, its condition checked first
-  (section 32);
+  (section 32, and section 40 for ``pp``);
 * :func:`replay`: the whole check of an equivalence claim, as a checker runs
   it (section 33).
 
@@ -22,13 +22,14 @@ is a separate program written from the specification.
 from __future__ import annotations
 
 from fractions import Fraction
+from itertools import combinations
 from typing import Any, Iterable, Sequence
 
 from qassert.core import _certprove as _prove
 
-__all__ = ["BadStep", "Diagram", "GateSet", "MAX_EDGES", "MAX_FACTORS", "MAX_SPIDERS", "MAX_STEPS", "Malformed",
-           "Over", "RULES", "UnknownRule", "WORK_BUDGET", "check_gate_set", "check_steps", "composed", "factors",
-           "replay", "translate"]
+__all__ = ["BadStep", "Diagram", "GateSet", "MAX_EDGES", "MAX_FACTORS", "MAX_PP_K", "MAX_SPIDERS", "MAX_STEPS",
+           "MAX_TERMS", "Malformed", "Over", "RULES", "RULES_1_2", "UnknownRule", "WORK_BUDGET", "check_gate_set",
+           "check_steps", "composed", "factors", "pp_terms", "replay", "translate", "uses_pp"]
 
 GateSet = _prove.GateSet
 
@@ -38,6 +39,9 @@ MAX_SPIDERS = 2**22  # spiders of a diagram at any time: those of the translatio
 MAX_EDGES = 2**22  # edges of a diagram: after a primitive of the translation, and after a step
 MAX_STEPS = 2**22
 WORK_BUDGET = 2**32
+#: Limits of section 42 (format 1.3, rule `pp`).
+MAX_TERMS = 2**22  # terms (pairs of an entry and a set of spiders) of one `pp` step
+MAX_PP_K = 29  # the largest `k` of a new phase `pi * m / 2^k` in a `pp` step
 
 Phase = tuple[Fraction, Fraction]  # (r, d): the angle r + pi * d, with 0 <= d < 2
 _F0 = Fraction(0)
@@ -46,7 +50,9 @@ PI: Phase = (_F0, Fraction(1))
 _HALF = Fraction(1, 2)
 _NO_EDGES: dict[int, int] = {}
 
-RULES = {"id": 1, "lc": 1, "pivot": 2, "unfuse": 3, "gf": 2, "neg": 1, "copy": 1}
+#: The rules and their number of arguments: of format 1.2 (section 32), and with `pp` of format 1.3 (section 40).
+RULES_1_2 = {"id": 1, "lc": 1, "pivot": 2, "unfuse": 3, "gf": 2, "neg": 1, "copy": 1}
+RULES = dict(RULES_1_2, pp=1)
 
 
 class BadStep(Exception):
@@ -383,29 +389,121 @@ class Diagram:
                 self._add(w, PI)
         self._remove(h)
 
+    def rule_pp(self, entries: Sequence[Sequence[int]]) -> None:
+        """Section 40: the leaves ``g`` of phase gadgets get the new phases ``pi * m / 2^k`` (their part in
+        radians stays), when the phase polynomial of the gadgets does not change as a function of the bits
+        of their spiders."""
+        phase, adj, ends = self.phase, self.adj, self.ends
+        hubs: list[int] = []
+        seen: set[int] = set()
+        for g, _, _ in entries:  # the first part of the condition
+            h = self._leaf(g)
+            if h in ends or not _zero(phase[h]) or h in seen:
+                raise BadStep(f"pp: {g} is not the leaf of a phase gadget whose hub has phase 0 and spiders as "
+                              "neighbours, or two leaves have the same hub")
+            seen.add(h)
+            hubs.append(h)
+        for h in hubs:
+            if not seen.isdisjoint(adj[h]):
+                raise BadStep("pp: two hubs are joined by an edge")
+        # ---- the differences, and the number of terms
+        deltas: list[tuple[int, int]] = []  # (m, k) of the difference m / 2^k in lowest terms, (0, 0) for none
+        terms = 0
+        top = 0
+        for (g, m, k), h in zip(entries, hubs):
+            delta = (phase[g][1] - Fraction(m, 1 << k)) % 2
+            if not delta:
+                deltas.append((0, 0))
+                continue
+            exponent = delta.denominator.bit_length() - 1
+            deltas.append((delta.numerator, exponent))
+            top = max(top, exponent)
+            if terms <= MAX_TERMS:
+                terms += pp_terms(len(adj[h]) - 1, exponent)
+        if terms > MAX_TERMS:
+            raise Over(f"a pp step has more than {MAX_TERMS} terms")
+        self._charge(1 + sum(len(adj[h]) for h in hubs) + terms)
+        # ---- the second part of the condition: every coefficient is an even integer. The sets are taken by
+        # their smallest spider, so that only the sums of the sets of one spider are held at a time; a sum
+        # is kept times 2^top, as an integer.
+        within: dict[int, list[tuple[list[int], int, int, int]]] = {}
+        for (g, _, _), h, (m, exponent) in zip(entries, hubs, deltas):
+            if m:
+                around = sorted(adj[h] - {g})
+                for position, v in enumerate(around):
+                    within.setdefault(v, []).append((around, position, m, exponent))
+        modulus = 2 << top
+        for parts in within.values():
+            sums: dict[tuple[int, ...], int] = {}
+            for around, position, m, exponent in parts:
+                later = len(around) - position - 1
+                sums[()] = sums.get((), 0) + (m << (top - exponent))  # the set of this spider alone
+                rest: list[int] | None = None
+                for size in range(2, min(later, exponent) + 2):
+                    if rest is None:
+                        rest = around[position + 1:]
+                    value = (-m if size % 2 == 0 else m) << (size - 1 - exponent + top)
+                    for part in combinations(rest, size - 1):
+                        sums[part] = sums.get(part, 0) + value
+            for value in sums.values():
+                if value % modulus:
+                    raise BadStep("pp: the phases of the gadgets change as a function of the bits of their "
+                                  "spiders (the coefficient of a product of spiders is not an even integer)")
+        for g, m, k in entries:
+            phase[g] = (phase[g][0], Fraction(m, 1 << k))
+
+
+def pp_terms(width: int, exponent: int) -> int:
+    """The number of non-empty sets of at most ``exponent + 1`` of ``width`` spiders (section 40), or some
+    number above :data:`MAX_TERMS` when it is above that."""
+    total, binomial = 0, 1
+    for size in range(1, min(width, exponent + 1) + 1):
+        binomial = binomial * (width - size + 1) // size
+        total += binomial
+        if total > MAX_TERMS:
+            break
+    return total
+
 
 def _is_id(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**53
 
 
 def _is_step(step: Any) -> bool:
-    return isinstance(step, (list, tuple)) and bool(step) and isinstance(step[0], str)
+    return isinstance(step, list) and bool(step) and isinstance(step[0], str)
 
 
-def check_form(step: Any) -> None:
-    """The form of one step (section 33): :class:`Malformed`, or :class:`UnknownRule` for a rule name that
-    section 32 does not have."""
+def _is_entry(entry: Any) -> bool:
+    """An entry ``[g, m, k]`` of a `pp` step: a vertex number and the phase ``pi * m / 2^k`` in lowest terms,
+    ``0 <= m < 2^(k+1)``."""
+    if not isinstance(entry, list) or len(entry) != 3 or not _is_id(entry[0]):
+        return False
+    m, k = entry[1], entry[2]
+    if isinstance(m, bool) or isinstance(k, bool) or not isinstance(m, int) or not isinstance(k, int):
+        return False
+    return 0 <= k <= MAX_PP_K and 0 <= m < 2 << k and (k == 0 or m % 2 == 1)
+
+
+def check_form(step: Any, rules: dict[str, int] = RULES) -> None:
+    """The form of one step (sections 33 and 41): :class:`Malformed`, or :class:`UnknownRule` for a rule name
+    that is not among ``rules``."""
     if not _is_step(step):
         raise Malformed("a step is a list that starts with the name of a rule")
     name = step[0]
-    if name not in RULES:
+    if name not in rules:
         raise UnknownRule(f"unknown rewrite rule {name[:40]!r}")
-    if len(step) != 1 + RULES[name]:
-        raise Malformed(f"rule '{name}' takes {RULES[name]} argument(s)")
+    if len(step) != 1 + rules[name]:
+        raise Malformed(f"rule '{name}' takes {rules[name]} argument(s)")
     args = step[1:]
-    if name == "unfuse":
+    if name == "pp":
+        entries = args[0]
+        if (not isinstance(entries, list) or not all(_is_entry(entry) for entry in entries)
+                or any(x[0] >= y[0] for x, y in zip(entries, entries[1:]))):
+            raise Malformed("pp takes a list of entries [g, m, k], strictly ascending in g, with m / 2^k in lowest "
+                            "terms, 0 <= m < 2^(k+1) and k at most 29")
+    elif name == "unfuse":
         moved, flag = args[1], args[2]
-        if (not _is_id(args[0]) or not isinstance(moved, (list, tuple)) or not all(_is_id(s) for s in moved)
+        if (not _is_id(args[0]) or not isinstance(moved, list) or not all(_is_id(s) for s in moved)
                 or any(x >= y for x, y in zip(moved, moved[1:])) or isinstance(flag, bool) or flag not in (0, 1)):
             raise Malformed("unfuse takes a vertex, a strictly ascending list of vertices and 0 or 1")
     elif not all(_is_id(v) for v in args):
@@ -661,11 +759,23 @@ def composed(ga: Sequence[dict[str, Any]], gb: Sequence[dict[str, Any]]) -> list
 # --------------------------------------------------------------------------- the check (section 33)
 
 
-def check_steps(steps: Any) -> None:
+def uses_pp(evidence: Any) -> bool:
+    """Whether a file uses the feature ``zx-pp`` (section 39.1): its evidence is an object of type
+    ``zx-rewrite`` whose ``steps`` is a list with an element that is a list with the string ``pp`` first."""
+    if not isinstance(evidence, dict):
+        return False
+    kind, steps = evidence.get("type"), evidence.get("steps")
+    if not isinstance(kind, str) or kind != "zx-rewrite" or not isinstance(steps, list):
+        return False
+    return any(isinstance(step, list) and step and isinstance(step[0], str) and step[0] == "pp" for step in steps)
+
+
+def check_steps(steps: Any, rules: dict[str, int] = RULES) -> None:
     """The form of a derivation (section 33, point 2), in the order of that section: ``steps`` is a list
     (:class:`Malformed`) of at most ``MAX_STEPS`` steps (:class:`Over`), each a list that starts with a string
-    (:class:`Malformed`); a rule that section 32 does not have (:class:`UnknownRule`); then the arguments of
-    every step (:class:`Malformed`)."""
+    (:class:`Malformed`); a rule that is not among ``rules`` (:class:`UnknownRule`): :data:`RULES_1_2` for a
+    file of minor version 2, :data:`RULES` from minor version 3 on (section 41); then the arguments of every
+    step (:class:`Malformed`)."""
     if not isinstance(steps, list):
         raise Malformed("steps is a list")
     if len(steps) > MAX_STEPS:
@@ -673,20 +783,20 @@ def check_steps(steps: Any) -> None:
     if not all(_is_step(step) for step in steps):
         raise Malformed("a step is a list that starts with the name of a rule")
     for step in steps:
-        if step[0] not in RULES:
+        if step[0] not in rules:
             raise UnknownRule(f"unknown rewrite rule {step[0][:40]!r}")
     for step in steps:
-        check_form(step)
+        check_form(step, rules)
 
 
 def replay(n: int, ga: Sequence[dict[str, Any]], gb: Sequence[dict[str, Any]], steps: Any,
-           budget: int = WORK_BUDGET) -> tuple[bool, Diagram]:
+           budget: int = WORK_BUDGET, rules: dict[str, int] = RULES) -> tuple[bool, Diagram]:
     """Replay the derivation ``steps`` on the diagram of "``a``, then the inverse of ``b``".
 
     Returns ``(the final diagram is the identity, the diagram)``. Raises :class:`GateSet`, :class:`Malformed`,
     :class:`UnknownRule`, :class:`BadStep` or :class:`Over` as section 33 says; a :class:`BadStep` and an
     :class:`Over` of the replay carry the index of the step and the work charged."""
-    check_steps(steps)
+    check_steps(steps, rules)
     diagram = translate(n, composed(ga, gb), budget)
     for index, step in enumerate(steps):
         try:
