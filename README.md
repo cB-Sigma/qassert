@@ -472,7 +472,7 @@ option listed under [Checks](#checks) works here. The plain functions
 ```json
 {
   "tool": "assert_state",
-  "qassert_version": "0.5.0",
+  "qassert_version": "0.6.0",
   "verdict": "fail",
   "confidence": "exact",
   "summary": "one line",
@@ -1340,7 +1340,9 @@ qassert state c.qasm -t ghz --certificate proof.json --no-certificate-source   #
   itself (271 cases; 235 without the rule), among them
   `c3x`, `c4x`, a `z` with three controls on either target, and controlled
   `swap` and `iswap` with two or more controls.
-  `qassert.core._zxcheck` checks 1.3 files; `qucert` 0.2.0 does not yet.
+  `qucert` reads version 1.3 from 0.3.0 on (the `qucert` extra pins it;
+  0.2.0 answers `unsupported` for a 1.3 file), and
+  `qassert.core._zxcheck` checks 1.3 files as well.
 - **Not covered:** an equivalence that holds only within `atol` on more than
   8 qubits (the proofs for wide circuits are exact), strict global-phase
   passes of circuits outside the phase-polynomial gate set beyond 8 qubits,

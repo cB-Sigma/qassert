@@ -49,7 +49,8 @@ jobs:
     # independent certificate checker `qucert`: with QASSERT_REQUIRE_QUCERT=1 the tests fail unless
     # qucert itself checked the certificates they build
     # (tests/test_proof_engines.py::test_zz_every_certificate_was_checked), and with
-    # QASSERT_REQUIRE_QUCERT_1_2=1 unless it checked the rewrite proofs of tests/test_zx.py.
+    # QASSERT_REQUIRE_QUCERT_1_2=1 unless it checked the rewrite proofs of tests/test_zx.py, and with
+    # QASSERT_REQUIRE_QUCERT_1_3=1 unless it decided the certificates with a pp step of tests/test_zx13.py.
     #
     # qucert is installed from its repository at one commit, QUCERT_COMMIT, and not through the
     # `qucert` extra: the extra pins a release (`qucert==X`), and this job must be able to run before
@@ -68,7 +69,8 @@ jobs:
     env:
       QASSERT_REQUIRE_QUCERT: "1"
       QASSERT_REQUIRE_QUCERT_1_2: "1"
-      QUCERT_COMMIT: 30de5a7f581f6a4f318859f676d105a06a768eb0
+      QASSERT_REQUIRE_QUCERT_1_3: "1"
+      QUCERT_COMMIT: 8939bf1067ceab5b84a332d7480361d4b61072b2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -97,6 +99,33 @@ jobs:
           import qucert
 
           assert hasattr(qucert.Limits(), "max_zx_edges"), "this qucert does not have the limits of section 34"
+          assert hasattr(qucert.Limits(), "max_zx_pp_terms"), "this qucert does not have the limit of section 42"
+          EOF
+      - name: The certificate checker reads format 1.3 (the rule pp)
+        run: |
+          python - <<'EOF'
+          import json
+          import pathlib
+
+          import qucert
+
+          examples = pathlib.Path("docs/examples/v1.3")
+          valid = sorted(examples.glob("*.json")) + sorted((examples / "emitted").glob("*.json"))
+          assert len(valid) >= 4, valid
+          for path in valid:  # every one has a pp step, and qucert itself must prove it
+              certificate = json.loads(path.read_text(encoding="utf-8"))
+              assert certificate["qucert_version"] == "1.3" and "zx-pp" in certificate["requires"], path
+              assert any(step[0] == "pp" for step in certificate["evidence"]["steps"]), path
+              result = qucert.check(path)
+              print(path, result.status, result.reason, result.report.get("work"))
+              assert result.status == "valid", (path, result.status, result.reason)
+          rejected = sorted((examples / "invalid").glob("*.json")) + sorted((examples / "unsupported").glob("*.json"))
+          assert len(rejected) >= 14, rejected
+          for path in rejected:  # the documented result: the last two words of the description
+              status, reason = json.loads(path.read_text(encoding="utf-8"))["context"]["description"].split()[-2:]
+              result = qucert.check(path)
+              print(path, result.status, result.reason)
+              assert (result.status, result.reason) == (status, reason), (path, result.status, result.reason)
           EOF
       - name: Engines available
         run: qassert engines --format text

@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "qassert"
+abstract: >-
+  Deterministic checks for quantum circuits, built for AI coding agents and CI.
+  qassert tells whether a circuit is right by exact statevector and operator
+  simulation, exact enumeration of measurement outcomes, formal equivalence
+  checking and proof certificates that an independent checker re-verifies; it
+  makes no AI or LLM calls, and the same input always gives the same JSON output.
+authors:
+  - given-names: "Abhinav"
+    family-names: "Gautam"
+version: 0.6.0
+date-released: 2026-12-28
+license: Apache-2.0
+repository-code: "https://github.com/cB-Sigma/qassert"
+url: "https://pypi.org/project/qassert/"
+keywords:
+  - quantum computing
+  - quantum circuits
+  - formal verification
+  - equivalence checking
+  - proof certificates
+  - testing
+  - MCP
+  - AI agents

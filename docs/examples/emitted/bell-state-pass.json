@@ -2,7 +2,7 @@
   "qucert_version": "1.0",
   "generator": {
     "name": "qassert",
-    "version": "0.5.0"
+    "version": "0.6.0"
   },
   "angle_rule": {
     "name": "ulp8-grid20",
@@ -70,7 +70,7 @@
     "engine": {
       "name": "exact",
       "implementation": "qassert-exact",
-      "version": "0.5.0"
+      "version": "0.6.0"
     },
     "summary": "The circuit's state matches the target (fidelity 1).",
     "finding_codes": [],
@@ -79,5 +79,5 @@
       "target": "no program text: not asked for (link_source=False, --no-certificate-source)"
     }
   },
-  "sha256": "18c93c1c36493c448afd20678c6fe604bf15061024ba13bc20d63674b4811248"
+  "sha256": "d4a9d14f038443cf29d7c3afb0b2c104b3ff78d8db1d93d850f5edbbb39d1cc8"
 }

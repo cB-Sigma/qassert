@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-28
+
 ### Added
 
 - Version 1.3 of the certificate format (`docs/certificates.md` part IV): one
@@ -26,26 +28,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `inconclusive` before. Every gate of the vocabulary with every number of
   controls the engine takes (up to five) is proven against itself: 271 of
   271 cases, 235 before; the other 36 were `x`, `y`, `z` and `h` with three
-  or more controls and `swap` and `iswap` with two or more.
+  or more controls and `swap` and `iswap` with two or more
+  (`python scripts/bench_zx.py --vocabulary`). On the generated circuits of
+  the comparison below, the family of gates with many controls (against
+  themselves rearranged, conjugated and decomposed) went from 163 proofs to
+  205.
 - A derivation with a `pp` step is a version 1.3 file with the feature
   `zx-pp` in `requires`; a checker for 1.2 (`qucert` 0.2.0) answers
-  `unsupported` for it, never `valid` or `invalid`.
+  `unsupported` for it, never `valid` or `invalid`. `qucert` reads version
+  1.3 from 0.3.0 on.
   `details.proof.format` says `qucert 1.3` for such a proof.
   `qassert.core._zxcheck` checks 1.2 and 1.3 files, and
   `schemas/qucert-v1.3.schema.json` describes their structure.
 - Examples: `docs/examples/v1.3/` (one certificate replayed on paper in
-  section 44 of the specification, three emitted ones, thirteen files that
+  section 44 of the specification, three emitted ones, fourteen files that
   must be rejected).
+- `CITATION.cff`: how to cite qassert (releases are archived with a DOI
+  from this one on). A test keeps its version equal to the package's.
 
 ### Changed
 
 - Nothing for a claim that had a rewrite proof: the search with the seven
   rules runs first and unchanged, its derivation is the same, and its
-  certificate is the same 1.2 file, byte for byte. `auto` asks `zx` where it
-  did before, with the same work limit of `2^23`.
+  certificate stays a 1.2 file, byte for byte what 0.5.0 wrote (but for the
+  version of the generator in it and the hash over that). `auto` asks `zx`
+  where it did before, with the same work limit of `2^23`.
 - Limits of format 1.3: a `pp` step sums over at most `2^22` sets, counted
   before any is formed, and its work (`1 +` the degrees of its hubs `+` the
   number of sets) counts toward the budget of `2^32`.
+- The `qucert` extra pins `qucert==0.3.0`, the first release of the
+  independent checker that reads format 1.3. CI installs that commit of
+  qucert and fails unless qucert itself proved the examples of
+  `docs/examples/v1.3` and decided the certificates with a `pp` step that
+  the tests build (`QASSERT_REQUIRE_QUCERT_1_3`).
+
+### Clarified (format 1.3, `docs/certificates.md` section 46)
+
+Found by a review of the rule and its proof, and by comparing the
+independent checker `qucert` with the reference checker on generated,
+mutated and hostile certificates of versions 1.2 and 1.3. No flaw of
+soundness was found: neither checker accepted a certificate it should not
+have, and the rule accepts no step that changes the map of a diagram.
+
+- The number rule is part of reading the file. A JSON number that is not an
+  integer below `2^53` in magnitude (`9007199254740992`, `1.0`), anywhere in
+  a file, makes it `invalid` (`malformed`) before the version, an unknown
+  member, an unknown feature or an unknown rule is looked at, and no work is
+  reported for it (sections 16.1 and 41). `qucert` has always read it so;
+  `qassert.core._zxcheck` met such a number later, in the form of the
+  derivation, and answered `unsupported` when the file also had one of
+  those. It now reads the numbers and the keys of the whole value first, for
+  a file and for a value in memory. No file that qassert writes is affected.
+- One predicate for "a step": a list. In `qassert.core._zx` the test for
+  the feature `zx-pp` took lists only, while the form of the derivation and
+  the replay took tuples as well, so a certificate held in memory whose `pp`
+  step was a tuple was replayed without the feature. Such a value is
+  `malformed` now, as it is for `qucert`. Nothing that was read from a file
+  is affected: JSON has no tuples.
+- Section 40.2 says why the condition "no two hubs are joined" is needed
+  (two spiders that are each other's hub pass the polynomial test with
+  nothing to test, and re-phasing both from 0 to `pi/4` changes the number
+  they are from `sqrt(2)` to `1.707 + 0.293i`) and that "no two entries have
+  the same hub" follows from the polynomial test for a step that changes a
+  phase, and is kept.
+- Section 42: the entries of a step that passes its first condition are at
+  most half as many as the diagram has spiders; the memory of the polynomial
+  test at the limit on its terms is given as measured (0.25 to 0.45 GB,
+  transient); the largest step met on generated circuits has 3320 terms in
+  299 entries, a 1260th of the limit.
+- New example `docs/examples/v1.3/invalid/number-and-unknown-rule.json`.
+
+### Not proven
+
+The rule closes the identities between phase gadgets on the same spiders.
+What the engine `zx` still leaves `inconclusive` (and another engine or the
+exact engine may decide):
+
+- a gate with four or more controls against Qiskit's recursive
+  decomposition of it, and in general two groups of gadgets that cancel
+  only through a part of the circuit that is neither diagonal nor Clifford
+  (`docs/engines.md`, `docs/certificates.md` section 45);
+- as before, what a rewrite proof does not state at all: an equivalence
+  that holds only within `atol` and not exactly, a pass that counts the
+  global phase, measured circuits, and that two circuits differ.
 
 ## [0.5.0] - 2026-12-27
 
@@ -304,7 +369,8 @@ certificates. Neither accepted a certificate it should not have.
   a CLI, an MCP server and a pytest plugin.
 - Requires Python 3.11.5+ and mqt.qcec 3.12+.
 
-[Unreleased]: https://github.com/cB-Sigma/qassert/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/cB-Sigma/qassert/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/cB-Sigma/qassert/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/cB-Sigma/qassert/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/cB-Sigma/qassert/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/cB-Sigma/qassert/compare/v0.3.0...v0.3.1

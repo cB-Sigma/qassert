@@ -200,3 +200,18 @@ def test_qasm3_input(capsys, tmp_path):
     p.write_text(q3)
     code, d = run_json(capsys, "equiv", str(p), BELL)
     assert code == 0, d
+
+
+def test_citation_file_has_the_version_of_the_package():
+    """CITATION.cff (the metadata of the archived release) names the version of _version.py."""
+    import re
+    from pathlib import Path
+
+    from qassert import __version__ as version
+
+    path = Path(__file__).resolve().parents[1] / "CITATION.cff"
+    if not path.is_file():  # an installed copy of the tests without the repository
+        pytest.skip("no CITATION.cff next to the tests")
+    text = path.read_text(encoding="utf-8")
+    assert re.search(r'^version: "?([^"\n]+)"?$', text, re.M).group(1) == version
+    assert re.search(r"^date-released: \d{4}-\d{2}-\d{2}$", text, re.M)
