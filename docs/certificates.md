@@ -37,7 +37,7 @@ global phase proven by a sequence of rewrite steps of the ZX calculus that
 the checker replays, for circuits of any gates and any width. Files of
 versions 1.0 and 1.1 are valid 1.2 inputs and mean what they meant; a 1.0 or
 1.1 checker answers `unsupported` for a file that uses part III (29.1). Part
-IV (sections 39 to 45) is version 1.3, which adds one rewrite rule to that
+IV (sections 39 to 46) is version 1.3, which adds one rewrite rule to that
 evidence type: `pp`, which gives the phase gadgets of a diagram other phases
 with the same phase polynomial, and with it the proofs that need an identity
 between gadgets on different sets (a gate with three or more controls
@@ -60,7 +60,7 @@ hostile input · 12 versions and extensions · 13 emitting from qassert ·
 34 limits and work · 35 emitting 1.2 · 36 examples · 37 rationale ·
 38 clarifications within 1.2. Part IV: 39 the 1.3 file · 40 the rule `pp` ·
 41 the check · 42 limits and work · 43 emitting 1.3 · 44 examples ·
-45 rationale.
+45 rationale · 46 clarifications within 1.3.
 
 # Part I: version 1.0
 
@@ -1102,6 +1102,28 @@ meets the member `requires`, which section 2 does not define, and answers
 `unsupported` (`unknown_member`) before it reads an angle or a qubit number
 that it would call malformed. (Section 10 recommends this order already; from
 1.1 on it is required.)
+
+**Reading the file comes before the order.** The four steps are an order of
+checks on a JSON value, and there is a value only once the file has been
+read: the "parse" that section 10 puts first. Reading is where the general
+rules of section 2 are decided, which hold "for the whole file including
+`context`": the text is UTF-8 without a byte-order mark and is JSON; no
+object has the same key twice; object keys are ASCII; the nesting is at most
+32 deep (11); and *every number is an integer written without fraction or
+exponent, with `|v| < 2^53`*. A file that breaks one of these is `invalid`
+(`malformed`), and a checker MUST decide that before step 1: such a file is
+`malformed` whatever its `qucert_version`, its member names, its `requires`
+and its rule names are. So `9007199254740992` or `1.0` anywhere in a file,
+also where an Integer, a small integer or a vertex number is expected and
+also inside `context`, is never `unsupported` (`version`, `unknown_member`,
+`feature`, `rewrite_rule`), and the file is not looked into further. The
+rules of reading are the same in every version of this document, and a
+later minor version cannot change them (section 12 lists what a minor
+version adds: names and members, not the form of a number). An Integer
+*string* of the wrong form (section 3: `"12"`, a string for a value below
+`2^53`) is not a matter of reading: it is a string, and it is `malformed`
+where the member it is in is validated, in the order above and in that of
+29.1. (This paragraph was added with the clarifications of section 46.)
 
 **Unknown members.** The rule of section 2 holds for every object of part II
 as well: a member this document does not define, in an angle object, in
@@ -2428,7 +2450,8 @@ file that is wrong in two places the same result. After steps 1 to 3 of 16.1:
 - (g) *the source texts* (section 22);
 - (h) *the claim and the evidence* (section 33 for evidence `zx-rewrite`).
 
-A file gets the result of the first of these that fails. In particular the
+A file gets the result of the first of these that fails, the reading of the
+file (16.1: JSON, keys, numbers) having come before steps 1 to 3. In particular the
 "structure" that section 10 puts before the hashes is that of the top level:
 `claim` and `evidence` are objects that nothing looks into before (h), so a
 file with a member of `evidence` that this document does not define *and* a
@@ -3600,7 +3623,7 @@ for any internal error.
 
 # Part IV: version 1.3
 
-Sections 39 to 45 are version 1.3. They add to parts I to III and change
+Sections 39 to 46 are version 1.3. They add to parts I to III and change
 nothing in them: a file with `"qucert_version": "1.0"`, `"1.1"` or `"1.2"` is
 checked exactly as before, and a 1.3 checker returns for it what a checker of
 its version returns (39.1).
@@ -3627,7 +3650,8 @@ sections 40 to 42. The rule keeps the map of the diagram exactly (its factor
 is 1), and its condition is decided with dyadic rationals alone.
 
 Contents of part IV: 39 the 1.3 file · 40 the rule `pp` · 41 the check ·
-42 limits and work · 43 emitting from qassert · 44 examples · 45 rationale.
+42 limits and work · 43 emitting from qassert · 44 examples · 45 rationale ·
+46 clarifications within 1.3.
 
 ## 39. The 1.3 file
 
@@ -3736,6 +3760,25 @@ and for every two different entries `i` and `i'`:
 
 - `h_i != h_i'` (two leaves on one hub are not two gadgets), and
 - there is no edge between `h_i` and `h_i'`.
+
+The last clause is necessary: (B) does not imply it, and without it the rule
+would be unsound. Two spiders joined to each other and to nothing else are
+each other's leaf and hub (32.5), with an empty `P` for either, so that (B)
+asks nothing of a step that names both. With the phases `alpha` and `beta`
+the pair is the number `(1 + e^(i alpha) + e^(i beta) - e^(i (alpha + beta))) / sqrt(2)`:
+`sqrt(2)` for the phases 0 and 0, and `1.707... + 0.292... i` when both are
+re-phased to `pi/4`, a factor that is not 1 (and with `pi/2` and `3 pi/2`
+the pair is 0; 40.5 and `invalid/pp-two-hubs-joined.json`). The same holds
+wherever two named hubs are joined: the bits of the two hubs are then not
+summed independently, which is what 40.5 uses. The clause before it,
+`h_i != h_i'`, is implied by (B) for every step that changes a phase: two
+named leaves `g`, `g'` on one hub would each be in the `P` of the other, the
+set `{g'}` is inside no other `P` (a leaf has one neighbour), so its
+coefficient would be `delta` of the entry of `g` alone, which is an even
+integer only when it is 0, and likewise for `g`. It is kept all the same:
+it makes the `2j` vertices of a step different (40.5), and a step that names
+two leaves of one hub is refused in (A), before anything is counted or
+charged, instead of being a step that may only do nothing.
 
 Let `P_i = N(h_i) - {g_i}`, the set of the other neighbours of the hub, and
 `w_i = |P_i| = deg(h_i) - 1`. `P_i` may be empty, and it may be a single
@@ -3944,9 +3987,18 @@ step has exactly two elements, the second is a JSON array, every element of
 that array is an entry (40.1: an array of exactly three integers within
 their ranges, `m_i / 2^(k_i)` in lowest terms), and the `g_i` are strictly
 ascending. All of that is `malformed` when it fails, also a number out of
-its range (`k_i = 30`, `m_i = 2^(k_i + 1)`, an even `m_i` with `k_i > 0`,
-a `g_i` of `2^53` or more): none of it is `rewrite_step`, and none of it is
-found during the replay.
+its range (`k_i = 30`, `m_i = 2^(k_i + 1)`, an even `m_i` with `k_i > 0`)
+and a string where a number is asked for (`"9007199254740992"` for a `g_i`):
+none of it is `rewrite_step`, and none of it is found during the replay.
+
+A `g_i`, `m_i` or `k_i`, or the argument of any other rule, that is not a
+JSON number of section 2 at all (`9007199254740992` or more in magnitude,
+or a number written with a fraction or an exponent, such as `1.0`) is not
+met in point 2. It makes the file `malformed` when the file is read (16.1),
+before the version, the members, `requires` and the rule names are looked
+at: a file with such a number *and* an unknown rule, an unknown member, an
+unknown feature or another major version is `invalid` (`malformed`), not
+`unsupported`, and no work is reported for it (46).
 
 **Point 6 (the replay).** For a `pp` step the order is that of 40.4:
 condition (A), the limit on `T`, the work, condition (B), the effect. For
@@ -3956,7 +4008,7 @@ the other seven rules it is the order of 33 and 34.
 
 | status | code | when |
 |---|---|---|
-| `invalid` | `malformed` | the step or an entry is not of the form of 40.1 |
+| `invalid` | `malformed` | the step or an entry is not of the form of 40.1 (in point 2); a number of the file is not a JSON number of section 2 (when the file is read, 16.1) |
 | `invalid` | `rewrite_step` | (A) does not hold (a `g_i` is not a vertex, not a spider or not a leaf; a hub with a boundary neighbour or a phase other than 0; a hub of two entries; two hubs joined), or (B) does not hold |
 | `unsupported` | `resource_limit` | `T > 2^22`, or the work goes over the budget |
 | `unsupported` | `rewrite_rule` | the file has minor version 2 (39.1) |
@@ -4009,8 +4061,12 @@ the certificate alone.
 *Why a limit on `T` besides the work.* For the same reason as the limits on
 the size of a diagram (34): the work bounds time, not memory. A checker
 holds one number per set `M` while it tests (B), up to `T` of them, and a
-set is up to 30 vertex numbers. With `T <= 2^22` that is of the order of the
-diagram itself. And `T` is not bounded by anything else: a hub with `w`
+set is up to 30 vertex numbers. With `T <= 2^22` that is a bounded amount,
+though not a small one: for a step at the limit, the two implementations
+that exist (qucert and qassert's reference checker, both in Python) hold
+between 0.25 and 0.45 GB for the sums while they test (B), and nothing of
+it after the step.
+And `T` is not bounded by anything else: a hub with `w`
 neighbours and a difference with `e = 29` has `binomial(w, 30)` sets of the
 largest size alone, which for `w = 100` is above `10^25`. The limit is
 tested on a number that is computed without forming a set (40.4), so a step
@@ -4023,7 +4079,10 @@ What the limits bound, for a `pp` step:
   its neighbours); that is at most the `1 + sum_i deg(h_i)` that the step
   is charged when (A) holds, and a step for which (A) fails ends the check.
   (B) takes `T` additions of small numbers.
-- *Memory.* At most `T <= 2^22` sums at a time, none after the step. (A
+- *Memory.* At most `T <= 2^22` sums at a time, none after the step: a
+  transient of some hundreds of megabytes at the limit (above; 0.25 to 0.45
+  GB measured, depending on how many of the sets are different and how
+  large they are), and negligible for the steps that derivations have. (A
   checker that takes the sets by their smallest spider holds the sums of one
   spider's sets at a time, which is usually far fewer; nothing requires
   it.)
@@ -4034,7 +4093,9 @@ What the limits bound, for a `pp` step:
   `2^29`) holds in 1.3 as well: `k_i <= 29` is what keeps it.
 - *The file.* An entry takes about 10 to 25 bytes. The number of entries of
   a step is limited by the file size only; the entries of a step that passes
-  (A) are at most as many as the diagram has spiders, `2^22`.
+  (A) are at most half as many as the diagram has spiders, `2^21`: every
+  entry has a leaf and a hub of its own (the `2j` vertices are different,
+  40.5).
 
 How far the limit is from what derivations need: the step that removes a
 spider nest on `m` wires (one gadget on every non-empty set of the wires,
@@ -4043,7 +4104,10 @@ and a non-empty subset of it, except the set of all `m` wires as a subset
 of itself. That is 64, 210 and 664 for `m = 4, 5, 6`, the largest nests the
 gate set makes. The largest `T` of the examples of section 44 is 210, and
 the largest that qassert's search has produced in its tests and benchmarks
-is 2618 (135 entries, for an `iswap` with four controls against itself). A
+is 2618 (135 entries, for an `iswap` with four controls against itself);
+the comparison of the two checkers on generated circuits (46) met one of
+`T = 3320` with 299 entries (a generated circuit followed by its inverse,
+against the empty circuit), about a 1260th of the limit. A
 step near the limit would be one on gadgets with phases that are multiples
 of `pi/4` on some three hundred common spiders (`w^3 / 6` sets for each).
 
@@ -4194,24 +4258,27 @@ them has a derivation with the seven rules of 1.2:
 | `invalid/pp-cz-vs-identity.json` | a `p(pi)` under one control (a `cz`) against the empty circuit, which differ: both wire phases (`pi/2`) and the leaf of the gadget (`3 pi/2`) are set to 0. `c_{4} = c_{5} = 2`, but `c_{4,5} = -3` | `invalid` (`rewrite_step`) |
 | `invalid/pp-t-vs-identity.json` | `t` against the empty circuit, which differ: the phase `pi/4` of the wire's spider is unfused to a gadget on that spider and set to 0. `c_{2} = 1/4` | `invalid` (`rewrite_step`) |
 | `invalid/pp-not-a-leaf.json` | an entry names the wire spider 6 of the hand-written example, which has degree 5 | `invalid` (`rewrite_step`) |
-| `invalid/pp-two-hubs-joined.json` | two spiders that are each other's leaf and hub, both named: with the new phases `pi/2` and `3 pi/2` the pair would be the number 0 (40.5) | `invalid` (`rewrite_step`) |
+| `invalid/pp-two-hubs-joined.json` | two spiders that are each other's leaf and hub, both named: with the new phases `pi/2` and `3 pi/2` the pair would be the number 0 (40.5). It is the counterexample of 40.2 for the clause on joined hubs: (B) asks nothing of this step | `invalid` (`rewrite_step`) |
 | `invalid/pp-unsorted.json` | the entries are not in ascending order of the leaf | `invalid` (`malformed`) |
 | `invalid/pp-not-lowest-terms.json` | an entry `[9, 2, 1]` | `invalid` (`malformed`) |
 | `invalid/pp-phase-out-of-range.json` | an entry `[9, 2, 0]` (`2 pi`) | `invalid` (`malformed`) |
 | `invalid/pp-missing-feature.json` | a `pp` step and `requires` without `zx-pp` | `invalid` (`malformed`) |
 | `invalid/pp-feature-without-step.json` | `zx-pp` in `requires` and no `pp` step | `invalid` (`malformed`) |
+| `invalid/number-and-unknown-rule.json` | the hand-written example with the vertex number `9007199254740992` (`2^53`) in its last entry *and* a step of a rule `supp` that 1.3 does not have: the number is not a JSON number of section 2, and that is decided when the file is read (16.1, 46) | `invalid` (`malformed`), not `unsupported` (`rewrite_rule`) |
 | `unsupported/pp-in-version-1.2.json` | the hand-written example as a 1.2 file, `requires` without `zx-pp` | `unsupported` (`rewrite_rule`) |
 | `unsupported/pp-feature-in-version-1.2.json` | the hand-written example with `"qucert_version": "1.2"` and nothing else changed | `unsupported` (`feature`) |
 | `unsupported/unknown-rule.json` | a step `["supp", 2, 3]` in a 1.3 file | `unsupported` (`rewrite_rule`) |
 
-A 1.2 checker returns `unsupported` for every file of this directory, and
-neither `valid` nor `invalid` for any: `unsupported` (`feature`, for
-`zx-pp`) for every file that lists `zx-pp`, and `unsupported`
-(`rewrite_rule`) for the three that do not
+A 1.2 checker returns `unsupported` for every file of this directory but
+one, and neither `valid` nor `invalid` for any of those: `unsupported`
+(`feature`, for `zx-pp`) for every file that lists `zx-pp`, and
+`unsupported` (`rewrite_rule`) for the three that do not
 (`invalid/pp-missing-feature.json`, `unsupported/pp-in-version-1.2.json`
 and `unsupported/unknown-rule.json`). A 1.1 checker returns `unsupported`
 (`feature`) for all of them, a 1.0 checker `unsupported`
-(`unknown_member`).
+(`unknown_member`). The one is `invalid/number-and-unknown-rule.json`, which
+a checker of every version answers with `invalid` (`malformed`): it does not
+pass the reading of the file, which no version changes (16.1).
 
 ## 45. Rationale (1.3)
 
@@ -4288,3 +4355,59 @@ independent variables, and identities that hold only through the Hadamard
 edges between spiders with phases that are not multiples of `pi/2` have no
 derivation that the search of section 43 finds, and possibly none at all.
 The remark of section 37 stands: more rules can be added by a minor version.
+
+## 46. Clarifications within 1.3
+
+The points below were found after part IV was written, by a review of the
+rule and its proof and by comparing the independent checker (qucert) with
+qassert's reference checker on generated, mutated and hostile certificates
+of versions 1.2 and 1.3. Each is settled in the section named. No flaw of
+soundness was found: neither implementation accepted a certificate it
+should not have, and the rule accepts no step that changes the map of a
+diagram. The version stays 1.3, and no certificate that a conformant
+generator issued under the earlier text changes its status; the examples of
+section 44 are unchanged, and one file that must be rejected was added.
+
+| point | settled as | section |
+|---|---|---|
+| a JSON number that breaks the rule of section 2 (`2^53` or more in magnitude, or a fraction or an exponent, `1.0`) in a file that also has another major version, an unknown member, an unknown feature or an unknown rule | `invalid` (`malformed`), decided when the file is read, before step 1 of 16.1: the order of 16.1 and 29.1 is an order of checks on a JSON value that was read, and the general rules of section 2 (no key twice, ASCII keys, numbers) belong to the reading, with the parse of section 10. A MUST, for every version of the file | 16.1, 29.1, 41 |
+| what is reported for such a file | no work and no step: the check did not reach the evidence. (`work` is reported, as 0 or more, from the point where the claim and the evidence are looked at, 29.1 (h)) | 33, 41 |
+| the clause "no edge between two hubs" of (A) | necessary; (B) does not imply it. The counterexample is two spiders that are each other's hub: re-phased from 0 and 0 to `pi/4` and `pi/4` the pair changes from `sqrt(2)` to `1.707... + 0.292... i`, and (B) asks nothing | 40.2 |
+| the clause `h_i != h_i'` of (A) | implied by (B) for every step that changes a phase; kept, so that the `2j` vertices of a step are different and such a step is refused in (A) | 40.2 |
+| what "a step" is, for `requires` and for the replay | the same thing: a JSON array. An implementation that works on a value in memory must not take as a step, in point 2 and in the replay, something that it did not take as a step when it decided the feature `zx-pp` | 39.1, 41 |
+| the number of entries of a step that passes (A) | at most half the number of spiders, `2^21` | 42 |
+| the memory of (B) | bounded by `T <= 2^22`, and at that limit a transient of 0.25 to 0.45 GB in the implementations that exist; not "of the order of the diagram" | 42 |
+
+Why the number rule is read this way and not the other (the version and the
+unknown names first, the numbers where they are met). Part I has the rule
+on numbers as a rule for the whole file, `context` included, where no
+member-by-member validation ever looks; it recommends "parse" as the first
+step and allows either status for a file that is both malformed and beyond
+the checker (10); and its only statement on versions is that another major
+version is `unsupported` (12), without an order. So neither reading
+contradicts part I, and 16.1, which made the order a MUST, did not say on
+which side of it the reading of the file is. The independent checker has
+decided it with the parse since its first release, for files of versions
+1.0, 1.1 and 1.2; qassert's reference checker met such a number later, in
+point 2 of section 33, and only for evidence `zx-rewrite`. Settling it as
+reading changes no released behaviour of the independent checker, and of
+the reference checker only the answer to files that no generator writes.
+The price is stated in 16.1: the form of a number is the same in every
+version, and a file that a later *major* version might write with other
+numbers would be `malformed`, not `unsupported` (`version`), to a checker
+of this one. A later major version that wants to be recognised keeps the
+reading.
+
+One reading that conformant checkers share is recorded here as well: a
+checker that is given a value in memory instead of the bytes of a file
+applies the same reading to it (a float, an integer of `2^53` or more, a
+key that is not ASCII are `malformed` before the version is looked at), so
+that it answers for the value what it would answer for the file.
+
+Three changes on the generator's side accompany these (section 43):
+qassert's reference checker reads the numbers and the keys of the whole
+value before the version, and reports no work for a file it refuses there;
+it has one predicate for a step (a list) in the feature test, in the form
+of the derivation and in the replay, where before a step given as a tuple
+in memory was replayed without being counted for `zx-pp`; and
+`docs/examples/v1.3/invalid/number-and-unknown-rule.json` was added.

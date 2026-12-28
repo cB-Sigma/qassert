@@ -119,6 +119,8 @@ def assert_valid(certificate):
             return result  # a checker for an older version: the file is not for it (29.1, 39.1)
         assert report.status == "valid", (report.status, getattr(report, "reason", None))
         CHECKED["qucert"] += 1
+        if uses_pp(certificate):  # a 1.3 file that the independent checker decided
+            CHECKED["qucert-pp"] = CHECKED.get("qucert-pp", 0) + 1
     return result
 
 

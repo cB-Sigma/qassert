@@ -470,13 +470,13 @@ def _is_id(value: Any) -> bool:
 
 
 def _is_step(step: Any) -> bool:
-    return isinstance(step, (list, tuple)) and bool(step) and isinstance(step[0], str)
+    return isinstance(step, list) and bool(step) and isinstance(step[0], str)
 
 
 def _is_entry(entry: Any) -> bool:
     """An entry ``[g, m, k]`` of a `pp` step: a vertex number and the phase ``pi * m / 2^k`` in lowest terms,
     ``0 <= m < 2^(k+1)``."""
-    if not isinstance(entry, (list, tuple)) or len(entry) != 3 or not _is_id(entry[0]):
+    if not isinstance(entry, list) or len(entry) != 3 or not _is_id(entry[0]):
         return False
     m, k = entry[1], entry[2]
     if isinstance(m, bool) or isinstance(k, bool) or not isinstance(m, int) or not isinstance(k, int):
@@ -497,13 +497,13 @@ def check_form(step: Any, rules: dict[str, int] = RULES) -> None:
     args = step[1:]
     if name == "pp":
         entries = args[0]
-        if (not isinstance(entries, (list, tuple)) or not all(_is_entry(entry) for entry in entries)
+        if (not isinstance(entries, list) or not all(_is_entry(entry) for entry in entries)
                 or any(x[0] >= y[0] for x, y in zip(entries, entries[1:]))):
             raise Malformed("pp takes a list of entries [g, m, k], strictly ascending in g, with m / 2^k in lowest "
                             "terms, 0 <= m < 2^(k+1) and k at most 29")
     elif name == "unfuse":
         moved, flag = args[1], args[2]
-        if (not _is_id(args[0]) or not isinstance(moved, (list, tuple)) or not all(_is_id(s) for s in moved)
+        if (not _is_id(args[0]) or not isinstance(moved, list) or not all(_is_id(s) for s in moved)
                 or any(x >= y for x, y in zip(moved, moved[1:])) or isinstance(flag, bool) or flag not in (0, 1)):
             raise Malformed("unfuse takes a vertex, a strictly ascending list of vertices and 0 or 1")
     elif not all(_is_id(v) for v in args):

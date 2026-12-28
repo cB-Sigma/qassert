@@ -151,6 +151,13 @@ def rejected() -> dict[str, dict[str, Any]]:
             "h t h against rx(pi/4) with the derivation [[\"id\", 2]] of version 1.2 and zx-pp in requires: the "
             "file has no pp step and does not use the feature: invalid malformed",
             requires=["zx-pp", "zx-rewrite"]),
+        "invalid/number-and-unknown-rule": certificate(
+            3, CCP_2PI, [], UNFUSE + [["pp", ENTRIES[:-1] + [[2**53, 0, 0]]]] + REST + [["supp", 2, 3]],
+            "ccp-2pi-identity-pass.json with the vertex number 9007199254740992 (2^53) in the last entry of the pp "
+            "step, and a last step of a rule that version 1.3 does not have. Every JSON number of a file is an "
+            "integer below 2^53 in magnitude (section 2), and that is decided when the file is read, before the "
+            "version, the members, the features and the rule names (16.1, 46). So the unknown rule is not "
+            "reached, and no work is reported: invalid malformed"),
         "unsupported/pp-in-version-1.2": certificate(
             3, CCP_2PI, [], CCP_STEPS,
             "ccp-2pi-identity-pass.json as a 1.2 file, with requires as 1.2 wants it (zx-rewrite alone). Version "

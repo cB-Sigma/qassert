@@ -1,7 +1,8 @@
 """A reference checker for certificates with evidence ``zx-rewrite`` (qucert 1.2 and 1.3).
 
 ``check(certificate)`` re-decides a certificate from its JSON value alone, by
-``docs/certificates.md``: the file rules of sections 2 to 5 and 16, the hashes,
+``docs/certificates.md``: the reading of the file (the rules of section 2 on
+numbers and keys, before anything else), the file rules of sections 2 to 5 and 16, the hashes,
 ``requires``, the source text (section 22), and then part III: the diagram of
 "circuit ``a``, then the inverse of circuit ``b``" is built by the translation
 of section 31 and the derivation is replayed step by step (sections 32, 33;
@@ -282,7 +283,8 @@ def _text(name: str, circuit: dict[str, Any], max_k: int) -> None:
 
 
 def _decide(cert: Any, budget: int, report: dict[str, Any]) -> None:
-    """The check, in the order of sections 10, 16.1, 29.1 and 39.1: version; the names of the top-level members and
+    """The check of a value that was read (:func:`_read`: the number and key rules of section 2 come first,
+    with the parse), in the order of sections 10, 16.1, 29.1 and 39.1: version; the names of the top-level members and
     of the features; the top-level structure; the hashes; the angle rule; the circuits; ``requires``; the
     angles read from floats; the ring order; the source texts; and only then the claim and the evidence."""
     if not isinstance(cert, dict):
@@ -471,12 +473,37 @@ def _not_ours(claim: Any, evidence: Any, kind: Any, minor: int) -> None:
     raise _beyond("evidence_type", f"evidence type {kind[:40]!r} in a file of version 1.{minor}")
 
 
+def _read(value: Any) -> None:
+    """The reading of the file (sections 2 and 10, "parse"; 16.1): the general rules of section 2 on numbers
+    and keys hold for the whole JSON value, `context` included, and are decided before the version or any
+    member is looked at. A number that is not an integer ``v`` with ``|v| < 2^53`` (for a parsed value: a
+    float, or a larger integer) and a key that is not ASCII are ``malformed`` whatever else the file has."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, bool) or item is None or isinstance(item, str):
+            continue
+        if isinstance(item, int):
+            if abs(item) >= _SAFE:
+                raise _bad("a JSON number of 2^53 or more (section 2); larger integers are strings")
+        elif isinstance(item, float):
+            raise _bad("a JSON number that is not an integer without fraction or exponent (section 2)")
+        elif isinstance(item, dict):
+            for key in item:
+                if not isinstance(key, str) or not key.isascii():
+                    raise _bad("an object key that is not ASCII (section 2)")
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+
+
 def check(certificate: Any, *, budget: int = _zx.WORK_BUDGET) -> Result:
     """Check a certificate given as a parsed JSON value."""
     report: dict[str, Any] = {}
     try:
         if _cert._depth(certificate) > _cert.LIMIT_DEPTH:
             raise _bad("the certificate is nested deeper than 32")
+        _read(certificate)
         _decide(certificate, budget, report)
     except _Stop as stop:
         return Result(stop.status, stop.reason, stop.message, report)

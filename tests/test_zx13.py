@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import itertools
 import json
+import os
 import random
 import sys
 import time
@@ -37,7 +38,7 @@ from qassert.core import _cert11, _zx, _zxcheck, _zxprove
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import zxref  # noqa: E402
 import zxspec  # noqa: E402
-from test_zx import SCHEMA, SCHEMA_13, _state, assert_valid, handmade, qucert, spec_copy, spec_result  # noqa: E402
+from test_zx import CHECKED, SCHEMA, SCHEMA_13, _state, assert_valid, handmade, qucert, spec_copy, spec_result  # noqa: E402
 
 pytestmark = pytest.mark.bundled_engines
 
@@ -655,7 +656,7 @@ def test_examples_regenerate_byte_for_byte(tmp_path):
     written = module.generate(tmp_path)
     committed = sorted(EXAMPLES.rglob("*.json"))
     assert sorted(p.relative_to(tmp_path) for p in written) == [p.relative_to(EXAMPLES) for p in committed]
-    assert len(committed) == 1 + 10 + 3 + 3
+    assert len(committed) == 1 + 11 + 3 + 3
     for path in committed:
         assert (tmp_path / path.relative_to(EXAMPLES)).read_bytes() == path.read_bytes(), (
             f"{path.name} differs from what the generator writes now; run python docs/examples/v1.3/generate.py")
@@ -726,7 +727,12 @@ def test_examples_that_must_be_rejected(path):
                                                                   "pp-phase-out-of-range"):
         assert spec_result(certificate)[:2] == (status, code)
     was = older(certificate)
-    if was is not None:  # section 44: what a checker for 1.2 answers
+    if path.stem == "number-and-unknown-rule":  # sections 16.1 and 46: refused when the file is read
+        assert "work" not in result.report and _zxcheck.check(certificate).reason == "malformed"
+        if qucert is not None:  # a checker of any version
+            assert (qucert.check(path.read_bytes()).status, qucert.check(path.read_bytes()).reason) == (status, code)
+            assert "work" not in qucert.check(path.read_bytes()).report
+    elif was is not None:  # section 44: what a checker for 1.2 answers
         assert was == ("unsupported", "feature" if "zx-pp" in certificate["requires"] else "rewrite_rule")
     if path.stem in ("pp-cz-vs-identity", "pp-t-vs-identity"):  # these claims are false
         a, b = certificate["circuits"]["a"], certificate["circuits"]["b"]
@@ -992,3 +998,113 @@ def test_the_search_with_pp_keeps_within_its_limits():
     # (the last of these stops where the `pp` step would begin, without solving for it)
     steps, info = _zxprove.prove(6, [gate], [gate], budget=2**23)
     assert steps is not None and info["work"] < 3000
+
+
+# --------------------------------------------------------------------------- the clarifications of section 46
+
+
+def test_a_step_is_a_json_array_for_the_feature_and_for_the_replay_alike():
+    """One predicate for "a step": a list. A value held in memory whose `pp` step is a tuple is not a JSON
+    array for `requires` (39.1), so it must not be one for the replay either: such a certificate replayed the
+    rule `pp` without the feature `zx-pp`."""
+    both = ["zx-pp", "zx-rewrite"]
+    as_tuple = [tuple(step) if step[0] == "pp" else step for step in copy.deepcopy(CCP_STEPS)]
+    entries = copy.deepcopy(CCP_STEPS)
+    entries[3][1] = tuple(entries[3][1])
+    entry_tuples = copy.deepcopy(CCP_STEPS)
+    entry_tuples[3][1] = [tuple(e) for e in entry_tuples[3][1]]
+    unfused = [("unfuse", 6, [], 1)] + copy.deepcopy(CCP_STEPS[1:])
+    moved = [["unfuse", 6, (), 1]] + copy.deepcopy(CCP_STEPS[1:])
+    assert _zxcheck.check(handmade(3, CCP, [], copy.deepcopy(CCP_STEPS), version="1.3", requires=both)).status == "valid"
+    for steps in (as_tuple, entries, entry_tuples, unfused, moved):
+        for requires in (both, ["zx-rewrite"]):
+            certificate = handmade(3, CCP, [], steps, version="1.3", requires=requires)
+            result = _zxcheck.check(certificate)
+            assert (result.status, result.reason) == ("invalid", "malformed"), (steps[0], steps[3], requires)
+        with pytest.raises(_zx.Malformed):
+            _zx.check_steps(steps)
+    assert not _zx.uses_pp({"type": "zx-rewrite", "steps": [("pp", [])]})
+    assert not _zx.uses_pp({"type": "zx-rewrite", "steps": (["pp", []],)})
+    d = _zx.translate(3, _zx.composed(CCP, []))
+    for step in CCP_STEPS[:3]:
+        d.apply(step)
+    with pytest.raises(_zx.Malformed):
+        d.apply(tuple(CCP_STEPS[3]))
+    d.apply(CCP_STEPS[3])
+
+
+def _with(certificate, change):
+    certificate = copy.deepcopy(certificate)
+    change(certificate)
+    certificate.pop("sha256", None)
+    try:
+        certificate["sha256"] = fmt.sha256(certificate)
+    except (TypeError, ValueError, OverflowError):  # a value that has no canonical form: any hash will do
+        certificate["sha256"] = "0" * 64
+    return certificate
+
+
+def test_the_number_rule_is_decided_with_the_reading_of_the_file():
+    """Section 46 (2, 10, 16.1): a JSON number that is not an integer below 2^53 in magnitude, anywhere in the
+    file, is `malformed` before the version, an unknown member, an unknown feature or an unknown rule is
+    looked at; the report of such a file has no `work`. The independent checker has always read it so."""
+    base = handmade(3, CCP, [], copy.deepcopy(CCP_STEPS), version="1.3", requires=["zx-pp", "zx-rewrite"])
+    assert answer(base) == ("valid", None)
+
+    def big(c):
+        c["evidence"]["steps"][3][1][-1][0] = 2**53
+
+    def real(c):
+        c["evidence"]["steps"][3][1][0][1] = 1.0
+
+    others = {
+        "alone": lambda c: None,
+        "version 2.0": lambda c: c.update(qucert_version="2.0", requires=["zx-rewrite"]),
+        "unknown member": lambda c: c.update(zz=1),
+        "unknown feature": lambda c: c.update(requires=["zx-pp", "zx-rewrite", "zz-later"]),
+        "zx-pp in 1.2": lambda c: c.update(qucert_version="1.2"),
+        "unknown rule": lambda c: c["evidence"]["steps"].append(["supp", 1]),
+        "unknown evidence member": lambda c: c["evidence"].update(more=1),
+        "in context": lambda c: (c["evidence"]["steps"][3][1].__setitem__(-1, [22, 0, 0]),
+                                 c["evidence"]["steps"][3][1][0].__setitem__(1, 0),
+                                 c.setdefault("context", {}).update(n=[-(2**53)])),
+    }
+    without = {"alone": ("invalid", "rewrite_step"), "version 2.0": ("unsupported", "version"),
+               "unknown member": ("unsupported", "unknown_member"), "unknown feature": ("unsupported", "feature"),
+               "zx-pp in 1.2": ("unsupported", "feature"), "unknown rule": ("unsupported", "rewrite_rule"),
+               "unknown evidence member": ("unsupported", "unknown_member")}
+    for name, other in others.items():
+        for number in (big, real):
+            def change(c, number=number, other=other):
+                number(c)
+                other(c)
+
+            certificate = _with(base, change)
+            for result in (_zxcheck.check(certificate),
+                           _zxcheck.check_bytes(json.dumps(certificate).encode("utf-8"))):
+                assert (result.status, result.reason) == ("invalid", "malformed"), name
+                assert "work" not in result.report and "failed_step" not in result.report, name
+            if qucert is not None:
+                report = qucert.check(certificate)
+                assert (report.status, report.reason) == ("invalid", "malformed"), name
+                assert "work" not in report.report, name
+        if name in without:  # the other fault alone is answered as before (2^53 - 1 is a JSON number)
+            def only(c, other=other):
+                c["evidence"]["steps"][3][1][-1][0] = 2**53 - 1
+                other(c)
+
+            assert answer(_with(base, only)) == without[name], name
+    # a key that is not ASCII is of the same reading, in `context` too; a string may hold anything
+    assert answer(_with(base, lambda c: c.setdefault("context", {}).update({"clé": 1}))) == ("invalid", "malformed")
+    assert answer(_with(base, lambda c: c.setdefault("context", {}).update({"key": "clé"}))) == ("valid", None)
+
+
+def test_the_independent_checker_decided_the_certificates_with_pp():
+    """(Last: the counter of ``assert_valid``.) With ``QASSERT_REQUIRE_QUCERT_1_3=1`` (the CI job that installs
+    ``qucert``) the certificates with a `pp` step that this module built must have been decided, as `valid`,
+    by the independent checker: an installed checker that does not read version 1.3 answers `unsupported`
+    for them and counts for nothing."""
+    if os.environ.get("QASSERT_REQUIRE_QUCERT_1_3") == "1":
+        assert qucert is not None, "QASSERT_REQUIRE_QUCERT_1_3 is set but the package qucert cannot be imported"
+        assert hasattr(qucert.Limits(), "max_zx_pp_terms"), "this qucert does not have the limit of section 42"
+        assert CHECKED.get("qucert-pp", 0) >= 20, CHECKED
